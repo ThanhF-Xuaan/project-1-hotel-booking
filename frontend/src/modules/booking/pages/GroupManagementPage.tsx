@@ -15,6 +15,7 @@ import {
   Building2,
   Receipt,
   Upload,
+  ArrowRight,
 } from 'lucide-react';
 import { groupBookingService } from '../services/groupBooking.service';
 import { hotelService } from '../../organization/services/hotel.service';
@@ -22,6 +23,7 @@ import type {
   GroupContractResponse,
   GroupContractStatus,
   GroupContractCreateRequest,
+  GroupInquiryResponse,
 } from '../types/groupBooking.types';
 import { GroupCreateContractModal } from '../components/GroupCreateContractModal';
 import { GroupDetailDrawer } from '../components/GroupDetailDrawer';
@@ -52,6 +54,54 @@ export const GroupManagementPage: React.FC = () => {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [selectedImportContract, setSelectedImportContract] = useState<GroupContractResponse | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+
+  // Tab State: Contracts vs Inquiry Inbox
+  const [mainTab, setMainTab] = useState<'CONTRACTS' | 'INQUIRIES'>('CONTRACTS');
+  const [inquiries, setInquiries] = useState<GroupInquiryResponse[]>([]);
+  const [inquiryPage, setInquiryPage] = useState(0);
+  const [inquiryTotalPages, setInquiryTotalPages] = useState(1);
+  const [inquiryTotalElements, setInquiryTotalElements] = useState(0);
+  const [isLoadingInquiries, setIsLoadingInquiries] = useState(false);
+  const [prefillInquiry, setPrefillInquiry] = useState<GroupInquiryResponse | null>(null);
+
+  const loadInquiries = useCallback(async (targetPage = 0) => {
+    setIsLoadingInquiries(true);
+    try {
+      const res = await groupBookingService.filterInquiries({
+        page: targetPage,
+        pageSize: 10,
+        sortBy: 'id',
+        sortDirection: 'DESC',
+      });
+      if (res.result) {
+        setInquiries(res.result.content || []);
+        setInquiryTotalPages(res.result.totalPages || 1);
+        setInquiryTotalElements(res.result.totalElements || 0);
+        setInquiryPage(res.result.pageNumber || 0);
+      }
+    } catch (err: unknown) {
+      console.warn('Lỗi khi tải danh sách yêu cầu báo giá:', err);
+      setInquiries([]);
+    } finally {
+      setIsLoadingInquiries(false);
+    }
+  }, []);
+
+  const handleRejectInquiry = async (inquiryId: number) => {
+    const reason = prompt('Vui lòng nhập lý do từ chối yêu cầu báo giá:');
+    if (!reason || !reason.trim()) return;
+
+    try {
+      await groupBookingService.rejectInquiry(inquiryId, reason.trim());
+      alert('Đã từ chối yêu cầu báo giá thành công.');
+      await loadInquiries(inquiryPage);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Không thể từ chối yêu cầu báo giá.';
+      alert(msg);
+    }
+  };
 
   // Lazy fetch hotel list when user opens the hotel Select dropdown
   const handleOpenHotelSelect = useCallback(async () => {
@@ -293,8 +343,46 @@ export const GroupManagementPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Navigation Tab Switcher */}
+      <div className="flex items-center gap-2 border-b border-neutral-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setMainTab('CONTRACTS')}
+          className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-2 ${
+            mainTab === 'CONTRACTS'
+              ? 'bg-neutral-900 text-white shadow-xs'
+              : 'text-neutral-600 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200'
+          }`}
+        >
+          <Building2 className="w-4 h-4" />
+          <span>Hợp Đồng Khách Đoàn ({totalElements})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMainTab('INQUIRIES');
+            if (inquiries.length === 0) void loadInquiries(0);
+          }}
+          className={`px-4 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-2 ${
+            mainTab === 'INQUIRIES'
+              ? 'bg-red-600 text-white shadow-xs'
+              : 'text-neutral-600 hover:text-red-600 bg-neutral-100 hover:bg-neutral-200'
+          }`}
+        >
+          <Receipt className="w-4 h-4" />
+          <span>Yêu Cầu Báo Giá Trực Tuyến (Inquiry Inbox)</span>
+          {inquiryTotalElements > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-white text-red-600 text-[10px] font-black">
+              {inquiryTotalElements}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {mainTab === 'CONTRACTS' ? (
+        <>
+          {/* Stats Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white border border-neutral-200 rounded-2xl p-4 shadow-xs flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center font-bold">
             <Users className="w-6 h-6" />
@@ -633,14 +721,184 @@ export const GroupManagementPage: React.FC = () => {
           </div>
         )}
       </div>
+      </>
+      ) : (
+        /* INQUIRIES INBOX TAB */
+        <div className="bg-white border border-neutral-200 rounded-2xl shadow-xs overflow-hidden">
+          <div className="p-4 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-neutral-900 flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-red-600" />
+                <span>Hộp Thư Yêu Cầu Báo Giá Đoàn (B2B Portal Inquiries)</span>
+              </h3>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Các yêu cầu từ 6 phòng trở lên gửi từ cổng khách hàng trực tuyến. Sales Staff có thể duyệt tạo Hợp đồng giữ chỗ 3 ngày hoặc Từ chối.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadInquiries(inquiryPage)}
+              disabled={isLoadingInquiries}
+              className="p-2 rounded-xl border border-neutral-300 hover:bg-neutral-100 text-neutral-700 transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+              title="Tải lại hộp thư"
+            >
+              <RotateCcw className={`w-4 h-4 ${isLoadingInquiries ? 'animate-spin text-red-600' : ''}`} />
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-neutral-900 text-white font-black uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="p-3.5">Mã yêu cầu</th>
+                  <th className="p-3.5">Công ty / Người liên hệ</th>
+                  <th className="p-3.5">Khách sạn</th>
+                  <th className="p-3.5">Thời gian lưu trú</th>
+                  <th className="p-3.5 text-center">Quy mô</th>
+                  <th className="p-3.5 text-right">Ngân sách dự kiến</th>
+                  <th className="p-3.5 text-center">Trạng thái</th>
+                  <th className="p-3.5 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200">
+                {isLoadingInquiries ? (
+                  <tr>
+                    <td colSpan={8} className="p-12 text-center text-neutral-400 font-medium">
+                      Đang tải danh sách yêu cầu báo giá...
+                    </td>
+                  </tr>
+                ) : inquiries.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="p-12 text-center text-neutral-400 font-medium">
+                      Hộp thư báo giá hiện đang trống. Chưa có yêu cầu đoàn nào được gửi từ cổng trực tuyến.
+                    </td>
+                  </tr>
+                ) : (
+                  inquiries.map((inq) => (
+                    <tr key={inq.id} className="hover:bg-neutral-50/70 transition-colors">
+                      <td className="p-3.5 font-mono font-bold text-neutral-900">
+                        {inq.inquiryNumber}
+                      </td>
+                      <td className="p-3.5">
+                        <div className="font-bold text-neutral-900">{inq.companyName}</div>
+                        <div className="text-[11px] text-neutral-500">
+                          LH: {inq.contactName} ({inq.contactPhone})
+                        </div>
+                      </td>
+                      <td className="p-3.5 font-medium text-neutral-700">
+                        {inq.hotelName || `Khách sạn #${inq.hotelId}`}
+                      </td>
+                      <td className="p-3.5">
+                        <div className="font-medium text-neutral-800">
+                          {inq.checkInDate} → {inq.checkOutDate}
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <span className="font-bold text-red-600">{inq.totalRooms} phòng</span>
+                        <span className="text-[11px] text-neutral-500 block">({inq.totalGuests} khách)</span>
+                      </td>
+                      <td className="p-3.5 text-right font-semibold text-neutral-800">
+                        {inq.estimatedBudget ? `${Number(inq.estimatedBudget).toLocaleString('vi-VN')} đ` : 'Chưa định'}
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <span
+                          className={`px-2.5 py-1 text-[11px] font-bold rounded-full ${
+                            inq.status === 'PENDING'
+                              ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                              : inq.status === 'CONVERTED'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : inq.status === 'REJECTED'
+                              ? 'bg-red-100 text-red-800 border border-red-200'
+                              : 'bg-neutral-100 text-neutral-700'
+                          }`}
+                        >
+                          {inq.status === 'PENDING'
+                            ? 'Chờ xử lý'
+                            : inq.status === 'CONVERTED'
+                            ? 'Đã lập hợp đồng'
+                            : inq.status === 'REJECTED'
+                            ? 'Đã từ chối'
+                            : inq.status}
+                        </span>
+                      </td>
+                      <td className="p-3.5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {inq.status === 'PENDING' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRejectInquiry(inq.id)}
+                                className="px-2.5 py-1 rounded-lg border border-neutral-300 hover:bg-neutral-100 text-neutral-600 text-[11px] font-bold cursor-pointer transition-colors"
+                              >
+                                Từ chối
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPrefillInquiry(inq);
+                                  setIsCreateOpen(true);
+                                }}
+                                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer shadow-2xs flex items-center gap-1 transition-colors"
+                              >
+                                <span>Lập Hợp Đồng</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                          {inq.status === 'CONVERTED' && inq.convertedContractNumber && (
+                            <span className="text-[11px] font-mono text-emerald-700 font-bold">
+                              HĐ: {inq.convertedContractNumber}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination */}
+          {inquiries.length > 0 && (
+            <div className="px-5 py-3 border-t border-neutral-200 flex items-center justify-between text-xs">
+              <span className="text-neutral-500 font-medium">
+                Trang {inquiryPage + 1} / {inquiryTotalPages} (Tổng cộng {inquiryTotalElements} yêu cầu)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadInquiries(Math.max(0, inquiryPage - 1))}
+                  disabled={inquiryPage === 0}
+                  className="p-1.5 rounded-lg border border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadInquiries(Math.min(inquiryTotalPages - 1, inquiryPage + 1))}
+                  disabled={inquiryPage >= inquiryTotalPages - 1}
+                  className="p-1.5 rounded-lg border border-neutral-300 hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Modals & Drawers */}
       {isCreateOpen && (
         <GroupCreateContractModal
           isOpen={isCreateOpen}
-          onClose={() => setIsCreateOpen(false)}
+          onClose={() => {
+            setIsCreateOpen(false);
+            setPrefillInquiry(null);
+          }}
           onSubmit={handleCreateSubmit}
           hotelList={hotelList}
+          prefillInquiry={prefillInquiry}
         />
       )}
 

@@ -8,6 +8,7 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupRoomBlockService;
 
 @Slf4j
@@ -18,6 +19,7 @@ import vn.edu.utc.hotel_booking.modules.booking.service.GroupRoomBlockService;
 public class GroupCutoffScheduler {
 
     GroupRoomBlockService groupRoomBlockService;
+    GroupContractService groupContractService;
 
     /**
      * Tự động giải phóng các phòng chưa gán tên khách khi đến hoặc quá Cut-off Date.
@@ -69,6 +71,27 @@ public class GroupCutoffScheduler {
             log.info("[Scheduler] Đã gửi cảnh báo hạn chót cho {} hợp đồng sắp đến ngày Cut-off", remindedCount);
         } catch (Exception ex) {
             log.error("[Scheduler] Lỗi khi gửi cảnh báo hạn chót Cut-off Date: {}", ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * Night Audit tự động quét và đánh dấu No-Show cho các hợp đồng khách đoàn
+     * quá ngày Check-in mà chưa làm thủ tục nhận phòng (00:05 sáng mỗi ngày).
+     * Thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA (Nghị định 144/2021/NĐ-CP).
+     */
+    @Scheduled(cron = "${app.scheduler.group-noshow-audit.cron:0 5 0 * * ?}") // 00:05 mỗi ngày
+    @SchedulerLock(name = "groupNoShowNightAuditTask", lockAtLeastFor = "15s", lockAtMostFor = "10m")
+    public void executeGroupNoShowNightAudit() {
+        log.info("[Scheduler] Night Audit: Bắt đầu quét hợp đồng khách đoàn No-Show...");
+        try {
+            int count = groupContractService.executeGroupNoShowNightAudit();
+            if (count > 0) {
+                log.info("[Scheduler] Night Audit: Đã tự động xử lý No-Show cho {} hợp đồng đoàn", count);
+            } else {
+                log.info("[Scheduler] Night Audit: Không có hợp đồng đoàn nào No-Show tại chu kỳ này");
+            }
+        } catch (Exception ex) {
+            log.error("[Scheduler] Night Audit: Lỗi khi xử lý No-Show đoàn tự động: {}", ex.getMessage(), ex);
         }
     }
 }

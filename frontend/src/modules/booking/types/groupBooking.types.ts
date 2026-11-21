@@ -6,6 +6,7 @@ export type GroupContractStatus =
   | 'IN_HOUSE'
   | 'SETTLED'
   | 'COMPLETED'
+  | 'NO_SHOW'
   | 'CANCELLED_NO_DEPOSIT'
   | 'CANCELLED';
 
@@ -116,4 +117,95 @@ export interface GroupContractDepositRequest {
 export interface GroupContractCancelRequest {
   cancellationReason?: string;
   reason?: string;
+  note?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  accountHolderName?: string;
+}
+
+export interface GroupContractCancelPreviewResponse {
+  contractId: number;
+  contractNumber: string;
+  companyName?: string;
+  totalRooms: number;
+  checkInDate: string;
+  checkOutDate: string;
+  cancelDate: string;
+  daysUntilCheckIn: number;
+  totalContractValue: number;
+  depositRate: number;
+  depositAmount: number;
+  depositPaidAmount: number;
+  penaltyRatePercentage: number;
+  penaltyAmount: number;
+  refundAmount: number;
+  refundRouting: string;
+  policyTierDescription: string;
+  isEligibleForCancellation: boolean;
+}
+
+export type GroupInquiryStatus = 'PENDING' | 'QUOTED' | 'CONVERTED' | 'REJECTED' | 'EXPIRED';
+
+export interface InquiryRoomTypeItemRequest {
+  hotelRoomTypeId: number;
+  requestedRooms: number;
+}
+
+export interface GroupInquiryCreateRequest {
+  hotelId: number;
+  companyName: string;
+  taxCode?: string;
+  contactName: string;
+  contactPhone: string;
+  contactEmail: string;
+  checkInDate: string;
+  checkOutDate: string;
+  totalRooms: number;
+  totalGuests: number;
+  estimatedBudget?: number;
+  specialRequests?: string;
+  requestedRoomTypes: InquiryRoomTypeItemRequest[];
+}
+
+export interface GroupInquiryRoomTypeResponse {
+  id: number;
+  hotelRoomTypeId: number;
+  roomTypeName?: string;
+  requestedRooms: number;
+}
+
+export interface GroupInquiryResponse {
+  id: number;
+  inquiryNumber: string;
+  hotelId: number;
+  hotelName?: string;
+  companyName: string;
+  taxCode?: string;
+  contactName: string;
+  contactPhone: string;
+  contactEmail: string;
+  checkInDate: string;
+  checkOutDate: string;
+  totalRooms: number;
+  totalGuests: number;
+  estimatedBudget?: number;
+  specialRequests?: string;
+  status: GroupInquiryStatus;
+  rejectionReason?: string;
+  convertedContractId?: number;
+  convertedContractNumber?: string;
+  createdAt: string;
+  roomTypes?: GroupInquiryRoomTypeResponse[];
+}
+
+export interface GroupInquirySearchDto {
+  hotelId?: number;
+  keyword?: string;
+  status?: GroupInquiryStatus;
+  checkInDateFrom?: string;
+  checkInDateTo?: string;
+  page?: number;
+  pageSize?: number;
+  sortBy?: string;
+  sortDirection?: 'ASC' | 'DESC';
 }

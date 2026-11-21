@@ -18,15 +18,16 @@ import { hotelService } from '../../organization/services/hotel.service';
 import { staffService, type StaffDto } from '../../organization/services/staff.service';
 import { hotelRoomTypeService } from '../../inventory/services/hotelRoomType.service';
 import type { HotelRoomTypeDto } from '../../inventory/types/inventory.types';
-import type { GroupContractCreateRequest } from '../types/groupBooking.types';
+import type { GroupContractCreateRequest, GroupInquiryResponse } from '../types/groupBooking.types';
 import { Select } from '../../../core/components/ui/Select';
 import { cn } from '../../../core/utils/cn';
 
-interface GroupCreateContractModalProps {
+export interface GroupCreateContractModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (dto: GroupContractCreateRequest, staffId?: number) => Promise<void>;
   hotelList?: { id: number; name: string }[];
+  prefillInquiry?: GroupInquiryResponse | null;
 }
 
 interface RoomTypeItem {
@@ -68,6 +69,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
   onClose,
   onSubmit,
   hotelList,
+  prefillInquiry,
 }) => {
   // Mode selection: NEW (nhập mới trực tiếp - Cách 2) | EXISTING (chọn từ danh bạ có sẵn)
   const [companyMode, setCompanyMode] = useState<'NEW' | 'EXISTING'>('NEW');
@@ -209,6 +211,23 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     }
     prevIsOpen.current = isOpen;
   }, [isOpen, resetForm]);
+
+  useEffect(() => {
+    if (isOpen && prefillInquiry) {
+      setCompanyMode('NEW');
+      setNewCompanyName(prefillInquiry.companyName || '');
+      setNewCompanyTaxCode(prefillInquiry.taxCode || '');
+      setNewContactPhone(prefillInquiry.contactPhone || '');
+      setNewContactEmail(prefillInquiry.contactEmail || '');
+      setGroupName(`Đoàn ${prefillInquiry.companyName}`);
+      setSignerName(prefillInquiry.contactName || '');
+      if (prefillInquiry.hotelId) setHotelId(prefillInquiry.hotelId);
+      if (prefillInquiry.checkInDate) setCheckInDate(prefillInquiry.checkInDate);
+      if (prefillInquiry.checkOutDate) setCheckOutDate(prefillInquiry.checkOutDate);
+      if (prefillInquiry.totalGuests) setTotalGuests(prefillInquiry.totalGuests);
+      if (prefillInquiry.specialRequests) setSpecialRequests(prefillInquiry.specialRequests);
+    }
+  }, [isOpen, prefillInquiry]);
 
   const loadCompanies = useCallback(async () => {
     if (companies.length > 0 || isLoadingCompanies) return;
@@ -496,6 +515,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
       }
 
       const payload: GroupContractCreateRequest = {
+        inquiryId: prefillInquiry?.id,
         hotelId: Number(effectiveHotelId),
         companyId: Number(effectiveCompanyId),
         groupName: groupName.trim(),

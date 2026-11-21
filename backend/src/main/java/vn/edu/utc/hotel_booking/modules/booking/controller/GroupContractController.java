@@ -96,6 +96,15 @@ public class GroupContractController {
         return ApiResponse.success("Xác nhận đặt cọc hợp đồng đoàn thành công", groupContractService.confirmDeposit(id, request));
     }
 
+    @GetMapping("/{id}/cancel-preview")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN')")
+    @Operation(summary = "Xem trước chi phí phạt hủy và hoàn tiền cọc hợp đồng đoàn theo bậc thang SRS")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse> previewCancelContract(
+            @PathVariable Long id
+    ) {
+        return ApiResponse.success("Xem trước chi phí phạt hủy hợp đồng đoàn", groupContractService.previewCancelContract(id));
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN')")
     @Operation(summary = "Hủy hợp đồng khách đoàn và giải phóng block phòng")
@@ -104,6 +113,18 @@ public class GroupContractController {
             @Valid @RequestBody GroupContractCancelRequest request
     ) {
         return ApiResponse.success("Hủy hợp đồng khách đoàn thành công", groupContractService.cancelContract(id, request));
+    }
+
+    @PostMapping("/{id}/no-show")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN')")
+    @Operation(summary = "Xác nhận toàn đoàn không đến nhận phòng (No-Show), tịch thu cọc theo Đ.328 BLDS 2015 và giải phóng block")
+    public ApiResponse<GroupContractResponse> markNoShow(
+            @PathVariable Long id,
+            @RequestBody(required = false) java.util.Map<String, String> payload
+    ) {
+        String reason = payload != null ? payload.getOrDefault("reason", "Khách đoàn không đến nhận phòng") : "Khách đoàn không đến nhận phòng";
+        String username = SecurityUtils.getCurrentUsername().orElse("STAFF");
+        return ApiResponse.success("Xác nhận toàn đoàn No-Show thành công", groupContractService.markNoShow(id, reason, username));
     }
 
     private Integer resolveStaffId(Integer staffId) {

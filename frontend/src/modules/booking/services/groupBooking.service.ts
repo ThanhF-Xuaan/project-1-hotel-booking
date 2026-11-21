@@ -6,7 +6,11 @@ import type {
   GroupContractCreateRequest,
   GroupContractDepositRequest,
   GroupContractCancelRequest,
+  GroupContractCancelPreviewResponse,
   GroupRoomBlockResponse,
+  GroupInquiryCreateRequest,
+  GroupInquiryResponse,
+  GroupInquirySearchDto,
 } from '../types/groupBooking.types';
 
 const BASE_URL = '/api/v1/group-contracts';
@@ -89,6 +93,69 @@ export const groupBookingService = {
    */
   cancel: (id: number, data: GroupContractCancelRequest) =>
     apiClient.post<GroupContractResponse>(`${BASE_URL}/${id}/cancel`, data),
+
+  /**
+   * Báo giá và tính toán phạt hủy hợp đồng theo bậc thang (SRS D.428)
+   */
+  previewCancelContract: (id: number) =>
+    apiClient.get<GroupContractCancelPreviewResponse>(`${BASE_URL}/${id}/cancel-preview`),
+
+  /**
+   * Đánh dấu khách đoàn vắng mặt (No-Show), thu 100% cọc (Điều 328 BLDS 2015) và giải phóng phòng
+   */
+  markNoShow: (id: number, reason?: string) =>
+    apiClient.post<GroupContractResponse>(`${BASE_URL}/${id}/no-show`, { reason }),
+
+  /**
+   * Tra cứu công khai hợp đồng đoàn cho cổng Doanh nghiệp B2B (Public Portal)
+   */
+  getPublicContractByNumber: (contractNumber: string, taxCode?: string) =>
+    apiClient.get<GroupContractResponse>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}${
+        taxCode ? `?taxCode=${encodeURIComponent(taxCode)}` : ''
+      }`
+    ),
+
+  /**
+   * Xem trước mức phạt hủy đoàn bậc thang trên Portal Doanh nghiệp B2B
+   */
+  previewPublicCancelContract: (contractNumber: string) =>
+    apiClient.get<GroupContractCancelPreviewResponse>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/cancel-preview`
+    ),
+
+  /**
+   * Gửi yêu cầu hủy hợp đồng đoàn trực tuyến từ Portal Doanh nghiệp B2B
+   */
+  cancelPublicContract: (contractNumber: string, data: GroupContractCancelRequest) =>
+    apiClient.post<GroupContractResponse>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/cancel`,
+      data
+    ),
+
+  /**
+   * Gửi yêu cầu báo giá đặt phòng đoàn trực tuyến (B2B Portal Inquiry)
+   */
+  submitPublicInquiry: (data: GroupInquiryCreateRequest) =>
+    apiClient.post<GroupInquiryResponse>('/api/v1/public/group-inquiries', data),
+
+  /**
+   * Phân trang tìm kiếm yêu cầu báo giá khách đoàn (Inquiry Inbox) cho Sales Staff
+   */
+  filterInquiries: (searchDto: GroupInquirySearchDto) =>
+    apiClient.post<PageResponse<GroupInquiryResponse>>('/api/v1/public/group-inquiries/filter', searchDto),
+
+  /**
+   * Xem chi tiết yêu cầu báo giá
+   */
+  getInquiryById: (id: number) =>
+    apiClient.get<GroupInquiryResponse>(`/api/v1/public/group-inquiries/${id}`),
+
+  /**
+   * Từ chối yêu cầu báo giá khách đoàn với lý do
+   */
+  rejectInquiry: (id: number, reason: string) =>
+    apiClient.post<GroupInquiryResponse>(`/api/v1/public/group-inquiries/${id}/reject`, { reason }),
 
   /**
    * Xem danh sách Quỹ phòng đoàn (Room Blocks) của hợp đồng

@@ -26,6 +26,20 @@ public interface GroupContractService {
 
     GroupContractResponse cancelContract(Long id, GroupContractCancelRequest request);
 
+    GroupContractResponse cancelContract(Long id, GroupContractCancelRequest request, String executedBy);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewCancelContract(Long id);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber);
+
+    GroupContractResponse cancelPublicContract(String contractNumber, GroupContractCancelRequest request);
+
+    GroupContractResponse markNoShow(Long id, String reason, String executedBy);
+
+    GroupContractResponse getPublicContractByNumber(String contractNumber, String taxCodeOrPhone);
+
+    int executeGroupNoShowNightAudit();
+
     GroupContract getEntityById(Long id);
 
     boolean existsById(Long id);

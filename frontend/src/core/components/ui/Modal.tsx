@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import { cn } from '../../utils/cn'
 import { X } from 'lucide-react'
 
@@ -47,18 +48,18 @@ export const Modal: React.FC<ModalProps> = ({
     '5xl': 'max-w-5xl',
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto scrollbar-none">
+  const modalContent = (
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 overflow-y-auto scrollbar-none">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity animate-in fade-in"
+        className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity animate-in fade-in"
         onClick={onClose}
       />
 
       {/* Modal Dialog (16px border-radius) */}
       <div
         className={cn(
-          'relative w-full max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-xl border border-neutral-100 z-10 overflow-hidden animate-in zoom-in-95 duration-200 my-auto',
+          'relative w-full max-h-[92vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-neutral-100 z-10 overflow-hidden animate-in zoom-in-95 duration-200 my-auto',
           maxWidthStyles[maxWidth]
         )}
       >
@@ -85,6 +86,8 @@ export const Modal: React.FC<ModalProps> = ({
       </div>
     </div>
   )
+
+  return createPortal(modalContent, document.body)
 }
 
 export { ConfirmModal, type ConfirmModalProps } from './ConfirmModal'

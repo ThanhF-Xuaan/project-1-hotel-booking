@@ -57,7 +57,6 @@ public class GroupInquiryCreateRequest {
 
     String specialRequests;
 
-    @NotEmpty(message = "Danh sách hạng phòng yêu cầu không được để trống")
     @Valid
     List<InquiryRoomTypeItem> requestedRoomTypes;
 

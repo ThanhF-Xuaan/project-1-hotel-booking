@@ -341,6 +341,7 @@ public class GroupContractWorkbookWriter {
             case IN_HOUSE -> "Đang ở";
             case SETTLED -> "Đã quyết toán";
             case COMPLETED -> "Hoàn thành";
+            case NO_SHOW -> "Vắng mặt (No-Show)";
             case CANCELLED_NO_DEPOSIT -> "Hủy (Quá hạn cọc)";
             case CANCELLED -> "Đã hủy";
         };

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import Select from '../../../core/components/ui/Select';
 import {
   Building,
@@ -1243,9 +1244,10 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       </div>
 
       {/* 5. Cell Detail & Quick Operations Action Panel Modal */}
-      {activeCellInfo && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-neutral-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      {activeCellInfo &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             {/* Popover Header */}
             <div className="flex items-center justify-between p-4 border-b border-neutral-100 bg-neutral-50/80">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1864,7 +1866,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

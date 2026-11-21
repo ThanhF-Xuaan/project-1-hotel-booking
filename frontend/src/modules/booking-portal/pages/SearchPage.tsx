@@ -1046,6 +1046,7 @@ export const SearchPage: React.FC = () => {
         isOpen={isGroupModalOpen}
         onClose={() => setIsGroupModalOpen(false)}
         initialRoomsCount={criteria.roomsCount ?? 6}
+        hotelId={criteria.hotelId}
         hotelName={selectedHotelName}
         checkInDate={criteria.checkInDate}
         checkOutDate={criteria.checkOutDate}

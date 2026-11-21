@@ -28,4 +28,6 @@ public interface GroupContractRepository extends JpaRepository<GroupContract, Lo
     List<GroupContract> findByStatusInAndCutoffDateBefore(List<GroupContractStatus> statuses, OffsetDateTime cutoff);
 
     List<GroupContract> findByStatusInAndCutoffDateBetween(List<GroupContractStatus> statuses, OffsetDateTime start, OffsetDateTime end);
+
+    List<GroupContract> findByStatusInAndCheckInDateBefore(List<GroupContractStatus> statuses, java.time.LocalDate checkInDate);
 }

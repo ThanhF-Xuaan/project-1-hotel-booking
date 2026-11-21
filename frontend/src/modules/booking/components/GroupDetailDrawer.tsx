@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Building2,
@@ -21,6 +22,7 @@ import { groupBookingService } from '../services/groupBooking.service';
 import { ConfirmModal } from '../../../core/components/ui/ConfirmModal';
 import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 import { RoomingListImportModal } from './RoomingListImportModal';
+import { CancelGroupContractModal } from './CancelGroupContractModal';
 
 interface GroupDetailDrawerProps {
   contract: GroupContractResponse | null;
@@ -47,9 +49,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   const [depositError, setDepositError] = useState<string | null>(null);
 
   // Cancel form
-  const [cancelReason, setCancelReason] = useState('');
-  const [isCancelling, setIsCancelling] = useState(false);
-  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showTieredCancelModal, setShowTieredCancelModal] = useState(false);
+
+  // No-Show form
+  const [showNoShowModal, setShowNoShowModal] = useState(false);
+  const [noShowReason, setNoShowReason] = useState('Đoàn không đến nhận phòng theo lịch hẹn');
+  const [isSubmittingNoShow, setIsSubmittingNoShow] = useState(false);
 
   // Cut-off Release confirm modal
   const [releaseBlockId, setReleaseBlockId] = useState<number | null>(null);
@@ -164,34 +169,27 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
     }
   };
 
-  const handleCancelSubmit = async () => {
-    if (!cancelReason.trim()) {
-      alert('Vui lòng nhập lý do hủy hợp đồng');
-      return;
-    }
+  const handleConfirmNoShow = async () => {
+    if (!contract?.id) return;
     try {
-      setIsCancelling(true);
-      const trimmedReason = cancelReason.trim();
-      await groupBookingService.cancel(contract.id, {
-        cancellationReason: trimmedReason,
-        reason: trimmedReason,
-      });
-      setShowCancelModal(false);
-      setCancelReason('');
+      setIsSubmittingNoShow(true);
+      await groupBookingService.markNoShow(contract.id, noShowReason);
+      alert('Đã ghi nhận khách đoàn vắng mặt (No-Show)! Hệ thống đã thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA.');
+      setShowNoShowModal(false);
       await onRefresh();
       onClose();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
         (err as { message?: string })?.message ||
-        'Lỗi khi hủy hợp đồng';
+        'Lỗi khi đánh dấu No-Show khách đoàn';
       alert(msg);
     } finally {
-      setIsCancelling(false);
+      setIsSubmittingNoShow(false);
     }
   };
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 overflow-hidden bg-black/50 backdrop-blur-xs flex justify-end">
       <div className="w-full max-w-3xl bg-white h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-300">
         {/* Drawer Header */}
@@ -576,16 +574,29 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         </div>
 
         {/* Drawer Footer */}
-        <div className="p-4 bg-neutral-50 border-t border-neutral-200 flex items-center justify-between">
-          <div>
-            {contract.status === 'TENTATIVE' && (
+        <div className="p-4 bg-neutral-50 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {(contract.status === 'TENTATIVE' ||
+              contract.status === 'DEPOSIT_PAID' ||
+              contract.status === 'ROOMING_LIST_ATTACHED') && (
               <button
                 type="button"
-                onClick={() => setShowCancelModal(true)}
+                onClick={() => setShowTieredCancelModal(true)}
                 className="h-10 px-4 rounded-xl border border-red-300 text-red-600 hover:bg-red-50 font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5"
               >
                 <Ban className="w-4 h-4" />
-                Hủy Hợp Đồng
+                Hủy Hợp Đồng (Bậc Thang)
+              </button>
+            )}
+
+            {(contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED') && (
+              <button
+                type="button"
+                onClick={() => setShowNoShowModal(true)}
+                className="h-10 px-4 rounded-xl bg-neutral-900 hover:bg-black text-white font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+                Báo Khách Vắng Mặt (No-Show)
               </button>
             )}
           </div>
@@ -599,31 +610,52 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         </div>
       </div>
 
-      {/* Modal Hủy Hợp đồng (Áp dụng ConfirmModal đa biến thể danger) */}
-      <ConfirmModal
-        isOpen={showCancelModal}
-        onClose={() => setShowCancelModal(false)}
-        onConfirm={handleCancelSubmit}
-        title="Xác Nhận Hủy Hợp Đồng Khách Đoàn"
-        description="Hành động này sẽ hủy hợp đồng đoàn và giải phóng toàn bộ Room Block về Public Inventory."
-        confirmText="Đồng Ý Hủy HĐ"
-        cancelText="Đóng lại"
-        variant="danger"
-        isLoading={isCancelling}
-      >
-        <div>
-          <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
-            Lý do hủy hợp đồng *
-          </label>
-          <textarea
-            rows={3}
-            value={cancelReason}
-            onChange={(e) => setCancelReason(e.target.value)}
-            placeholder="VD: Khách đổi lịch trình, không duyệt thanh toán cọc..."
-            className="w-full p-3 border border-neutral-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-red-500 focus:outline-none"
-          />
-        </div>
-      </ConfirmModal>
+      {/* Modal Hủy Hợp Đồng Đoàn Bậc Thang (SRS D.428) */}
+      {contract && showTieredCancelModal && (
+        <CancelGroupContractModal
+          isOpen={showTieredCancelModal}
+          onClose={() => setShowTieredCancelModal(false)}
+          target={{
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            companyName: contract.companyName,
+            isPublic: false,
+          }}
+          onSuccess={async () => {
+            setShowTieredCancelModal(false);
+            await onRefresh();
+            onClose();
+          }}
+        />
+      )}
+
+      {/* Modal Báo Khách Đoàn Vắng Mặt (No-Show) */}
+      {contract && (
+        <ConfirmModal
+          isOpen={showNoShowModal}
+          onClose={() => setShowNoShowModal(false)}
+          onConfirm={handleConfirmNoShow}
+          title="Xác Nhận Khách Đoàn Vắng Mặt (No-Show)"
+          description={`Bạn có chắc chắn muốn xác nhận No-Show cho hợp đồng ${contract.contractNumber}? Toàn bộ tiền cọc (${Number(contract.depositPaidAmount).toLocaleString('vi-VN')} đ) sẽ bị tịch thu theo Điều 328 BLDS 2015, toàn bộ phòng sẽ được giải phóng và hồ sơ tạm trú BCA sẽ bị rút khỏi hàng đợi.`}
+          confirmText="Xác Nhận No-Show & Thu Cọc"
+          cancelText="Đóng lại"
+          variant="danger"
+          isLoading={isSubmittingNoShow}
+        >
+          <div>
+            <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
+              Lý do ghi nhận No-Show
+            </label>
+            <input
+              type="text"
+              value={noShowReason}
+              onChange={(e) => setNoShowReason(e.target.value)}
+              placeholder="VD: Quá 23:59 đêm check-in đoàn không đến..."
+              className="w-full h-10 px-3 border border-neutral-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-red-500 focus:outline-none"
+            />
+          </div>
+        </ConfirmModal>
+      )}
 
       {/* Modal Nhả Quỹ Phòng Cut-off (Áp dụng ConfirmModal biến thể warning) */}
       <ConfirmModal
@@ -658,6 +690,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
           }}
         />
       )}
-    </div>
+    </div>,
+    document.body
   );
 };

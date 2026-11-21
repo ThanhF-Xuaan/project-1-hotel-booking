@@ -13,12 +13,14 @@ import {
 import { Modal } from '../../../core/components/ui/Modal';
 import Button from '../../../core/components/ui/Button';
 import { isValidVietnamesePhone } from '../../../core/utils/phone';
+import { groupBookingService } from '../../booking/services/groupBooking.service';
 
 export interface GroupInquiryModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialRoomsCount: number;
   onSwitchToFit: () => void;
+  hotelId?: number;
   hotelName?: string;
   checkInDate?: string;
   checkOutDate?: string;
@@ -29,6 +31,7 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
   onClose,
   initialRoomsCount,
   onSwitchToFit,
+  hotelId = 1,
   hotelName = 'Hệ thống Khách sạn Grand',
   checkInDate,
   checkOutDate,
@@ -41,8 +44,10 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
   const [notes, setNotes] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [generatedInquiryNumber, setGeneratedInquiryNumber] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contactName.trim() || !phone.trim()) return;
     if (!isValidVietnamesePhone(phone.trim())) {
@@ -51,11 +56,38 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
     }
 
     setIsSubmitting(true);
-    // Simulate submission delay
-    setTimeout(() => {
-      setIsSubmitting(false);
+    setSubmitError(null);
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+
+      const res = await groupBookingService.submitPublicInquiry({
+        hotelId: hotelId || 1,
+        companyName: companyName.trim() || `Đoàn khách ${contactName.trim()}`,
+        contactName: contactName.trim(),
+        contactPhone: phone.trim(),
+        contactEmail: email.trim() || `inquiry-${Date.now()}@guest.local`,
+        checkInDate: checkInDate || today,
+        checkOutDate: checkOutDate || tomorrow,
+        totalRooms: roomsCount,
+        totalGuests: roomsCount * 2,
+        specialRequests: notes.trim() || undefined,
+        requestedRoomTypes: [],
+      });
+
+      if (res.result) {
+        setGeneratedInquiryNumber(res.result.inquiryNumber);
+      }
       setIsSubmitted(true);
-    }, 600);
+    } catch (err: unknown) {
+      console.error('Lỗi khi gửi yêu cầu báo giá đoàn:', err);
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Không thể gửi yêu cầu báo giá. Vui lòng kiểm tra lại thông tin.';
+      setSubmitError(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleReset = () => {
@@ -80,6 +112,11 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
             <h3 className="text-xl font-extrabold text-neutral-900">
               Đã Tiếp Nhận Yêu Cầu Báo Giá Đoàn!
             </h3>
+            {generatedInquiryNumber && (
+              <div className="inline-block px-3 py-1 bg-red-100 text-red-700 font-mono font-bold text-xs rounded-full border border-red-200">
+                Mã yêu cầu: #{generatedInquiryNumber}
+              </div>
+            )}
             <p className="text-sm text-neutral-600 max-w-md mx-auto leading-relaxed">
               Cảm ơn Quý khách <span className="font-bold text-neutral-800">{contactName}</span>. Bộ phận Kinh doanh Khách sạn sẽ trực tiếp liên hệ qua số điện thoại <span className="font-bold text-red-600">{phone}</span> trong vòng 2 giờ làm việc để gửi bảng chào giá ưu đãi và hợp đồng giữ phòng.
             </p>
@@ -134,6 +171,11 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
 
           {/* Inquiry Form */}
           <form onSubmit={handleSubmit} className="space-y-3.5">
+            {submitError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-semibold rounded-xl">
+                {submitError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
