@@ -852,6 +852,14 @@ export const FolioPaymentPage: React.FC = () => {
 
   const handleOpenReceiptForPayment = async (p: PaymentResponse) => {
     try {
+      if (!p.bookingId) {
+        setPaymentError({
+          code: 400,
+          message: 'Giao dịch thanh toán cọc hợp đồng đoàn (GIT). Vui lòng xem biên lai trong MasterFolio đoàn.',
+        });
+        return;
+      }
+
       let targetBooking: BookingResponse | null =
         p.bookingId === currentBooking?.id
           ? currentBooking
@@ -1811,10 +1819,12 @@ export const FolioPaymentPage: React.FC = () => {
                 </tr>
               ) : (
                 globalPayments.map((p) => {
-                  const meta = bookingMetaById.get(p.bookingId);
+                  const meta = p.bookingId ? bookingMetaById.get(p.bookingId) : undefined;
                   const rooms = meta?.roomNumbers || [];
-                  const bookingCode = p.bookingNumber || meta?.booking.bookingNumber || `#${p.bookingId}`;
-                  const isCurrentBookingRow = currentBooking?.id === p.bookingId;
+                  const bookingCode = p.contractNumber
+                    ? `Đoàn: ${p.contractNumber}`
+                    : (p.bookingNumber || meta?.booking.bookingNumber || (p.bookingId ? `#${p.bookingId}` : '—'));
+                  const isCurrentBookingRow = Boolean(p.bookingId && currentBooking?.id === p.bookingId);
                   return (
                     <tr
                       key={`global-${p.id}`}

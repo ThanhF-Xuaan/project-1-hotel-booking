@@ -94,7 +94,12 @@ public class PaymentCallbackController {
             PaymentResponse response = paymentService.handleGatewayCallback(PaymentMethod.VNPAY, params);
             paid = response.getStatus() == PaymentStatus.SUCCESS;
             paymentIdPart = "&paymentId=" + response.getId();
-            bookingIdPart = "&bookingId=" + response.getBookingId();
+            if (response.getBookingId() != null) {
+                bookingIdPart = "&bookingId=" + response.getBookingId();
+            }
+            if (response.getContractNumber() != null) {
+                bookingIdPart += "&contractNumber=" + java.net.URLEncoder.encode(response.getContractNumber(), java.nio.charset.StandardCharsets.UTF_8);
+            }
         } catch (AppException e) {
             if (e.getErrorCode() == ErrorCode.PAYMENT_CALLBACK_DUPLICATED) {
                 // Đã xử lý qua IPN rồi (idempotent) — dùng chính kết quả của gateway để hiển thị
@@ -125,6 +130,12 @@ public class PaymentCallbackController {
                             if (p.getBooking() != null && p.getBooking().getId() != null) {
                                 bookingIdPart = "&bookingId=" + p.getBooking().getId();
                             }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (p.getGroupContract() != null) {
+                        try {
+                            bookingIdPart += "&contractNumber=" + java.net.URLEncoder.encode(p.getGroupContract().getContractNumber(), java.nio.charset.StandardCharsets.UTF_8);
                         } catch (Throwable ignored) {
                         }
                     }

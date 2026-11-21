@@ -23,6 +23,15 @@ import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchD
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffService;
+import jakarta.servlet.http.HttpServletRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
+import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.CreatePaymentRequest;
+import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.PaymentUrlResponse;
+import vn.edu.utc.hotel_booking.modules.finance.mapper.FinanceMapper;
+import vn.edu.utc.hotel_booking.modules.finance.repository.PaymentRepository;
+import vn.edu.utc.hotel_booking.modules.finance.service.PaymentService;
+import java.math.BigDecimal;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +48,9 @@ public class GroupContractController {
 
     GroupContractService groupContractService;
     StaffService staffService;
+    PaymentService paymentService;
+    PaymentRepository paymentRepository;
+    FinanceMapper financeMapper;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -125,6 +137,51 @@ public class GroupContractController {
         String reason = payload != null ? payload.getOrDefault("reason", "Khách đoàn không đến nhận phòng") : "Khách đoàn không đến nhận phòng";
         String username = SecurityUtils.getCurrentUsername().orElse("STAFF");
         return ApiResponse.success("Xác nhận toàn đoàn No-Show thành công", groupContractService.markNoShow(id, reason, username));
+    }
+
+    @PostMapping("/{id}/payments/create-vnpay")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Lễ tân tạo phiên thanh toán cọc 50% VNPay Sandbox tại quầy cho hợp đồng đoàn")
+    public ApiResponse<PaymentUrlResponse> createGroupVnPayPayment(
+            @PathVariable Long id,
+            @RequestParam(required = false) BigDecimal amount,
+            HttpServletRequest httpRequest
+    ) {
+        CreatePaymentRequest paymentRequest = CreatePaymentRequest.builder()
+                .contractId(id)
+                .method(PaymentMethod.VNPAY)
+                .amount(amount)
+                .build();
+
+        return ApiResponse.success(
+                "Tạo phiên thanh toán VNPay Sandbox thành công",
+                paymentService.createGatewayPayment(paymentRequest, resolveClientIp(httpRequest))
+        );
+    }
+
+    @GetMapping("/{id}/payments/latest-status")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Lễ tân tra cứu trạng thái thanh toán VNPay mới nhất của hợp đồng đoàn")
+    public ApiResponse<PaymentResponse> getLatestPaymentStatus(
+            @PathVariable Long id
+    ) {
+        return paymentRepository.findFirstByGroupContractIdOrderByCreatedAtDesc(id)
+                .map(p -> ApiResponse.success("Lấy trạng thái thanh toán thành công", financeMapper.toResponse(p)))
+                .orElseGet(() -> ApiResponse.success("Chưa có giao dịch thanh toán", null));
+    }
+
+    private String resolveClientIp(HttpServletRequest request) {
+        String ip = null;
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            ip = forwarded.split(",")[0].trim();
+        } else {
+            ip = request.getRemoteAddr();
+        }
+        if (ip == null || "0:0:0:0:0:0:0:1".equals(ip) || "::1".equals(ip) || "localhost".equalsIgnoreCase(ip)) {
+            return "127.0.0.1";
+        }
+        return ip;
     }
 
     private Integer resolveStaffId(Integer staffId) {

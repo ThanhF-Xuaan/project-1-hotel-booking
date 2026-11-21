@@ -13,6 +13,7 @@ import {
   Ban,
   Receipt,
   Upload,
+  ExternalLink,
 } from 'lucide-react';
 import type {
   GroupContractResponse,
@@ -47,6 +48,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   const [depositNotes, setDepositNotes] = useState<string>('');
   const [isDepositing, setIsDepositing] = useState(false);
   const [depositError, setDepositError] = useState<string | null>(null);
+  const [isCreatingVnPay, setIsCreatingVnPay] = useState(false);
+  const [vnpayError, setVnpayError] = useState<string | null>(null);
 
   // Cancel form
   const [showTieredCancelModal, setShowTieredCancelModal] = useState(false);
@@ -109,6 +112,75 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   const isCutoffPassed = contract.cutoffDate
     ? new Date(contract.cutoffDate) < new Date()
     : false;
+
+  useEffect(() => {
+    if (!isOpen || !contract?.contractNumber) return;
+
+    const handleSync = (status: string, cNum?: string) => {
+      if (status === 'PAID' || status === 'SUCCESS') {
+        if (!cNum || cNum === contract.contractNumber) {
+          void onRefresh();
+        }
+      }
+    };
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel('vnpay_payment_sync');
+      bc.onmessage = (event) => {
+        if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
+          handleSync(event.data.status, event.data.contractNumber);
+        }
+      };
+    } catch {}
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
+        handleSync(event.data.status, event.data.contractNumber);
+      }
+    };
+    window.addEventListener('message', onMessage);
+
+    return () => {
+      if (bc) bc.close();
+      window.removeEventListener('message', onMessage);
+    };
+  }, [isOpen, contract?.contractNumber, onRefresh]);
+
+  const handleCreateVnPayStaff = async () => {
+    if (!contract?.id) return;
+    setIsCreatingVnPay(true);
+    setVnpayError(null);
+    try {
+      const amt = Number(depositAmount) || undefined;
+      const res = await groupBookingService.createGroupVnPayPayment(contract.id, amt);
+      if (res.result?.paymentUrl) {
+        try {
+          localStorage.setItem(
+            'vnpay_active_session',
+            JSON.stringify({
+              source: 'WALK_IN',
+              contractNumber: contract.contractNumber,
+              contractId: contract.id,
+              isGroupContract: true,
+              paymentId: res.result.paymentId,
+              returnUrl: window.location.pathname + window.location.search,
+            })
+          );
+        } catch {}
+
+        window.open(res.result.paymentUrl, '_blank', 'width=1000,height=750');
+      }
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        (err as { message?: string })?.message ||
+        'Không thể tạo phiên thanh toán VNPAY Sandbox.';
+      setVnpayError(msg);
+    } finally {
+      setIsCreatingVnPay(false);
+    }
+  };
 
   const handleDepositSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -440,13 +512,29 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                       />
                     </div>
 
-                    <div className="flex items-center justify-end gap-3 pt-1">
+                    {vnpayError && (
+                      <p className="text-xs font-bold text-red-600 bg-red-50 p-2 rounded-lg">
+                        {vnpayError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleCreateVnPayStaff}
+                        disabled={isCreatingVnPay}
+                        className="h-10 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold uppercase transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shadow-xs"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        {isCreatingVnPay ? 'Đang mở VNPAY...' : 'Tạo Phiên VNPAY Sandbox (Quét Tại Quầy)'}
+                      </button>
+
                       <button
                         type="submit"
                         disabled={isDepositing}
                         className="h-10 px-5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold uppercase transition-colors cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                       >
-                        {isDepositing ? 'Đang xử lý...' : 'Xác Nhận Thu Cọc 50%'}
+                        {isDepositing ? 'Đang xử lý...' : 'Xác Nhận Thu Cọc Thủ Công'}
                       </button>
                     </div>
                   </form>

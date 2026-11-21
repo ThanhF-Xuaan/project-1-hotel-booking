@@ -19,6 +19,8 @@ public class PaymentResponse {
     Long id;
     Long bookingId;
     String bookingNumber;
+    Long groupContractId;
+    String contractNumber;
     Long serviceOrderId;
     BigDecimal totalAmount;
     PaymentPurpose paymentPurpose;

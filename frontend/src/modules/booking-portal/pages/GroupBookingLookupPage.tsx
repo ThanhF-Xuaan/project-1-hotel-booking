@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
@@ -11,6 +11,9 @@ import {
   Users,
   CreditCard,
   Clock,
+  ExternalLink,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
@@ -33,6 +36,12 @@ export const GroupBookingLookupPage: React.FC = () => {
   const [searchError, setSearchError] = useState('');
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
   const [cancelSuccess, setCancelSuccess] = useState(false);
+
+  // VNPAY Sandbox 50% Deposit Gateway State
+  const [isCreatingPayment, setIsCreatingPayment] = useState(false);
+  const [isPollingPayment, setIsPollingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
 
   useEffect(() => {
     if (!urlContractNumber) return;
@@ -107,6 +116,152 @@ export const GroupBookingLookupPage: React.FC = () => {
 
   const formatVND = (amount?: number) =>
     new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
+
+  const refreshContract = useCallback(async () => {
+    if (!contractNumber.trim()) return;
+    try {
+      const res = await groupBookingService.getPublicContractByNumber(
+        contractNumber.trim(),
+        taxCode.trim() || undefined
+      );
+      if (res?.result) {
+        setContract(res.result);
+      }
+    } catch (e) {
+      console.warn('Lỗi khi làm mới hợp đồng:', e);
+    }
+  }, [contractNumber, taxCode]);
+
+  // Lắng nghe sự kiện đồng bộ thanh toán qua BroadcastChannel / localStorage / window message
+  useEffect(() => {
+    if (!contract?.contractNumber) return;
+
+    const handleSync = (status: string, cNum?: string) => {
+      if (status === 'PAID' || status === 'SUCCESS') {
+        if (!cNum || cNum === contract.contractNumber) {
+          setIsPollingPayment(false);
+          setPaymentSuccess(true);
+          void refreshContract();
+        }
+      }
+    };
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      bc = new BroadcastChannel('vnpay_payment_sync');
+      bc.onmessage = (event) => {
+        if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
+          handleSync(event.data.status, event.data.contractNumber);
+        }
+      };
+    } catch {}
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
+        handleSync(event.data.status, event.data.contractNumber);
+      }
+    };
+    window.addEventListener('message', onMessage);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'vnpay_payment_sync_event' && event.newValue) {
+        try {
+          const parsed = JSON.parse(event.newValue);
+          handleSync(parsed.status, parsed.contractNumber);
+        } catch {}
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      if (bc) bc.close();
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [contract?.contractNumber, refreshContract]);
+
+  // Polling backend API khi đang chờ khách thanh toán trên cổng VNPAY
+  useEffect(() => {
+    if (!isPollingPayment || !contract?.contractNumber) return;
+
+    let active = true;
+    const interval = setInterval(async () => {
+      try {
+        const res = await groupBookingService.getLatestPaymentStatus(contract.contractNumber);
+        if (!active) return;
+        if (res?.result && res.result.status === 'SUCCESS') {
+          clearInterval(interval);
+          setIsPollingPayment(false);
+          setPaymentSuccess(true);
+          void refreshContract();
+        }
+      } catch (e) {
+        console.warn('Lỗi khi polling trạng thái cọc VNPAY:', e);
+      }
+    }, 3000);
+
+    const timeout = setTimeout(() => {
+      if (active) setIsPollingPayment(false);
+    }, 10 * 60 * 1000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+      clearTimeout(timeout);
+    };
+  }, [isPollingPayment, contract?.contractNumber, refreshContract]);
+
+  const remainingDeposit = contract
+    ? Math.max(0, (contract.depositAmount || 0) - (contract.depositPaidAmount || 0))
+    : 0;
+
+  const needsDeposit =
+    contract &&
+    remainingDeposit > 0 &&
+    contract.status !== 'CANCELLED' &&
+    contract.status !== 'CANCELLED_NO_DEPOSIT' &&
+    contract.status !== 'NO_SHOW' &&
+    contract.status !== 'SETTLED' &&
+    contract.status !== 'COMPLETED';
+
+  const handleCreateVnPayPayment = async () => {
+    if (!contract) return;
+    setIsCreatingPayment(true);
+    setPaymentError(null);
+    try {
+      const res = await groupBookingService.createPublicGroupVnPayPayment(
+        contract.contractNumber,
+        taxCode.trim() || undefined,
+        remainingDeposit
+      );
+      if (res.result?.paymentUrl) {
+        try {
+          localStorage.setItem(
+            'vnpay_active_session',
+            JSON.stringify({
+              source: 'GROUP_PORTAL',
+              contractNumber: contract.contractNumber,
+              contractId: contract.id,
+              isGroupContract: true,
+              paymentId: res.result.paymentId,
+              returnUrl: window.location.pathname + window.location.search,
+            })
+          );
+        } catch {}
+
+        window.open(res.result.paymentUrl, '_blank');
+        setIsPollingPayment(true);
+      }
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        (err as { message?: string })?.message ||
+        'Không thể khởi tạo phiên thanh toán VNPAY Sandbox.';
+      setPaymentError(msg);
+    } finally {
+      setIsCreatingPayment(false);
+    }
+  };
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -310,6 +465,122 @@ export const GroupBookingLookupPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* VNPAY SANDBOX 50% DEPOSIT GATEWAY CARD */}
+            {needsDeposit && (
+              <div className="bg-gradient-to-br from-red-50 via-white to-amber-50 rounded-2xl border-2 border-red-200 p-6 space-y-5 shadow-sm">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-red-100 pb-4">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-600 text-white font-bold flex items-center justify-center text-sm shadow-xs">
+                      VNP
+                    </div>
+                    <div>
+                      <h3 className="text-base font-black text-neutral-900 tracking-tight flex items-center gap-2">
+                        <span>Thanh Toán Đặt Cọc 50% Trực Tuyến Qua VNPAY Sandbox</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                          Điều 328 BLDS 2015
+                        </span>
+                      </h3>
+                      <p className="text-xs text-neutral-600">
+                        Xác nhận đặt cọc để kích hoạt Quỹ phòng Chắc chắn (DEFINITE) & Khởi tạo MasterFolio đoàn
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="text-right">
+                    <span className="text-[11px] text-neutral-500 block">Số tiền cọc cần thanh toán:</span>
+                    <span className="text-xl sm:text-2xl font-black text-red-600">
+                      {formatVND(remainingDeposit)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Test Card NCB Sandbox Guide */}
+                <div className="bg-white/80 backdrop-blur-xs border border-red-100 rounded-xl p-4 text-xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-neutral-800 flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-red-600" />
+                      Thông tin Thẻ ATM kiểm thử VNPAY Sandbox (NCB Bank):
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-neutral-100 text-neutral-600 font-mono">
+                      Môi trường Thử nghiệm
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-[11px]">
+                    <div className="bg-neutral-50 p-2 rounded-lg border border-neutral-200">
+                      <span className="text-neutral-400 block text-[10px]">NGÂN HÀNG</span>
+                      <strong className="text-neutral-900">NCB (Quốc Dân)</strong>
+                    </div>
+                    <div className="bg-neutral-50 p-2 rounded-lg border border-neutral-200">
+                      <span className="text-neutral-400 block text-[10px]">SỐ THẺ TEST</span>
+                      <strong className="text-neutral-900 font-mono">9704 1985 2619 1432 198</strong>
+                    </div>
+                    <div className="bg-neutral-50 p-2 rounded-lg border border-neutral-200">
+                      <span className="text-neutral-400 block text-[10px]">TÊN CHỦ THẺ</span>
+                      <strong className="text-neutral-900">NGUYEN VAN A</strong>
+                    </div>
+                    <div className="bg-neutral-50 p-2 rounded-lg border border-neutral-200">
+                      <span className="text-neutral-400 block text-[10px]">NGÀY PH / OTP</span>
+                      <strong className="text-neutral-900 font-mono">07/15 • OTP: 123456</strong>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Error Banner */}
+                {paymentError && (
+                  <div className="p-3 bg-red-100/80 border border-red-300 text-red-800 text-xs rounded-xl flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                    <span>{paymentError}</span>
+                  </div>
+                )}
+
+                {/* Polling Banner */}
+                {isPollingPayment && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+                      <span>
+                        Cổng thanh toán VNPAY đã mở trong tab mới. Đang đối soát và chờ kết quả giao dịch...
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshContract()}
+                      className="text-amber-900 font-bold hover:underline flex items-center gap-1 cursor-pointer text-xs"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Kiểm tra lại
+                    </button>
+                  </div>
+                )}
+
+                {/* CTA Button */}
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <Button
+                    type="button"
+                    isLoading={isCreatingPayment}
+                    onClick={handleCreateVnPayPayment}
+                    className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-700 text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    Thanh Toán Cọc {formatVND(remainingDeposit)} Qua VNPAY Sandbox
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Payment Success Alert */}
+            {paymentSuccess && (
+              <div className="p-4 bg-emerald-50 border-2 border-emerald-300 rounded-2xl flex items-start gap-3 text-emerald-900 text-xs shadow-xs animate-in fade-in">
+                <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold text-sm">Xác nhận thanh toán cọc 50% thành công!</p>
+                  <p className="text-emerald-700">
+                    Giao dịch qua cổng VNPAY Sandbox đã được ghi nhận. Quỹ phòng (Room Blocks) của hợp đồng đoàn{' '}
+                    <strong>{contract.contractNumber}</strong> đã được chuyển sang trạng thái <strong>DEFINITE (Chắc chắn)</strong>, và MasterFolio đoàn đã sẵn sàng cho giai đoạn nộp Rooming List.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Room Blocks List */}
             {contract.roomBlocks && contract.roomBlocks.length > 0 && (

@@ -16,6 +16,8 @@ public interface FinanceMapper {
 
     @Mapping(target = "bookingId", source = "booking.id")
     @Mapping(target = "bookingNumber", source = "booking.bookingNumber")
+    @Mapping(target = "groupContractId", source = "groupContract.id")
+    @Mapping(target = "contractNumber", source = "groupContract.contractNumber")
     @Mapping(target = "serviceOrderId", source = "serviceOrder.id")
     @Mapping(target = "gatewayResponseDescription", ignore = true)
     @Mapping(target = "bankCode", ignore = true)
@@ -44,6 +46,7 @@ public interface FinanceMapper {
 
     @Mapping(target = "paymentId", source = "payment.id")
     @Mapping(target = "bookingId", source = "booking.id")
+    @Mapping(target = "groupContractId", source = "groupContract.id")
     TransactionResponse toResponse(Transaction entity);
 
     @Mapping(target = "bookingId", source = "booking.id")

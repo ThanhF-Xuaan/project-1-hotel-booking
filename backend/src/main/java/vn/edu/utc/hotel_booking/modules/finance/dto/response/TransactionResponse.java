@@ -17,6 +17,7 @@ public class TransactionResponse {
     Long id;
     Long paymentId;
     Long bookingId;
+    Long groupContractId;
     TransactionType transactionType;
     BigDecimal amount;
     String referenceCode;

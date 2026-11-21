@@ -17,6 +17,10 @@ public interface PaymentRepository extends JpaRepository<Payment, Long>, JpaSpec
 
     List<Payment> findByBookingId(Long bookingId);
 
+    List<Payment> findByGroupContractId(Long groupContractId);
+
+    Optional<Payment> findFirstByGroupContractIdOrderByCreatedAtDesc(Long groupContractId);
+
     Optional<Payment> findByTransactionReference(String transactionReference);
 
     /** Tra cứu Payment theo mã đơn phía gateway (vnp_TxnRef / MoMo orderId) khi webhook gọi về */

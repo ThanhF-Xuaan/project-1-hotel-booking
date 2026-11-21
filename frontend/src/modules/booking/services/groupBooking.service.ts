@@ -255,4 +255,51 @@ export const groupBookingService = {
       return [];
     }
   },
+
+  /**
+   * Tạo giao dịch thanh toán đặt cọc 50% qua cổng VNPAY Sandbox trên B2B Corporate Portal
+   */
+  createPublicGroupVnPayPayment: (contractNumber: string, phone?: string, amount?: number) =>
+    apiClient.post<{
+      paymentUrl: string;
+      paymentId: number;
+      txnRef: string;
+      expiresAt: string;
+    }>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/create-vnpay`,
+      {
+        phone,
+        amount,
+      }
+    ),
+
+  /**
+   * Lấy trạng thái giao dịch thanh toán mới nhất của hợp đồng đoàn (cho B2B Portal polling)
+   */
+  getLatestPaymentStatus: (contractNumber: string) =>
+    apiClient.get<{
+      paymentId: number;
+      contractId: number;
+      contractNumber: string;
+      status: string;
+      amount: number;
+      gatewayTxnId: string;
+      transactionReference?: string;
+      updatedAt?: string;
+    } | null>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/latest-status`
+    ),
+
+  /**
+   * Tạo giao dịch thanh toán cọc VNPAY Sandbox tại quầy cho Lễ tân / Nhân viên nội bộ
+   */
+  createGroupVnPayPayment: (contractId: number, amount?: number) =>
+    apiClient.post<{
+      paymentUrl: string;
+      paymentId: number;
+      txnRef: string;
+      expiresAt: string;
+    }>(`${BASE_URL}/${contractId}/payments/create-vnpay`, {
+      amount,
+    }),
 };

@@ -17,8 +17,13 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRepository;
+import vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository;
+import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.ProcessRefundRequest;
@@ -71,6 +76,8 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
     TransactionRepository transactionRepository;
     InvoiceRepository invoiceRepository;
     BookingRepository bookingRepository;
+    GroupContractRepository groupContractRepository;
+    GroupContractService groupContractService;
     ServiceOrderRepository serviceOrderRepository;
     FinanceMapper financeMapper;
     FolioLedgerService folioLedgerService;
@@ -88,6 +95,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
     /** TTL lock phiên thanh toán = 10 phút (Rules concurrency — FE đồng bộ countdown) */
     private static final Duration GATEWAY_LOCK_TTL = Duration.ofMinutes(10);
     private static final String GATEWAY_LOCK_PREFIX = "payment:lock:booking:";
+    private static final String GATEWAY_CONTRACT_LOCK_PREFIX = "payment:lock:group:";
 
     @Override
     @Transactional
@@ -184,6 +192,88 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         if (request.getMethod() != PaymentMethod.VNPAY && request.getMethod() != PaymentMethod.MOMO) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
                     "Phương thức " + request.getMethod() + " không phải thanh toán online qua gateway");
+        }
+
+        // ==================== A. THANH TOÁN HỢP ĐỒNG ĐOÀN GIT ====================
+        if (request.getContractId() != null) {
+            GroupContract contract = groupContractRepository.findById(request.getContractId())
+                    .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND,
+                            "Không tìm thấy hợp đồng đoàn: " + request.getContractId()));
+
+            if (contract.getStatus() == GroupContractStatus.DEPOSIT_PAID ||
+                    contract.getStatus() == GroupContractStatus.ROOMING_LIST_ATTACHED ||
+                    contract.getStatus() == GroupContractStatus.IN_HOUSE ||
+                    contract.getStatus() == GroupContractStatus.SETTLED ||
+                    contract.getStatus() == GroupContractStatus.COMPLETED) {
+                throw new AppException(ErrorCode.GROUP_CONTRACT_ALREADY_DEPOSITED,
+                        "Hợp đồng đoàn đã được đặt cọc hoặc đã thanh toán trước đó");
+            }
+            if (contract.getStatus() == GroupContractStatus.CANCELLED ||
+                    contract.getStatus() == GroupContractStatus.CANCELLED_NO_DEPOSIT ||
+                    contract.getStatus() == GroupContractStatus.NO_SHOW) {
+                throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                        "Hợp đồng đoàn không ở trạng thái hợp lệ để đặt cọc");
+            }
+
+            BigDecimal depositAmount = contract.getDepositAmount();
+            if (depositAmount == null || depositAmount.compareTo(BigDecimal.ZERO) <= 0) {
+                depositAmount = contract.getTotalContractValue() != null
+                        ? contract.getTotalContractValue().multiply(BigDecimal.valueOf(0.50))
+                        : BigDecimal.ZERO;
+            }
+            if (request.getAmount() != null && request.getAmount().compareTo(BigDecimal.ZERO) > 0) {
+                if (depositAmount.compareTo(BigDecimal.ZERO) > 0 && request.getAmount().compareTo(depositAmount) < 0) {
+                    throw new AppException(ErrorCode.GROUP_CONTRACT_DEPOSIT_INSUFFICIENT,
+                            "Số tiền đặt cọc tối thiểu là 50% (" + depositAmount + " VNĐ)");
+                }
+                depositAmount = request.getAmount();
+            }
+
+            PaymentGateway gateway = findGateway(request.getMethod());
+            String lockKey = GATEWAY_CONTRACT_LOCK_PREFIX + contract.getId();
+            String txnRef = generateTxnRef(request.getMethod());
+            Boolean acquired = redisTemplate.opsForValue()
+                    .setIfAbsent(lockKey, txnRef, GATEWAY_LOCK_TTL);
+            if (!Boolean.TRUE.equals(acquired)) {
+                throw new AppException(ErrorCode.PAYMENT_CALLBACK_DUPLICATED,
+                        "Đã có phiên thanh toán đang diễn ra cho hợp đồng đoàn " + contract.getContractNumber()
+                                + " — thử lại sau " + GATEWAY_LOCK_TTL.toMinutes() + " phút");
+            }
+
+            try {
+                Payment payment = Payment.builder()
+                        .groupContract(contract)
+                        .totalAmount(depositAmount)
+                        .paymentPurpose(PaymentPurpose.DEPOSIT)
+                        .paymentMethod(request.getMethod())
+                        .gatewayTxnId(txnRef)
+                        .status(PaymentStatus.PENDING)
+                        .build();
+                Payment saved = paymentRepository.save(payment);
+
+                String orderInfo = "Coc 50% hop dong " + contract.getContractNumber();
+                String effectiveBankCode = request.getBankCode();
+                if ((effectiveBankCode == null || effectiveBankCode.isBlank()) && request.getMethod() == PaymentMethod.VNPAY) {
+                    effectiveBankCode = "VNBANK";
+                }
+                String paymentUrl = gateway.createPaymentUrl(txnRef, saved.getTotalAmount(), orderInfo, ipAddress, effectiveBankCode);
+
+                return PaymentUrlResponse.builder()
+                        .paymentUrl(paymentUrl)
+                        .paymentId(saved.getId())
+                        .txnRef(txnRef)
+                        .expiresAt(OffsetDateTime.now().plus(GATEWAY_LOCK_TTL))
+                        .build();
+            } catch (RuntimeException e) {
+                redisTemplate.delete(lockKey);
+                throw e;
+            }
+        }
+
+        // ==================== B. THANH TOÁN KHÁCH LẺ FIT & DỊCH VỤ ====================
+        if (request.getBookingId() == null) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Thiếu định danh đơn đặt phòng (bookingId) hoặc hợp đồng đoàn (contractId)");
         }
 
         Booking booking = bookingRepository.findById(request.getBookingId())
@@ -340,6 +430,48 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
         Payment saved;
 
+        // ==================== C1. XỬ LÝ THANH TOÁN HỢP ĐỒNG ĐOÀN GIT ====================
+        if (payment.getGroupContract() != null) {
+            GroupContract contract = payment.getGroupContract();
+            if (result.isSuccess()) {
+                payment.setStatus(PaymentStatus.SUCCESS);
+                payment.setPaidAt(OffsetDateTime.now());
+                payment.setTransactionReference(result.getTransactionReference());
+                saved = paymentRepository.save(payment);
+
+                Transaction transaction = Transaction.builder()
+                        .payment(saved)
+                        .groupContract(contract)
+                        .transactionType(TransactionType.PAYMENT)
+                        .amount(saved.getTotalAmount())
+                        .referenceCode(buildReferenceCode(result.getTransactionReference()))
+                        .status("COMPLETED")
+                        .issuedAt(OffsetDateTime.now())
+                        .build();
+                transactionRepository.save(transaction);
+
+                // Tự động kích hoạt hợp đồng đoàn sang DEPOSIT_PAID, chuyển block sang DEFINITE và sinh MasterFolio
+                try {
+                    GroupContractDepositRequest depositReq = GroupContractDepositRequest.builder()
+                            .amount(saved.getTotalAmount())
+                            .paymentMethodId(method == PaymentMethod.VNPAY ? 2 : 1)
+                            .transactionReference(result.getTransactionReference())
+                            .notes("Thanh toán cọc 50% trực tuyến qua cổng " + method)
+                            .build();
+                    groupContractService.confirmDeposit(contract.getId(), depositReq);
+                    log.info("Xác nhận đặt cọc thành công qua gateway {} cho hợp đồng đoàn {}", method, contract.getContractNumber());
+                } catch (Exception e) {
+                    log.error("Lỗi khi cập nhật trạng thái hợp đồng đoàn từ gateway callback: {}", e.getMessage(), e);
+                }
+            } else {
+                payment.setStatus(PaymentStatus.FAILED);
+                saved = paymentRepository.save(payment);
+            }
+
+            releaseLockForContract(contract.getId());
+            return financeMapper.toResponse(saved);
+        }
+
         if (result.isSuccess()) {
             payment.setStatus(PaymentStatus.SUCCESS);
             payment.setPaidAt(OffsetDateTime.now());
@@ -376,8 +508,20 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
 
         // Giải phóng lock — khách được phép tạo phiên mới (SUCCESS lẫn FAILED)
-        releaseLock(saved.getBooking().getId());
+        if (saved.getBooking() != null) {
+            releaseLock(saved.getBooking().getId());
+        } else if (saved.getGroupContract() != null) {
+            releaseLockForContract(saved.getGroupContract().getId());
+        }
         return financeMapper.toResponse(saved);
+    }
+
+    private void releaseLockForContract(Long contractId) {
+        try {
+            redisTemplate.delete(GATEWAY_CONTRACT_LOCK_PREFIX + contractId);
+        } catch (Exception e) {
+            log.warn("Không giải phóng được lock thanh toán hợp đồng đoàn {}: {}", contractId, e.getMessage());
+        }
     }
 
     private PaymentGateway findGateway(PaymentMethod method) {

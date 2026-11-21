@@ -19,7 +19,9 @@ export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PAID' | 'CANCELLED';
 export type InvoiceLineType = 'ROOM_RATE' | 'PRODUCT' | 'SERVICE' | 'SURCHARGE' | 'PENALTY';
 
 export interface PaymentCreateRequest {
-  bookingId: number;
+  bookingId?: number;
+  contractId?: number;
+  masterFolioId?: number;
   totalAmount: number;
   paymentPurpose?: PaymentPurpose;
   paymentMethod: PaymentMethod;
@@ -48,8 +50,10 @@ export interface PaymentSearchDto {
 
 export interface PaymentResponse {
   id: number;
-  bookingId: number;
-  bookingNumber: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  groupContractId?: number;
+  contractNumber?: string;
   totalAmount: number;
   paymentPurpose: PaymentPurpose;
   paymentMethod: PaymentMethod;
@@ -74,7 +78,8 @@ export interface PaymentResponse {
 export interface TransactionResponse {
   id: number;
   paymentId: number;
-  bookingId: number;
+  bookingId?: number;
+  groupContractId?: number;
   transactionType: TransactionType;
   amount: number;
   referenceCode?: string;

@@ -38,11 +38,21 @@ public class CreatePaymentRequest {
     /** Tùy chọn: ID của đơn dịch vụ phòng (service_orders) nếu thanh toán cho dịch vụ POS */
     Long serviceOrderId;
 
-    @NotNull(message = "bookingId không được để trống")
+    /** Tùy chọn: ID đơn đặt phòng (áp dụng cho khách lẻ FIT) */
     Long bookingId;
+
+    /** Tùy chọn: ID hợp đồng khách đoàn (áp dụng cho cọc 50% hoặc thanh toán GIT) */
+    Long contractId;
+
+    /** Tùy chọn: ID Sổ cái Master Folio (áp dụng cho quyết toán công nợ đoàn GIT) */
+    Long masterFolioId;
 
     /** Chỉ nhận VNPAY hoặc MOMO — validate trong Service */
     @NotNull(message = "method không được để trống")
     PaymentMethod method;
+
+    public boolean hasTarget() {
+        return bookingId != null || serviceOrderId != null || contractId != null || masterFolioId != null;
+    }
 }
 
