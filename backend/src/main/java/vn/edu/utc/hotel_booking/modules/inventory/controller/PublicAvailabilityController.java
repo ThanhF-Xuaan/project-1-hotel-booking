@@ -15,6 +15,7 @@ import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAvailabilitySe
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAvailabilityResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityService;
 
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -25,6 +26,16 @@ import java.util.List;
 public class PublicAvailabilityController {
 
     RoomAvailabilityService roomAvailabilityService;
+
+    @GetMapping("/hotel-summary")
+    @Operation(summary = "Tra cứu tổng số phòng còn trống tối thiểu của cả khách sạn trong khoảng ngày (dành cho GIT)")
+    public ResponseEntity<ApiResponse<Integer>> getHotelAvailableSummary(
+            @RequestParam Short hotelId,
+            @RequestParam LocalDate startDate,
+            @RequestParam LocalDate endDate) {
+        int minAvailable = roomAvailabilityService.getHotelMinAvailableRooms(hotelId, startDate, endDate);
+        return ResponseEntity.ok(ApiResponse.success(minAvailable));
+    }
 
     @PostMapping("/search")
     @Operation(summary = "Tra cứu tồn phòng theo ngày và loại phòng cho khách đặt phòng")

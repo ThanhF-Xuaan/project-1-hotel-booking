@@ -14,8 +14,10 @@ import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.BatchHoldInventoryRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.BatchReleaseInventoryRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.HoldInventoryRequest;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.request.HotelRoomTypeSearchDto;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.ReleaseInventoryRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAvailabilitySearchDto;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.HotelRoomTypeResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAvailabilityResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HoldReleaseReason;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -75,6 +77,40 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
 
         throw new AppException(ErrorCode.BOOKING_DATE_OUT_OF_HORIZON,
                 "Ngày lưu trú " + date + " nằm ngoài chân trời mở bán của khách sạn");
+    }
+
+    @Override
+    public int getHotelMinAvailableRooms(Short hotelId, LocalDate checkInDate, LocalDate checkOutDate) {
+        if (hotelId == null || checkInDate == null || checkOutDate == null || !checkOutDate.isAfter(checkInDate)) {
+            return 0;
+        }
+        HotelRoomTypeSearchDto roomSearch = new HotelRoomTypeSearchDto();
+        roomSearch.setHotelId(hotelId);
+        roomSearch.setStatus("ACTIVE");
+        roomSearch.setPage(0);
+        roomSearch.setPageSize(100);
+        List<HotelRoomTypeResponse> roomTypes = hotelRoomTypeService.filterHotelRoomTypes(roomSearch).getContent();
+        if (roomTypes.isEmpty()) {
+            return 0;
+        }
+
+        LocalDate lastNight = checkOutDate.minusDays(1);
+        Map<LocalDate, Integer> dailyTotalAvailable = new java.util.HashMap<>();
+        for (HotelRoomTypeResponse rt : roomTypes) {
+            List<RoomAvailabilityResponse> availList = getAvailability(RoomAvailabilitySearchDto.builder()
+                    .hotelRoomTypeId(rt.getId())
+                    .startDate(checkInDate)
+                    .endDate(lastNight)
+                    .build());
+            for (RoomAvailabilityResponse item : availList) {
+                dailyTotalAvailable.merge(
+                        item.getDate(),
+                        item.getAvailableCount() != null ? item.getAvailableCount() : 0,
+                        Integer::sum
+                );
+            }
+        }
+        return dailyTotalAvailable.values().stream().mapToInt(Integer::intValue).min().orElse(0);
     }
 
     @Override

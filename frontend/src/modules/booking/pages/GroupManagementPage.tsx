@@ -795,7 +795,20 @@ export const GroupManagementPage: React.FC = () => {
                       </td>
                       <td className="p-3.5 text-center">
                         <span className="font-bold text-red-600">{inq.totalRooms} phòng</span>
-                        <span className="text-[11px] text-neutral-500 block">({inq.totalGuests} khách)</span>
+                        <span className="text-[11px] text-neutral-500 block">
+                          ({inq.totalGuests} khách
+                          {inq.adultsCount != null
+                            ? `: ${inq.adultsCount} NL${inq.childrenCount ? `, ${inq.childrenCount} TE` : ''}${inq.infantsCount ? `, ${inq.infantsCount} EB` : ''}`
+                            : ''}
+                          )
+                        </span>
+                        {inq.requestedRoomTypes && inq.requestedRoomTypes.length > 0 && (
+                          <span className="text-[10px] text-neutral-500 block mt-0.5">
+                            {inq.requestedRoomTypes
+                              .map((rt) => `${rt.roomTypeName || `#${rt.hotelRoomTypeId}`}: ${rt.requestedRooms}`)
+                              .join(', ')}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3.5 text-right font-semibold text-neutral-800">
                         {inq.estimatedBudget ? `${Number(inq.estimatedBudget).toLocaleString('vi-VN')} đ` : 'Chưa định'}

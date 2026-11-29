@@ -38,6 +38,7 @@ import vn.edu.utc.hotel_booking.modules.identity.service.CompanyService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffLookupService;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.service.HotelRoomTypeService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityService;
 import vn.edu.utc.hotel_booking.modules.operation.service.StayGuestService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.service.HotelService;
@@ -71,6 +72,7 @@ public class GroupContractServiceImpl implements GroupContractService {
     GroupContractWorkbookWriter groupContractWorkbookWriter;
     BookingRepository bookingRepository;
     StayGuestService stayGuestService;
+    RoomAvailabilityService roomAvailabilityService;
 
     @Override
     @Transactional
@@ -89,6 +91,18 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         Hotel hotel = hotelService.getEntityById(request.getHotelId());
+
+        if (roomAvailabilityService != null) {
+            int availableRooms = roomAvailabilityService.getHotelMinAvailableRooms(
+                    hotel.getId(), request.getCheckInDate(), request.getCheckOutDate());
+            if (availableRooms < request.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                        String.format("Khách sạn chỉ còn tối đa %d phòng trống từ %s đến %s (yêu cầu %d phòng)",
+                                availableRooms, request.getCheckInDate(), request.getCheckOutDate(), request.getTotalRooms())
+                );
+            }
+        }
         Company company = companyService.getEntityById(request.getCompanyId());
         Staff salesStaff = staffLookupService.getStaffEntityById(currentStaffId);
         if (salesStaff == null) {
@@ -237,6 +251,18 @@ public class GroupContractServiceImpl implements GroupContractService {
         // Kiểm tra số tiền cọc tối thiểu >= 50% theo Điều 328 BLDS 2015
         if (request.getAmount().compareTo(contract.getDepositAmount()) < 0) {
             throw new AppException(ErrorCode.GROUP_CONTRACT_DEPOSIT_INSUFFICIENT);
+        }
+
+        if (roomAvailabilityService != null && contract.getHotel() != null) {
+            int availableRooms = roomAvailabilityService.getHotelMinAvailableRooms(
+                    contract.getHotel().getId(), contract.getCheckInDate(), contract.getCheckOutDate());
+            if (availableRooms < contract.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                        String.format("Không thể kích hoạt block: khách sạn chỉ còn %d phòng trống từ %s đến %s (hợp đồng yêu cầu %d phòng)",
+                                availableRooms, contract.getCheckInDate(), contract.getCheckOutDate(), contract.getTotalRooms())
+                );
+            }
         }
 
         contract.setDepositPaidAmount(request.getAmount());

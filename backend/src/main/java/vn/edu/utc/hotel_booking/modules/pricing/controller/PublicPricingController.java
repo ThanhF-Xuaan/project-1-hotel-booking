@@ -7,17 +7,23 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.request.PriceCalculationRequest;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.request.VoucherValidateRequest;
+import vn.edu.utc.hotel_booking.modules.pricing.dto.response.HotelAgePolicyResponse;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.response.PriceBreakdownDto;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.response.VoucherValidationResponse;
+import vn.edu.utc.hotel_booking.modules.pricing.service.HotelAgePolicyService;
 import vn.edu.utc.hotel_booking.modules.pricing.service.PriceEngine;
 import vn.edu.utc.hotel_booking.modules.pricing.service.VoucherService;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/public/pricing")
@@ -28,6 +34,14 @@ public class PublicPricingController {
 
     PriceEngine priceEngine;
     VoucherService voucherService;
+    HotelAgePolicyService hotelAgePolicyService;
+
+    @GetMapping("/age-policies/effective")
+    @Operation(summary = "Lấy chính sách độ tuổi hiệu lực theo khách sạn (kế thừa từ chuỗi nếu khách sạn chưa ghi đè)")
+    public ResponseEntity<ApiResponse<List<HotelAgePolicyResponse>>> getEffectiveAgePolicies(
+            @RequestParam Short hotelId) {
+        return ResponseEntity.ok(ApiResponse.success(hotelAgePolicyService.getEffectivePoliciesForHotel(hotelId)));
+    }
 
     @PostMapping("/calculate")
     @Operation(summary = "Tính toán báo giá công khai trước khi đặt phòng")

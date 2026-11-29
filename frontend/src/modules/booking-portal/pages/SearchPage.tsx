@@ -18,6 +18,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
+import DateInput from '../../../core/components/ui/DateInput';
 import Select, { type SelectOption } from '../../../core/components/ui/Select';
 import PublicFooter from '../../../core/components/layout/PublicFooter';
 import type {
@@ -690,12 +691,11 @@ export const SearchPage: React.FC = () => {
                 <span>Ngày nhận phòng</span>
                 <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInput
                 min={new Date().toISOString().split('T')[0]}
                 value={criteria.checkInDate}
-                onChange={(e) => setCriteria({ ...criteria, checkInDate: e.target.value })}
-                className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
+                onChange={(val) => setCriteria({ ...criteria, checkInDate: val })}
+                inputClassName="font-semibold"
                 required
               />
             </div>
@@ -707,12 +707,11 @@ export const SearchPage: React.FC = () => {
                 <span>Ngày trả phòng</span>
                 <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInput
                 min={criteria.checkInDate || new Date().toISOString().split('T')[0]}
                 value={criteria.checkOutDate}
-                onChange={(e) => setCriteria({ ...criteria, checkOutDate: e.target.value })}
-                className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
+                onChange={(val) => setCriteria({ ...criteria, checkOutDate: val })}
+                inputClassName="font-semibold"
                 required
               />
             </div>
@@ -1048,6 +1047,9 @@ export const SearchPage: React.FC = () => {
         initialRoomsCount={criteria.roomsCount ?? 6}
         hotelId={criteria.hotelId}
         hotelName={selectedHotelName}
+        hotels={destinations
+          .filter((d) => d.type === 'HOTEL')
+          .map((d) => ({ id: d.id, name: d.title }))}
         checkInDate={criteria.checkInDate}
         checkOutDate={criteria.checkOutDate}
         onSwitchToFit={() => {

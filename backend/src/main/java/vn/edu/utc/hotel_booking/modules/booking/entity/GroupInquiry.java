@@ -61,6 +61,18 @@ public class GroupInquiry extends BaseEntity {
     @Builder.Default
     Integer totalGuests = 1;
 
+    @Column(name = "adults_count", nullable = false)
+    @Builder.Default
+    Integer adultsCount = 1;
+
+    @Column(name = "children_count", nullable = false)
+    @Builder.Default
+    Integer childrenCount = 0;
+
+    @Column(name = "infants_count", nullable = false)
+    @Builder.Default
+    Integer infantsCount = 0;
+
     @Column(name = "estimated_budget", precision = 15, scale = 2)
     BigDecimal estimatedBudget;
 

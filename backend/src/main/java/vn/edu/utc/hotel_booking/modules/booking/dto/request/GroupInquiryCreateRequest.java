@@ -48,9 +48,17 @@ public class GroupInquiryCreateRequest {
     @Min(value = 6, message = "Đặt phòng đoàn yêu cầu tối thiểu 6 phòng theo quy định nghiệp vụ")
     Integer totalRooms;
 
-    @NotNull(message = "Tổng số khách không được để trống")
     @Min(value = 1, message = "Tổng số khách phải lớn hơn hoặc bằng 1")
     Integer totalGuests;
+
+    @Min(value = 1, message = "Số lượng người lớn phải lớn hơn hoặc bằng 1")
+    Integer adultsCount;
+
+    @Min(value = 0, message = "Số lượng trẻ em không được âm")
+    Integer childrenCount;
+
+    @Min(value = 0, message = "Số lượng em bé không được âm")
+    Integer infantsCount;
 
     @DecimalMin(value = "0.0", message = "Ngân sách dự kiến không được âm")
     BigDecimal estimatedBudget;

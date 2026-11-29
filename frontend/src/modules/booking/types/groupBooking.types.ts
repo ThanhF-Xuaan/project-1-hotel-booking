@@ -162,6 +162,9 @@ export interface GroupInquiryCreateRequest {
   checkOutDate: string;
   totalRooms: number;
   totalGuests: number;
+  adultsCount?: number;
+  childrenCount?: number;
+  infantsCount?: number;
   estimatedBudget?: number;
   specialRequests?: string;
   requestedRoomTypes: InquiryRoomTypeItemRequest[];
@@ -188,6 +191,9 @@ export interface GroupInquiryResponse {
   checkOutDate: string;
   totalRooms: number;
   totalGuests: number;
+  adultsCount?: number;
+  childrenCount?: number;
+  infantsCount?: number;
   estimatedBudget?: number;
   specialRequests?: string;
   status: GroupInquiryStatus;
@@ -196,6 +202,7 @@ export interface GroupInquiryResponse {
   convertedContractNumber?: string;
   createdAt: string;
   roomTypes?: GroupInquiryRoomTypeResponse[];
+  requestedRoomTypes?: GroupInquiryRoomTypeResponse[];
 }
 
 export interface GroupInquirySearchDto {

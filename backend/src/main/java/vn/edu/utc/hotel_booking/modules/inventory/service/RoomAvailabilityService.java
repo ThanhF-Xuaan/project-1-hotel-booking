@@ -31,4 +31,6 @@ public interface RoomAvailabilityService {
     void releaseBookedInventory(Integer hotelRoomTypeId, LocalDate startDate, LocalDate endDate, Integer roomsCount);
 
     void applyOooDelta(Integer hotelRoomTypeId, LocalDate startDate, LocalDate endDate, int delta);
+
+    int getHotelMinAvailableRooms(Short hotelId, LocalDate checkInDate, LocalDate checkOutDate);
 }
