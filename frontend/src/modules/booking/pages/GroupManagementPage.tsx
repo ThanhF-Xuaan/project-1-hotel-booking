@@ -28,11 +28,21 @@ import type {
 import { GroupCreateContractModal } from '../components/GroupCreateContractModal';
 import { GroupDetailDrawer } from '../components/GroupDetailDrawer';
 import { Select } from '../../../core/components/ui/Select';
+import { ToastContainer, type ToastMessage } from '../../../core/components/ui/Toast';
 import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 import { RoomingListImportModal } from '../components/RoomingListImportModal';
 
 export const GroupManagementPage: React.FC = () => {
   const [contracts, setContracts] = useState<GroupContractResponse[]>([]);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((type: 'success' | 'error', message: string, title?: string) => {
+    setToasts((prev) => [...prev, { id: Date.now() + Math.random(), type, title, message }]);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
   const [isLoading, setIsLoading] = useState(true);
   const [page, setPage] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -93,13 +103,13 @@ export const GroupManagementPage: React.FC = () => {
 
     try {
       await groupBookingService.rejectInquiry(inquiryId, reason.trim());
-      alert('Đã từ chối yêu cầu báo giá thành công.');
+      showToast('success', 'Đã từ chối yêu cầu báo giá thành công.');
       await loadInquiries(inquiryPage);
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
         'Không thể từ chối yêu cầu báo giá.';
-      alert(msg);
+      showToast('error', msg, 'Không thể từ chối');
     }
   };
 
@@ -182,9 +192,17 @@ export const GroupManagementPage: React.FC = () => {
   };
 
   const handleCreateSubmit = async (dto: GroupContractCreateRequest, staffId?: number) => {
-    await groupBookingService.create(dto, staffId);
-    alert('Tạo hợp đồng khách đoàn thành công! Khối phòng đã được giữ 3 ngày.');
-    await loadData(0);
+    const res = await groupBookingService.create(dto, staffId);
+    const contractNum = res.result?.contractNumber;
+    showToast(
+      'success',
+      contractNum
+        ? `Hợp đồng ${contractNum} đã được tạo và giữ phòng tạm thời.`
+        : 'Tạo hợp đồng khách đoàn thành công! Khối phòng đã được giữ chỗ.',
+      'Tạo hợp đồng thành công'
+    );
+    setActiveTab('CONTRACTS');
+    await Promise.all([loadData(0), loadInquiries(inquiryPage)]);
   };
 
   const handleRefreshDetail = async () => {
@@ -277,7 +295,7 @@ export const GroupManagementPage: React.FC = () => {
     } catch (err: unknown) {
       console.error('Lỗi khi xuất file Excel báo cáo hợp đồng đoàn:', err);
       const message = err instanceof Error ? err.message : 'Không thể xuất file Excel. Vui lòng thử lại sau.';
-      alert(message);
+      showToast('error', message, 'Lỗi xuất Excel');
     } finally {
       setIsExporting(false);
     }
@@ -776,26 +794,26 @@ export const GroupManagementPage: React.FC = () => {
                 ) : (
                   inquiries.map((inq) => (
                     <tr key={inq.id} className="hover:bg-neutral-50/70 transition-colors">
-                      <td className="p-3.5 font-mono font-bold text-neutral-900">
+                      <td className="p-3.5 font-mono font-bold text-neutral-900 whitespace-nowrap">
                         {inq.inquiryNumber}
                       </td>
-                      <td className="p-3.5">
+                      <td className="p-3.5 min-w-[180px]">
                         <div className="font-bold text-neutral-900">{inq.companyName}</div>
                         <div className="text-[11px] text-neutral-500">
                           LH: {inq.contactName} ({inq.contactPhone})
                         </div>
                       </td>
-                      <td className="p-3.5 font-medium text-neutral-700">
+                      <td className="p-3.5 font-medium text-neutral-700 min-w-[150px]">
                         {inq.hotelName || `Khách sạn #${inq.hotelId}`}
                       </td>
-                      <td className="p-3.5">
-                        <div className="font-medium text-neutral-800">
-                          {inq.checkInDate} → {inq.checkOutDate}
+                      <td className="p-3.5 whitespace-nowrap">
+                        <div className="font-medium text-neutral-800 tabular-nums">
+                          {inq.checkInDate.split('-').reverse().join('/')} → {inq.checkOutDate.split('-').reverse().join('/')}
                         </div>
                       </td>
-                      <td className="p-3.5 text-center">
-                        <span className="font-bold text-red-600">{inq.totalRooms} phòng</span>
-                        <span className="text-[11px] text-neutral-500 block">
+                      <td className="p-3.5 text-center min-w-[150px]">
+                        <span className="font-bold text-red-600 whitespace-nowrap">{inq.totalRooms} phòng</span>
+                        <span className="text-[11px] text-neutral-500 block whitespace-nowrap">
                           ({inq.totalGuests} khách
                           {inq.adultsCount != null
                             ? `: ${inq.adultsCount} NL${inq.childrenCount ? `, ${inq.childrenCount} TE` : ''}${inq.infantsCount ? `, ${inq.infantsCount} EB` : ''}`
@@ -810,14 +828,16 @@ export const GroupManagementPage: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td className="p-3.5 text-right font-semibold text-neutral-800">
+                      <td className="p-3.5 text-right font-semibold text-neutral-800 whitespace-nowrap tabular-nums">
                         {inq.estimatedBudget ? `${Number(inq.estimatedBudget).toLocaleString('vi-VN')} đ` : 'Chưa định'}
                       </td>
-                      <td className="p-3.5 text-center">
+                      <td className="p-3.5 text-center whitespace-nowrap">
                         <span
-                          className={`px-2.5 py-1 text-[11px] font-bold rounded-full ${
+                          className={`inline-block whitespace-nowrap px-2.5 py-1 text-[11px] font-bold rounded-full ${
                             inq.status === 'PENDING'
                               ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                              : inq.status === 'QUOTED'
+                              ? 'bg-blue-100 text-blue-800 border border-blue-200'
                               : inq.status === 'CONVERTED'
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                               : inq.status === 'REJECTED'
@@ -827,21 +847,23 @@ export const GroupManagementPage: React.FC = () => {
                         >
                           {inq.status === 'PENDING'
                             ? 'Chờ xử lý'
+                            : inq.status === 'QUOTED'
+                            ? 'Đã báo giá (Chờ cọc)'
                             : inq.status === 'CONVERTED'
-                            ? 'Đã lập hợp đồng'
+                            ? 'Đã chuyển hợp đồng'
                             : inq.status === 'REJECTED'
                             ? 'Đã từ chối'
                             : inq.status}
                         </span>
                       </td>
-                      <td className="p-3.5 text-right">
+                      <td className="p-3.5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
                           {inq.status === 'PENDING' && (
                             <>
                               <button
                                 type="button"
                                 onClick={() => handleRejectInquiry(inq.id)}
-                                className="px-2.5 py-1 rounded-lg border border-neutral-300 hover:bg-neutral-100 text-neutral-600 text-[11px] font-bold cursor-pointer transition-colors"
+                                className="px-2.5 py-1.5 rounded-lg border border-neutral-300 hover:bg-neutral-100 text-neutral-600 text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap"
                               >
                                 Từ chối
                               </button>
@@ -851,17 +873,22 @@ export const GroupManagementPage: React.FC = () => {
                                   setPrefillInquiry(inq);
                                   setIsCreateOpen(true);
                                 }}
-                                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer shadow-2xs flex items-center gap-1 transition-colors"
+                                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer shadow-2xs flex items-center gap-1 transition-colors whitespace-nowrap"
                               >
                                 <span>Lập Hợp Đồng</span>
-                                <ArrowRight className="w-3.5 h-3.5" />
+                                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                               </button>
                             </>
                           )}
-                          {inq.status === 'CONVERTED' && inq.convertedContractNumber && (
-                            <span className="text-[11px] font-mono text-emerald-700 font-bold">
+                          {(inq.status === 'QUOTED' || inq.status === 'CONVERTED') && inq.convertedContractNumber && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('CONTRACTS')}
+                              className="text-[11px] font-mono text-emerald-700 hover:text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer"
+                              title="Chuyển sang tab Hợp Đồng Khách Đoàn"
+                            >
                               HĐ: {inq.convertedContractNumber}
-                            </span>
+                            </button>
                           )}
                         </div>
                       </td>
@@ -945,6 +972,8 @@ export const GroupManagementPage: React.FC = () => {
           }}
         />
       )}
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 };

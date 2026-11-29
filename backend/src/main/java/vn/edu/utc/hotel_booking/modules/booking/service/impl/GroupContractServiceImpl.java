@@ -34,6 +34,7 @@ import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
 import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Company;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Staff;
+import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
 import vn.edu.utc.hotel_booking.modules.identity.service.CompanyService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffLookupService;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -42,6 +43,9 @@ import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityServic
 import vn.edu.utc.hotel_booking.modules.operation.service.StayGuestService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.service.HotelService;
+import vn.edu.utc.hotel_booking.modules.pricing.dto.response.TaxCategoryResponse;
+import vn.edu.utc.hotel_booking.modules.pricing.service.TaxCategoryService;
+import vn.edu.utc.hotel_booking.modules.pricing.service.VatRuleService;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -73,6 +77,9 @@ public class GroupContractServiceImpl implements GroupContractService {
     BookingRepository bookingRepository;
     StayGuestService stayGuestService;
     RoomAvailabilityService roomAvailabilityService;
+    VatRuleService vatRuleService;
+    TaxCategoryService taxCategoryService;
+    AuditLogService auditLogService;
 
     @Override
     @Transactional
@@ -115,12 +122,29 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         BigDecimal subtotal = BigDecimal.ZERO;
+        Integer firstTaxCategoryId = null;
+        int totalBlockedRoomsInRequest = 0;
         if (request.getRoomBlocks() != null) {
             for (GroupContractCreateRequest.ContractRoomBlockItem block : request.getRoomBlocks()) {
+                totalBlockedRoomsInRequest += (block.getBlockedRooms() != null ? block.getBlockedRooms() : 0);
                 BigDecimal blockCost = block.getNegotiatedRatePerNight()
                         .multiply(BigDecimal.valueOf(block.getBlockedRooms()))
                         .multiply(BigDecimal.valueOf(nights));
                 subtotal = subtotal.add(blockCost);
+
+                if (firstTaxCategoryId == null) {
+                    HotelRoomType rt = hotelRoomTypeService.getEntityById(block.getHotelRoomTypeId());
+                    if (rt != null && rt.getTaxCategoryId() != null) {
+                        firstTaxCategoryId = rt.getTaxCategoryId();
+                    }
+                }
+            }
+            if (totalBlockedRoomsInRequest != request.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.INVALID_REQUEST_DATA,
+                        String.format("Tổng số phòng trong Room Block (%d) phải bằng tổng số phòng hợp đồng (%d)",
+                                totalBlockedRoomsInRequest, request.getTotalRooms())
+                );
             }
         }
 
@@ -128,18 +152,29 @@ public class GroupContractServiceImpl implements GroupContractService {
         BigDecimal serviceFeeAmount = subtotal.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
         BigDecimal vatBase = subtotal.add(serviceFeeAmount);
-        BigDecimal vatRate = request.getVatRate() != null ? request.getVatRate() : BigDecimal.valueOf(10.00);
+        BigDecimal vatRate = resolveEffectiveVatRate(firstTaxCategoryId, request.getVatRate());
         BigDecimal vatAmount = vatBase.multiply(vatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
         BigDecimal totalContractValue = vatBase.add(vatAmount);
         BigDecimal depositAmount = totalContractValue.multiply(depositRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
-        // Giữ chỗ phòng tối đa 3 ngày để chờ chuyển khoản đặt cọc
-        OffsetDateTime depositDueDate = OffsetDateTime.now().plusDays(3);
-        // Hạn chốt danh sách phòng (Cutoff date: 7 ngày trước check-in)
-        OffsetDateTime cutoffDate = request.getCheckInDate().minusDays(7).atStartOfDay().atOffset(ZoneOffset.ofHours(7));
-        // Hạn thanh toán toàn bộ hợp đồng (3 ngày trước check-in)
-        OffsetDateTime finalPaymentDueDate = request.getCheckInDate().minusDays(3).atStartOfDay().atOffset(ZoneOffset.ofHours(7));
+        ZoneOffset vnZone = ZoneOffset.ofHours(7);
+        OffsetDateTime now = OffsetDateTime.now(vnZone);
+        OffsetDateTime checkInStart = request.getCheckInDate().atStartOfDay().atOffset(vnZone);
+
+        // Giữ chỗ phòng tối đa 3 ngày để chờ chuyển khoản đặt cọc (không vượt quá thời điểm check-in)
+        OffsetDateTime rawDepositDue = now.plusDays(3);
+        OffsetDateTime depositDueDate = rawDepositDue.isAfter(checkInStart)
+                ? (checkInStart.isAfter(now) ? checkInStart : now)
+                : rawDepositDue;
+
+        // Hạn chốt danh sách phòng (Cutoff date: 7 ngày trước check-in, không rơi về quá khứ)
+        OffsetDateTime rawCutoff = request.getCheckInDate().minusDays(7).atStartOfDay().atOffset(vnZone);
+        OffsetDateTime cutoffDate = rawCutoff.isBefore(now) ? now : rawCutoff;
+
+        // Hạn thanh toán toàn bộ hợp đồng (3 ngày trước check-in, không rơi về quá khứ)
+        OffsetDateTime rawFinalDue = request.getCheckInDate().minusDays(3).atStartOfDay().atOffset(vnZone);
+        OffsetDateTime finalPaymentDueDate = rawFinalDue.isBefore(now) ? now : rawFinalDue;
 
         String contractNumber = generateContractNumber();
 
@@ -216,7 +251,44 @@ public class GroupContractServiceImpl implements GroupContractService {
             groupInquiryService.markQuoted(request.getInquiryId(), savedContract);
         }
 
+        if (auditLogService != null) {
+            auditLogService.recordLog(
+                    currentStaffId,
+                    "CREATE_GROUP_CONTRACT",
+                    "GROUP_CONTRACT",
+                    String.valueOf(savedContract.getId()),
+                    null,
+                    String.format("Contract=%s, Company=%d, Rooms=%d, Total=%s, VAT=%s%%, Deposit50=%s",
+                            savedContract.getContractNumber(),
+                            company.getId(),
+                            savedContract.getTotalRooms(),
+                            savedContract.getTotalContractValue(),
+                            vatRate,
+                            savedContract.getDepositAmount()),
+                    "ADMIN_PORTAL",
+                    "GroupContractService"
+            );
+        }
+
         return mapToResponse(savedContract, null);
+    }
+
+    private BigDecimal resolveEffectiveVatRate(Integer taxCategoryId, BigDecimal fallbackRate) {
+        Integer resolvedCategoryId = taxCategoryId;
+        if (resolvedCategoryId == null && taxCategoryService != null) {
+            List<TaxCategoryResponse> activeCategories = taxCategoryService.getAllActive();
+            if (activeCategories != null && !activeCategories.isEmpty()) {
+                resolvedCategoryId = activeCategories.get(0).getId();
+            }
+        }
+        if (resolvedCategoryId != null && vatRuleService != null) {
+            LocalDate today = LocalDate.now(ZoneOffset.ofHours(7));
+            BigDecimal dbVat = vatRuleService.getActiveVatPercent(resolvedCategoryId, today);
+            if (dbVat != null && dbVat.compareTo(BigDecimal.ZERO) > 0) {
+                return dbVat;
+            }
+        }
+        return fallbackRate != null ? fallbackRate : BigDecimal.valueOf(10.00);
     }
 
     @Override

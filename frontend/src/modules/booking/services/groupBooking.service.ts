@@ -143,19 +143,19 @@ export const groupBookingService = {
    * Phân trang tìm kiếm yêu cầu báo giá khách đoàn (Inquiry Inbox) cho Sales Staff
    */
   filterInquiries: (searchDto: GroupInquirySearchDto) =>
-    apiClient.post<PageResponse<GroupInquiryResponse>>('/api/v1/public/group-inquiries/filter', searchDto),
+    apiClient.post<PageResponse<GroupInquiryResponse>>('/api/v1/group-inquiries/filter', searchDto),
 
   /**
    * Xem chi tiết yêu cầu báo giá
    */
   getInquiryById: (id: number) =>
-    apiClient.get<GroupInquiryResponse>(`/api/v1/public/group-inquiries/${id}`),
+    apiClient.get<GroupInquiryResponse>(`/api/v1/group-inquiries/${id}`),
 
   /**
    * Từ chối yêu cầu báo giá khách đoàn với lý do
    */
   rejectInquiry: (id: number, reason: string) =>
-    apiClient.post<GroupInquiryResponse>(`/api/v1/public/group-inquiries/${id}/reject`, { reason }),
+    apiClient.post<GroupInquiryResponse>(`/api/v1/group-inquiries/${id}/reject`, { reason }),
 
   /**
    * Xem danh sách Quỹ phòng đoàn (Room Blocks) của hợp đồng

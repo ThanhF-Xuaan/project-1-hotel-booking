@@ -102,17 +102,6 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
     };
   }, [isOpen, contract?.id, contract?.depositAmount, contract?.depositPaidAmount]);
 
-  if (!isOpen || !contract) return null;
-
-  const depositPercent =
-    contract.depositAmount > 0
-      ? Math.min(100, Math.round((contract.depositPaidAmount / contract.depositAmount) * 100))
-      : 0;
-
-  const isCutoffPassed = contract.cutoffDate
-    ? new Date(contract.cutoffDate) < new Date()
-    : false;
-
   useEffect(() => {
     if (!isOpen || !contract?.contractNumber) return;
 
@@ -147,6 +136,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
     };
   }, [isOpen, contract?.contractNumber, onRefresh]);
 
+  if (!isOpen || !contract) return null;
+
+  const depositPercent =
+    contract.depositAmount > 0
+      ? Math.min(100, Math.round((contract.depositPaidAmount / contract.depositAmount) * 100))
+      : 0;
+
+  const isCutoffPassed = contract.cutoffDate
+    ? new Date(contract.cutoffDate) < new Date()
+    : false;
+
   const handleCreateVnPayStaff = async () => {
     if (!contract?.id) return;
     setIsCreatingVnPay(true);
@@ -169,7 +169,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
           );
         } catch {}
 
-        window.open(res.result.paymentUrl, '_blank', 'width=1000,height=750');
+        window.open(res.result.paymentUrl, '_blank');
       }
     } catch (err: unknown) {
       const msg =
@@ -673,7 +673,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                 className="h-10 px-4 rounded-xl border border-red-300 text-red-600 hover:bg-red-50 font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5"
               >
                 <Ban className="w-4 h-4" />
-                Hủy Hợp Đồng (Bậc Thang)
+                Hủy Hợp Đồng
               </button>
             )}
 

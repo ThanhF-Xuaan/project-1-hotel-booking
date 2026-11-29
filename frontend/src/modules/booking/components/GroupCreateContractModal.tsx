@@ -12,6 +12,7 @@ import {
   Loader2,
   Search,
   PenTool,
+  ChevronDown,
 } from 'lucide-react';
 import { groupBookingService, type CompanyOption } from '../services/groupBooking.service';
 import { hotelService } from '../../organization/services/hotel.service';
@@ -20,6 +21,8 @@ import { hotelRoomTypeService } from '../../inventory/services/hotelRoomType.ser
 import type { HotelRoomTypeDto } from '../../inventory/types/inventory.types';
 import type { GroupContractCreateRequest, GroupInquiryResponse } from '../types/groupBooking.types';
 import { Select } from '../../../core/components/ui/Select';
+import DateInput from '../../../core/components/ui/DateInput';
+import { apiClient } from '../../../core/api/client';
 import { cn } from '../../../core/utils/cn';
 
 export interface GroupCreateContractModalProps {
@@ -85,15 +88,24 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number>(0);
   const [isLoadingCompanies, setIsLoadingCompanies] = useState(false);
+  const [isCompanyComboboxOpen, setIsCompanyComboboxOpen] = useState(false);
+  const companyComboboxRef = useRef<HTMLDivElement>(null);
 
   // Common contract fields
   const [fetchedHotels, setFetchedHotels] = useState<{ id: number; name: string }[]>([]);
   const [isLoadingHotels, setIsLoadingHotels] = useState(false);
-  const displayHotels = fetchedHotels.length > 0 ? fetchedHotels : (hotelList && hotelList.length > 0 ? hotelList : []);
+  const baseHotels = fetchedHotels.length > 0 ? fetchedHotels : (hotelList && hotelList.length > 0 ? hotelList : []);
+  const displayHotels =
+    prefillInquiry?.hotelId && !baseHotels.some((h) => h.id === prefillInquiry.hotelId)
+      ? [{ id: prefillInquiry.hotelId, name: prefillInquiry.hotelName || `Khách sạn #${prefillInquiry.hotelId}` }, ...baseHotels]
+      : baseHotels;
   const [hotelId, setHotelId] = useState<number>(0);
-  const effectiveHotelId = displayHotels.some((h) => h.id === hotelId) ? hotelId : (displayHotels[0]?.id || 1);
+  const effectiveHotelId = displayHotels.some((h) => h.id === hotelId)
+    ? hotelId
+    : (prefillInquiry?.hotelId || displayHotels[0]?.id || 1);
   const [availableRoomTypes, setAvailableRoomTypes] = useState<RoomTypeItem[]>([]);
   const [isLoadingRoomTypes, setIsLoadingRoomTypes] = useState(false);
+  const [vatRate, setVatRate] = useState<number>(10);
 
   // Staff / Employee handling
   const [staffs, setStaffs] = useState<StaffDto[]>([]);
@@ -214,20 +226,57 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
 
   useEffect(() => {
     if (isOpen && prefillInquiry) {
-      setCompanyMode('NEW');
       setNewCompanyName(prefillInquiry.companyName || '');
       setNewCompanyTaxCode(prefillInquiry.taxCode || '');
       setNewContactPhone(prefillInquiry.contactPhone || '');
       setNewContactEmail(prefillInquiry.contactEmail || '');
       setGroupName(`Đoàn ${prefillInquiry.companyName}`);
+      setCompanyLegalRep(prefillInquiry.contactName || '');
       setSignerName(prefillInquiry.contactName || '');
       if (prefillInquiry.hotelId) setHotelId(prefillInquiry.hotelId);
       if (prefillInquiry.checkInDate) setCheckInDate(prefillInquiry.checkInDate);
       if (prefillInquiry.checkOutDate) setCheckOutDate(prefillInquiry.checkOutDate);
       if (prefillInquiry.totalGuests) setTotalGuests(prefillInquiry.totalGuests);
       if (prefillInquiry.specialRequests) setSpecialRequests(prefillInquiry.specialRequests);
+
+      const inqCompName = prefillInquiry.companyName.trim().toLowerCase();
+      const matched =
+        companies.find(
+          (c) =>
+            (prefillInquiry.taxCode && c.taxCode && c.taxCode.trim() === prefillInquiry.taxCode.trim()) ||
+            c.companyName.trim().toLowerCase() === inqCompName
+        ) ||
+        companies.find((c) => {
+          const cName = c.companyName.trim().toLowerCase();
+          return cName.includes(inqCompName) || inqCompName.includes(cName);
+        });
+      if (matched) {
+        setSelectedCompanyId(matched.id);
+        setNewCompanyName(matched.companyName);
+        setNewCompanyTaxCode(matched.taxCode || '');
+        if (matched.address) setNewCompanyAddress(matched.address);
+      } else {
+        setSelectedCompanyId(0);
+      }
+      setCompanyMode('NEW');
     }
-  }, [isOpen, prefillInquiry]);
+  }, [isOpen, prefillInquiry, companies]);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (companyComboboxRef.current && !companyComboboxRef.current.contains(event.target as Node)) {
+        setIsCompanyComboboxOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    loadHotels();
+    loadStaffs();
+  }, [isOpen, loadHotels, loadStaffs]);
 
   const loadCompanies = useCallback(async () => {
     if (companies.length > 0 || isLoadingCompanies) return;
@@ -257,9 +306,6 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
       .then((res) => {
         if (!ignore) {
           setCompanies(res);
-          if (res.length > 0) {
-            setSelectedCompanyId(res[0].id);
-          }
         }
       })
       .finally(() => {
@@ -291,25 +337,63 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
           basePrice: Number(rt.basePrice) || 1200000,
         }));
 
+        const firstTaxCategoryId = content[0]?.taxCategoryId;
+        apiClient
+          .get<number>('/api/v1/pricing/vat-rules/effective', {
+            params: firstTaxCategoryId ? { taxCategoryId: firstTaxCategoryId } : undefined,
+          })
+          .then((vatRes) => {
+            if (!ignore && typeof vatRes.result === 'number' && vatRes.result > 0) {
+              setVatRate(vatRes.result);
+            }
+          })
+          .catch(() => {
+            // Giữ vatRate mặc định nếu chưa có cấu hình riêng
+          });
+
         setAvailableRoomTypes(items);
-        if (items.length > 0) {
-          setBlocks([
-            {
-              hotelRoomTypeId: items[0].id,
-              roomTypeName: items[0].name,
-              blockedRooms: 6,
-              negotiatedRatePerNight: items[0].basePrice,
-            },
-          ]);
+
+        const inquiryRoomTypes =
+          prefillInquiry && Number(effectiveHotelId) === Number(prefillInquiry.hotelId)
+            ? prefillInquiry.requestedRoomTypes || prefillInquiry.roomTypes || []
+            : [];
+
+        if (inquiryRoomTypes.length > 0) {
+          setBlocks(
+            inquiryRoomTypes.map((rt) => {
+              const matchedItem = items.find((it) => it.id === rt.hotelRoomTypeId);
+              return {
+                hotelRoomTypeId: rt.hotelRoomTypeId,
+                roomTypeName: matchedItem?.name || rt.roomTypeName || `Hạng phòng #${rt.hotelRoomTypeId}`,
+                blockedRooms: rt.requestedRooms || 6,
+                negotiatedRatePerNight: matchedItem?.basePrice || 1200000,
+              };
+            })
+          );
         } else {
-          setBlocks([
-            {
-              hotelRoomTypeId: 1,
-              roomTypeName: 'Standard Room',
-              blockedRooms: 6,
-              negotiatedRatePerNight: 1200000,
-            },
-          ]);
+          const defaultBlockedRooms =
+            prefillInquiry && Number(effectiveHotelId) === Number(prefillInquiry.hotelId)
+              ? Math.max(6, prefillInquiry.totalRooms || 6)
+              : 6;
+          if (items.length > 0) {
+            setBlocks([
+              {
+                hotelRoomTypeId: items[0].id,
+                roomTypeName: items[0].name,
+                blockedRooms: defaultBlockedRooms,
+                negotiatedRatePerNight: items[0].basePrice,
+              },
+            ]);
+          } else {
+            setBlocks([
+              {
+                hotelRoomTypeId: 1,
+                roomTypeName: 'Standard Room',
+                blockedRooms: defaultBlockedRooms,
+                negotiatedRatePerNight: 1200000,
+              },
+            ]);
+          }
         }
       })
       .catch((err: unknown) => {
@@ -334,21 +418,23 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     return () => {
       ignore = true;
     };
-  }, [isOpen, effectiveHotelId]);
+  }, [isOpen, effectiveHotelId, prefillInquiry]);
 
   if (!isOpen) return null;
 
-  const handleSelectExistingCompany = (id: number) => {
+  const handleSelectExistingCompany = (id: number, forceOverwriteContact = false) => {
     setSelectedCompanyId(id);
     const comp = companies.find((c) => c.id === id);
     if (comp) {
       setNewCompanyName(comp.companyName);
       setNewCompanyTaxCode(comp.taxCode || '');
       setNewCompanyAddress(comp.address || '');
-      setCompanyLegalRep(comp.contactPerson || '');
-      setSignerName(comp.contactPerson || '');
-      setNewContactPhone(comp.contactPhone || '');
-      setNewContactEmail(comp.contactEmail || '');
+      if (forceOverwriteContact || !prefillInquiry) {
+        setCompanyLegalRep(comp.contactPerson || '');
+        setSignerName(comp.contactPerson || '');
+        setNewContactPhone(comp.contactPhone || '');
+        setNewContactEmail(comp.contactEmail || '');
+      }
     }
   };
 
@@ -362,7 +448,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     0
   );
   const serviceFee = Math.round(subtotal * 0.05);
-  const vat = Math.round((subtotal + serviceFee) * 0.08);
+  const vat = Math.round((subtotal + serviceFee) * (vatRate / 100));
   const totalContractValue = subtotal + serviceFee + vat;
   const depositRequired = Math.round(totalContractValue * 0.5);
 
@@ -487,7 +573,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
 
       // CÁCH 2: Nếu người dùng nhập thông tin công ty mới (chưa có ID hoặc ở tab Nhập mới)
       // Tự động gọi API POST /api/v1/companies để lưu vào DB và lấy ID thật
-      if (companyMode === 'NEW' || !effectiveCompanyId) {
+      if (!effectiveCompanyId) {
         try {
           const createCompanyRes = await groupBookingService.createCompany({
             name: compName,
@@ -502,10 +588,18 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
             effectiveCompanyId = Number(createCompanyRes.result.id);
           }
         } catch (companyErr: unknown) {
-          console.warn('Lỗi khi tạo công ty mới, kiểm tra công ty sẵn có:', companyErr);
-          // Nếu đã tồn tại hoặc lỗi, fallback tìm theo danh sách có sẵn
-          if (companies.length > 0) {
-            effectiveCompanyId = companies[0].id;
+          console.warn('Lỗi khi tạo công ty mới, đối chiếu theo MST trong danh bạ:', companyErr);
+          const refreshed = await groupBookingService.getCompanies().catch(() => companies);
+          const matchedByTax = refreshed.find(
+            (c) => c.taxCode && c.taxCode.trim().toLowerCase() === compTax.toLowerCase()
+          );
+          if (matchedByTax) {
+            effectiveCompanyId = matchedByTax.id;
+          } else {
+            const errMsg =
+              (companyErr as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+              `Không thể tạo hoặc tìm thấy doanh nghiệp với MST "${compTax}". Vui lòng chọn từ danh bạ hoặc kiểm tra lại MST.`;
+            throw new Error(errMsg);
           }
         }
       }
@@ -528,7 +622,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
         totalRooms,
         totalGuests: Math.max(1, Number(totalGuests) || totalRooms * 2),
         serviceFeeRate: 5.0,
-        vatRate: 10.0,
+        vatRate,
         depositRate: 50.0,
         specialRequests: specialRequests.trim() || undefined,
         governingLaw: 'VIETNAMESE_LAW',
@@ -592,6 +686,36 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
               </div>
             )}
 
+          {prefillInquiry && (
+            <div className="bg-red-50/70 border border-red-200 rounded-2xl p-3.5 text-xs space-y-1 text-neutral-700">
+              <div className="font-bold text-red-700 flex flex-wrap items-center justify-between gap-2">
+                <span>Đang lập hợp đồng từ Yêu cầu #{prefillInquiry.inquiryNumber}</span>
+                <span>
+                  {prefillInquiry.totalRooms} phòng • {prefillInquiry.totalGuests} khách
+                  {prefillInquiry.adultsCount != null
+                    ? ` (${prefillInquiry.adultsCount} NL${prefillInquiry.childrenCount ? `, ${prefillInquiry.childrenCount} TE` : ''}${prefillInquiry.infantsCount ? `, ${prefillInquiry.infantsCount} EB` : ''})`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-neutral-600">
+                <span>
+                  <strong>Khách sạn:</strong> {prefillInquiry.hotelName || `#${prefillInquiry.hotelId}`}
+                </span>
+                <span>
+                  <strong>Ngân sách dự kiến:</strong>{' '}
+                  {prefillInquiry.estimatedBudget
+                    ? `${Number(prefillInquiry.estimatedBudget).toLocaleString('vi-VN')} đ`
+                    : 'Chưa khai báo'}
+                </span>
+                {prefillInquiry.specialRequests && (
+                  <span>
+                    <strong>Yêu cầu bổ sung:</strong> {prefillInquiry.specialRequests}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Section 1: Doanh nghiệp B2B (Hỗ trợ Cách 2: Nhập trực tiếp linh hoạt) */}
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 pb-2">
@@ -629,16 +753,27 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
 
             {/* Nếu ở chế độ chọn từ danh bạ */}
             {companyMode === 'EXISTING' && (
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
-                <label className="block text-xs font-bold text-neutral-700 uppercase mb-1 flex items-center justify-between">
-                  <span>Chọn Doanh Nghiệp B2B Có Sẵn</span>
-                  {isLoadingCompanies && (
-                    <span className="text-[11px] text-neutral-500 font-normal flex items-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin text-red-600" />
-                      Đang tải từ API...
-                    </span>
+              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-neutral-700 uppercase flex items-center gap-2">
+                    <span>Chọn Doanh Nghiệp B2B Có Sẵn</span>
+                    {isLoadingCompanies && (
+                      <span className="text-[11px] text-neutral-500 font-normal flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin text-red-600" />
+                        Đang tải từ API...
+                      </span>
+                    )}
+                  </label>
+                  {selectedCompanyId > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExistingCompany(selectedCompanyId, true)}
+                      className="text-[11px] font-bold text-red-600 hover:text-red-700 hover:underline cursor-pointer"
+                    >
+                      Dùng liên hệ mặc định của công ty
+                    </button>
                   )}
-                </label>
+                </div>
                 <Select<number>
                   value={selectedCompanyId}
                   onChange={(val) => handleSelectExistingCompany(val)}
@@ -653,30 +788,97 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
                   placeholder="Chọn doanh nghiệp..."
                   size="sm"
                 />
+                <p className="text-[11px] text-neutral-500">
+                  * Tên công ty &amp; MST được lấy theo danh bạ; bạn vẫn có thể sửa tạm thời Người đại diện / SĐT / Email bên dưới cho riêng hợp đồng này.
+                </p>
               </div>
             )}
 
             {/* Các trường nhập liệu doanh nghiệp trực tiếp (Cách 2) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className={fieldErrors.newCompanyName ? 'has-field-error' : ''}>
-                <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
-                  Tên Doanh Nghiệp / Cơ Quan Đối Tác *
-                </label>
-                <input
-                  type="text"
-                  value={newCompanyName}
-                  onChange={(e) => {
-                    setNewCompanyName(e.target.value);
-                    clearFieldError('newCompanyName');
-                  }}
-                  placeholder="VD: Tổng Công ty Cổ phần May 10"
-                  className={cn(
-                    'w-full h-11 px-3.5 border rounded-xl text-sm font-semibold focus:outline-none transition-all',
-                    fieldErrors.newCompanyName
-                      ? 'border-red-500 bg-red-50/20 focus:ring-2 focus:ring-red-500/20'
-                      : 'border-neutral-300 focus:ring-2 focus:ring-red-500'
+              <div ref={companyComboboxRef} className={cn('relative', fieldErrors.newCompanyName ? 'has-field-error' : '')}>
+                <label className="block text-xs font-bold text-neutral-700 uppercase mb-1 flex items-center justify-between gap-2">
+                  <span>Tên Doanh Nghiệp / Cơ Quan Đối Tác *</span>
+                  {selectedCompanyId > 0 && (
+                    <span className="text-[10px] font-semibold normal-case text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      Đã liên kết danh bạ (#{selectedCompanyId})
+                    </span>
                   )}
-                />
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={newCompanyName}
+                    onFocus={() => setIsCompanyComboboxOpen(true)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewCompanyName(val);
+                      setSelectedCompanyId(0);
+                      setIsCompanyComboboxOpen(true);
+                      clearFieldError('newCompanyName');
+                    }}
+                    placeholder="Nhập mới hoặc chọn từ danh bạ..."
+                    className={cn(
+                      'w-full h-11 pl-3.5 pr-9 border rounded-xl text-sm font-semibold focus:outline-none transition-all',
+                      fieldErrors.newCompanyName
+                        ? 'border-red-500 bg-red-50/20 focus:ring-2 focus:ring-red-500/20'
+                        : 'border-neutral-300 focus:ring-2 focus:ring-red-500'
+                    )}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Chọn doanh nghiệp từ danh bạ"
+                    onClick={() => setIsCompanyComboboxOpen((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                  >
+                    <ChevronDown className={`w-4 h-4 transition-transform ${isCompanyComboboxOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                </div>
+
+                {isCompanyComboboxOpen && companies.length > 0 && (
+                  <div className="absolute z-50 mt-1.5 w-full max-h-56 overflow-y-auto bg-white border border-neutral-200 rounded-xl shadow-xl py-1">
+                    {companies
+                      .filter((c) => {
+                        const q = newCompanyName.trim().toLowerCase();
+                        if (!q || selectedCompanyId === c.id) return true;
+                        return (
+                          c.companyName.toLowerCase().includes(q) ||
+                          (c.taxCode && c.taxCode.toLowerCase().includes(q))
+                        );
+                      })
+                      .map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            handleSelectExistingCompany(c.id);
+                            setIsCompanyComboboxOpen(false);
+                            clearFieldError('newCompanyName');
+                            clearFieldError('newCompanyTaxCode');
+                          }}
+                          className={cn(
+                            'w-full text-left px-3.5 py-2 text-xs hover:bg-red-50 transition-colors cursor-pointer flex items-center justify-between gap-2',
+                            selectedCompanyId === c.id ? 'bg-red-50/70 text-red-700 font-bold' : 'text-neutral-800'
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold truncate">{c.companyName}</div>
+                            {c.contactPerson && (
+                              <div className="text-[11px] text-neutral-500 truncate">
+                                Liên hệ mặc định: {c.contactPerson}
+                              </div>
+                            )}
+                          </div>
+                          {c.taxCode && (
+                            <span className="shrink-0 px-2 py-0.5 bg-neutral-100 text-neutral-600 font-mono text-[10px] rounded-md">
+                              MST: {c.taxCode}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                  </div>
+                )}
+
                 {fieldErrors.newCompanyName && (
                   <p className="text-xs text-red-600 font-medium mt-1 flex items-center gap-1">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -904,55 +1106,30 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
             {/* Hàng 2: Lịch trình & Số lượng khách */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className={fieldErrors.checkInDate ? 'has-field-error' : ''}>
-                <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
-                  Ngày nhận phòng *
-                </label>
-                <input
-                  type="date"
+                <DateInput
+                  label="Ngày nhận phòng *"
+                  required
                   value={checkInDate}
-                  onChange={(e) => {
-                    setCheckInDate(e.target.value);
+                  onChange={(val) => {
+                    setCheckInDate(val);
                     clearFieldError('checkInDate');
                   }}
-                  className={cn(
-                    'w-full h-11 px-3 border rounded-xl text-sm font-semibold focus:outline-none transition-all',
-                    fieldErrors.checkInDate
-                      ? 'border-red-500 bg-red-50/20 focus:ring-2 focus:ring-red-500/20'
-                      : 'border-neutral-300 focus:ring-2 focus:ring-red-500'
-                  )}
+                  error={fieldErrors.checkInDate}
                 />
-                {fieldErrors.checkInDate && (
-                  <p className="text-xs text-red-600 font-medium mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    {fieldErrors.checkInDate}
-                  </p>
-                )}
               </div>
 
               <div className={fieldErrors.checkOutDate ? 'has-field-error' : ''}>
-                <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
-                  Ngày trả phòng *
-                </label>
-                <input
-                  type="date"
+                <DateInput
+                  label="Ngày trả phòng *"
+                  required
+                  min={checkInDate}
                   value={checkOutDate}
-                  onChange={(e) => {
-                    setCheckOutDate(e.target.value);
+                  onChange={(val) => {
+                    setCheckOutDate(val);
                     clearFieldError('checkOutDate');
                   }}
-                  className={cn(
-                    'w-full h-11 px-3 border rounded-xl text-sm font-semibold focus:outline-none transition-all',
-                    fieldErrors.checkOutDate
-                      ? 'border-red-500 bg-red-50/20 focus:ring-2 focus:ring-red-500/20'
-                      : 'border-neutral-300 focus:ring-2 focus:ring-red-500'
-                  )}
+                  error={fieldErrors.checkOutDate}
                 />
-                {fieldErrors.checkOutDate && (
-                  <p className="text-xs text-red-600 font-medium mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    {fieldErrors.checkOutDate}
-                  </p>
-                )}
               </div>
 
               <div className={fieldErrors.totalGuests ? 'has-field-error' : ''}>
@@ -1122,7 +1299,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
                 <span className="text-neutral-300">{serviceFee.toLocaleString('vi-VN')} đ</span>
               </div>
               <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">Thuế GTGT / VAT (8%):</span>
+                <span className="text-neutral-400">Thuế GTGT / VAT ({vatRate}%):</span>
                 <span className="text-neutral-300">{vat.toLocaleString('vi-VN')} đ</span>
               </div>
               <div className="border-t border-neutral-800 pt-2 flex items-center justify-between text-xs">
