@@ -33,49 +33,68 @@ class RoomingListSampleFileGenerator {
         generateVacantRoomsFile(new File(dir, "rooming-list-3-phong-trong.xlsx"));
         generateSuiteVacantRoomsFile(new File(dir, "rooming-list-suite-rooms.xlsx"));
         generateTemplateFile(new File(dir, "rooming-list-template.xlsx"));
+        File frontendDir = new File(FRONTEND_DIR);
+        if (frontendDir.exists()) {
+            generateTemplateFile(new File(frontendDir, "rooming-list-template.xlsx"));
+        }
         generateInvalidRowsFile(new File(dir, "rooming-list-invalid-rows.xlsx"));
         generateInvalidStructureFile(new File(dir, "rooming-list-invalid-structure.xlsx"));
+        generateContract6RoomsTestFile(new File(dir, "rooming-list-GC-20261129-7341-test.xlsx"));
+    }
+
+    private void generateContract6RoomsTestFile(File targetFile) throws IOException {
+        vn.edu.utc.hotel_booking.modules.booking.service.impl.ExcelParserServiceImpl parser =
+                new vn.edu.utc.hotel_booking.modules.booking.service.impl.ExcelParserServiceImpl();
+        List<String> guestTypes = List.of(
+                "ADULT (Người lớn 12-99 tuổi)",
+                "CHILD (Trẻ em 6-11 tuổi)",
+                "INFANT (Em bé 0-5 tuổi)"
+        );
+        List<String> roomGroups = List.of(
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 1",
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 2",
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 3",
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 4",
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 5",
+                "Standard Room (Phòng Tiêu chuẩn) - Phòng 6"
+        );
+        byte[] baseBytes = parser.generateRoomingListTemplate(guestTypes, roomGroups);
+
+        String[][] rows = {
+                {"Nguyễn Văn An", "ADULT (Người lớn 12-99 tuổi)", "Nam", "12/03/1988", "Việt Nam", "001088001234", "Phường Dịch Vọng, Cầu Giấy, Hà Nội", "0912345601", "an.nguyen@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 1", "", "Trưởng đoàn"},
+                {"Trần Thị Bích", "ADULT (Người lớn 12-99 tuổi)", "Nữ", "25/07/1990", "Việt Nam", "001190002345", "Phường Bến Nghé, Quận 1, TP.HCM", "0912345602", "bich.tran@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 1", "", "Thành viên đoàn"},
+                {"Lê Hoàng Minh", "ADULT (Người lớn 12-99 tuổi)", "Nam", "04/11/1985", "Việt Nam", "001085003456", "Phường Hải Châu 1, Hải Châu, Đà Nẵng", "0912345603", "minh.le@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 2", "", "Phụ huynh"},
+                {"Lê Minh Khôi", "CHILD (Trẻ em 6-11 tuổi)", "Nam", "18/06/2017", "Việt Nam", "", "Phường Hải Châu 1, Hải Châu, Đà Nẵng", "", "", "Standard Room (Phòng Tiêu chuẩn) - Phòng 2", "", "Trẻ em đi cùng bố"},
+                {"Phạm Thu Hà", "ADULT (Người lớn 12-99 tuổi)", "Nữ", "09/09/1992", "Việt Nam", "001192004567", "Phường Láng Hạ, Đống Đa, Hà Nội", "0912345604", "ha.pham@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 3", "", "Thành viên đoàn"},
+                {"Phạm Bảo Ngọc", "INFANT (Em bé 0-5 tuổi)", "Nữ", "20/02/2024", "Việt Nam", "", "Phường Láng Hạ, Đống Đa, Hà Nội", "", "", "Standard Room (Phòng Tiêu chuẩn) - Phòng 3", "", "Em bé đi cùng mẹ"},
+                {"Tan Wei Ming", "ADULT (Người lớn 12-99 tuổi)", "Nam", "15/01/1989", "Singapore", "K12345678", "", "0912345605", "weiming@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 4", "", "Chuyên gia nước ngoài"},
+                {"Hoàng Quốc Việt", "ADULT (Người lớn 12-99 tuổi)", "Nam", "30/04/1991", "", "001091005678", "", "0912345606", "viet.hoang@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 5", "", "Thiếu Quốc tịch & ĐKTT (test cảnh báo BCA)"},
+                {"Đỗ Lan Anh", "ADULT (Người lớn 12-99 tuổi)", "Nữ", "14/08/1994", "Việt Nam", "001194006789", "Phường Tân Định, Quận 1, TP.HCM", "0912345607", "anh.do@example.com", "Standard Room (Phòng Tiêu chuẩn) - Phòng 6", "", "Thành viên đoàn"}
+        };
+
+        try (Workbook wb = new XSSFWorkbook(new java.io.ByteArrayInputStream(baseBytes));
+             FileOutputStream fos = new FileOutputStream(targetFile)) {
+            Sheet sheet = wb.getSheet("RoomingList");
+            for (int i = 0; i < rows.length; i++) {
+                Row r = sheet.getRow(i + 1) != null ? sheet.getRow(i + 1) : sheet.createRow(i + 1);
+                for (int c = 0; c < rows[i].length; c++) {
+                    Cell cell = r.getCell(c) != null ? r.getCell(c) : r.createCell(c);
+                    cell.setCellValue(rows[i][c]);
+                }
+            }
+            wb.write(fos);
+        }
     }
 
     private void generateTemplateFile(File targetFile) throws IOException {
-        try (Workbook wb = new XSSFWorkbook();
-             FileOutputStream fos = new FileOutputStream(targetFile)) {
-
-            Sheet sheet = wb.createSheet("RoomingList");
-            CellStyle headerStyle = createHeaderStyle(wb);
-
-            Row headerRow = sheet.createRow(0);
-            for (int i = 0; i < HEADERS.length; i++) {
-                Cell cell = headerRow.createCell(i);
-                cell.setCellValue(HEADERS[i]);
-                cell.setCellStyle(headerStyle);
-            }
-
-            // Dòng 1 mẫu gợi ý
-            Row sampleRow = sheet.createRow(1);
-            sampleRow.createCell(0).setCellValue("Nguyễn Văn Mẫu");
-            sampleRow.createCell(1).setCellValue("Nam");
-            sampleRow.createCell(2).setCellValue("15/08/1990");
-            sampleRow.createCell(3).setCellValue("Việt Nam");
-            sampleRow.createCell(4).setCellValue("001090001234");
-            sampleRow.createCell(5).setCellValue("0912345678");
-            sampleRow.createCell(6).setCellValue("mau.nguyen@example.com");
-            sampleRow.createCell(7).setCellValue("101A");
-            sampleRow.createCell(8).setCellValue("Khách mẫu (có thể xóa dòng này để nhập khách của bạn)");
-
-            // Tạo các dòng trống để người dùng nhập tiếp
-            for (int r = 2; r <= 15; r++) {
-                Row emptyRow = sheet.createRow(r);
-                for (int c = 0; c < HEADERS.length; c++) {
-                    emptyRow.createCell(c).setCellValue("");
-                }
-            }
-
-            for (int i = 0; i < HEADERS.length; i++) {
-                sheet.autoSizeColumn(i);
-            }
-
-            wb.write(fos);
+        vn.edu.utc.hotel_booking.modules.booking.service.impl.ExcelParserServiceImpl parser =
+                new vn.edu.utc.hotel_booking.modules.booking.service.impl.ExcelParserServiceImpl();
+        byte[] bytes = parser.generateRoomingListTemplate(
+                List.of("ADULT (Người lớn)", "CHILD (Trẻ em)", "INFANT (Em bé)"),
+                List.of("Phòng 1", "Phòng 2", "Phòng 3")
+        );
+        try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+            fos.write(bytes);
         }
     }
 

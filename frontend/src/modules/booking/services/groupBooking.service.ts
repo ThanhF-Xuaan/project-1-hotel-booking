@@ -12,6 +12,11 @@ import type {
   GroupInquiryResponse,
   GroupInquirySearchDto,
 } from '../types/groupBooking.types';
+import type {
+  RoomingListConfirmRequest,
+  RoomingListImportResultResponse,
+  RoomingListPreviewResponse,
+} from '../types/booking.types';
 
 const BASE_URL = '/api/v1/group-contracts';
 const BLOCK_URL = '/api/v1/group-bookings';
@@ -302,4 +307,23 @@ export const groupBookingService = {
     }>(`${BASE_URL}/${contractId}/payments/create-vnpay`, {
       amount,
     }),
+
+  downloadRoomingListTemplate: (contractId: number) =>
+    apiClient.getBlob(`${BASE_URL}/${contractId}/rooming-list/template`),
+
+  previewRoomingList: (contractId: number, file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return apiClient.post<RoomingListPreviewResponse>(
+      `${BASE_URL}/${contractId}/rooming-list/preview`,
+      formData,
+      { headers: { 'Content-Type': 'multipart/form-data' } }
+    );
+  },
+
+  confirmRoomingList: (contractId: number, data: RoomingListConfirmRequest) =>
+    apiClient.post<RoomingListImportResultResponse>(
+      `${BASE_URL}/${contractId}/rooming-list/confirm`,
+      data
+    ),
 };

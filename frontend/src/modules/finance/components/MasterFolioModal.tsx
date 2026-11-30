@@ -61,6 +61,12 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   const [isAddingRule, setIsAddingRule] = useState<boolean>(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
 
+  // Inline Edit Routing Rule state
+  const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
+  const [editTarget, setEditTarget] = useState<RoutingTarget>('MASTER');
+  const [editMaxAmount, setEditMaxAmount] = useState<string>('');
+  const [isUpdatingRule, setIsUpdatingRule] = useState<boolean>(false);
+
   const loadFolio = useCallback(async () => {
     setIsLoading(true);
     setError(null);
@@ -177,6 +183,41 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       await loadFolio();
     } catch (err: unknown) {
       alert((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Lỗi khi xóa quy tắc');
+    }
+  };
+
+  const handleStartEditRule = (rule: NonNullable<MasterFolioResponse['routingRules']>[number]) => {
+    setRuleError(null);
+    setEditingRuleId(rule.id);
+    setEditTarget(rule.routeTarget);
+    setEditMaxAmount(rule.maxCoveredAmount != null ? String(rule.maxCoveredAmount) : '');
+  };
+
+  const handleSaveEditRule = async (rule: NonNullable<MasterFolioResponse['routingRules']>[number]) => {
+    if (!folio) return;
+    setRuleError(null);
+    const parsedMax = editMaxAmount.trim() !== '' ? Number(editMaxAmount.trim()) : undefined;
+    if (parsedMax !== undefined && (Number.isNaN(parsedMax) || parsedMax < 0)) {
+      setRuleError('Hạn mức tối đa không hợp lệ.');
+      return;
+    }
+    try {
+      setIsUpdatingRule(true);
+      await masterFolioService.updateRoutingRule(folio.id, rule.id, {
+        chargeCategory: rule.chargeCategory,
+        routeTarget: editTarget,
+        maxCoveredAmount: parsedMax,
+        isActive: rule.isActive,
+      });
+      setEditingRuleId(null);
+      await loadFolio();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data
+          ?.message || 'Lỗi khi cập nhật quy tắc định tuyến';
+      setRuleError(msg);
+    } finally {
+      setIsUpdatingRule(false);
     }
   };
 
@@ -624,50 +665,108 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                             </td>
                           </tr>
                         ) : (
-                          folio.routingRules.map((rule) => (
-                            <tr key={rule.id} className="hover:bg-neutral-50/60 transition-colors">
-                              <td className="p-3 font-mono text-neutral-500 font-bold">#{rule.id}</td>
-                              <td className="p-3 font-bold text-neutral-900">{rule.chargeCategory}</td>
-                              <td className="p-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                                    rule.routeTarget === 'MASTER'
-                                      ? 'bg-blue-100 text-blue-800'
-                                      : 'bg-amber-100 text-amber-800'
-                                  }`}
-                                >
-                                  {rule.routeTarget === 'MASTER'
-                                    ? 'MASTER (Doanh nghiệp chịu)'
-                                    : 'SUB_FOLIO (Khách cá nhân)'}
-                                </span>
-                              </td>
-                              <td className="p-3 font-mono text-neutral-700">
-                                {rule.maxCoveredAmount
-                                  ? formatVND(rule.maxCoveredAmount)
-                                  : 'Không giới hạn hạn mức'}
-                              </td>
-                              <td className="p-3 text-center">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    rule.isActive ? 'bg-green-100 text-green-700' : 'bg-neutral-200 text-neutral-600'
-                                  }`}
-                                >
-                                  {rule.isActive ? 'Đang hiệu lực' : 'Đã vô hiệu'}
-                                </span>
-                              </td>
-                              <td className="p-3 text-center">
-                                {rule.isActive && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRule(rule.id)}
-                                    className="text-xs font-bold text-red-600 hover:text-red-700 cursor-pointer"
+                          folio.routingRules.map((rule) => {
+                            const isEditing = editingRuleId === rule.id;
+                            return (
+                              <tr key={rule.id} className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 font-mono text-neutral-500 font-bold">#{rule.id}</td>
+                                <td className="p-3 font-bold text-neutral-900">{rule.chargeCategory}</td>
+                                <td className="p-3">
+                                  {isEditing ? (
+                                    <select
+                                      value={editTarget}
+                                      onChange={(e) => setEditTarget(e.target.value as RoutingTarget)}
+                                      className="h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-800 focus:ring-2 focus:ring-red-600 focus:outline-none"
+                                    >
+                                      <option value="MASTER">MASTER (Doanh nghiệp chịu)</option>
+                                      <option value="SUB_FOLIO">SUB_FOLIO (Khách cá nhân)</option>
+                                    </select>
+                                  ) : (
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                        rule.routeTarget === 'MASTER'
+                                          ? 'bg-blue-100 text-blue-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {rule.routeTarget === 'MASTER'
+                                        ? 'MASTER (Doanh nghiệp chịu)'
+                                        : 'SUB_FOLIO (Khách cá nhân)'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-3 font-mono text-neutral-700">
+                                  {isEditing ? (
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="100000"
+                                      placeholder="Không giới hạn"
+                                      value={editMaxAmount}
+                                      onChange={(e) => setEditMaxAmount(e.target.value)}
+                                      className="w-36 h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-900 focus:ring-2 focus:ring-red-600 focus:outline-none"
+                                    />
+                                  ) : rule.maxCoveredAmount ? (
+                                    formatVND(rule.maxCoveredAmount)
+                                  ) : (
+                                    'Không giới hạn hạn mức'
+                                  )}
+                                </td>
+                                <td className="p-3 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      rule.isActive ? 'bg-green-100 text-green-700' : 'bg-neutral-200 text-neutral-600'
+                                    }`}
                                   >
-                                    Vô hiệu hóa
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          ))
+                                    {rule.isActive ? 'Đang hiệu lực' : 'Đã vô hiệu'}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  {rule.isActive && (
+                                    <div className="inline-flex items-center gap-2.5">
+                                      {isEditing ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={isUpdatingRule}
+                                            onClick={() => handleSaveEditRule(rule)}
+                                            className="text-xs font-bold text-emerald-600 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
+                                          >
+                                            {isUpdatingRule ? 'Đang lưu...' : 'Lưu'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isUpdatingRule}
+                                            onClick={() => setEditingRuleId(null)}
+                                            className="text-xs font-bold text-neutral-500 hover:text-neutral-700 cursor-pointer"
+                                          >
+                                            Hủy
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditRule(rule)}
+                                            className="text-xs font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
+                                          >
+                                            Sửa
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteRule(rule.id)}
+                                            className="text-xs font-bold text-red-600 hover:text-red-700 cursor-pointer"
+                                          >
+                                            Vô hiệu hóa
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>

@@ -437,4 +437,154 @@ class RoomingListImportBvaTest {
         // Dong 5 (999Z) phai bi bao loi khong thuoc don dat phong
         assertThat(preview.getRows().get(4).getErrors()).anyMatch(e -> e.contains("999Z"));
     }
+
+    @Test
+    @DisplayName("BVA-14: Parse 12 cột chuẩn nghiệp vụ (Guest Type, Permanent Address, Room Group), phân biệt CCCD/CMND và cảnh báo BCA")
+    void testBva14_twelveColumnBcaAndGuestType() throws IOException {
+        String[] headers12 = {
+                "Full Name", "Guest Type", "Gender", "Date of Birth",
+                "Nationality", "ID Number", "Permanent Address",
+                "Phone", "Email", "Room Group", "Room Number", "Note"
+        };
+        List<String[]> data = List.<String[]>of(
+                new String[]{"Nguyễn Văn An", "ADULT (12-99 tuổi)", "Nam", "12/03/1988", "Việt Nam", "001088001234", "Cầu Giấy, Hà Nội", "0912345601", "an@test.com", "Deluxe - Phòng 1", "101", "Trưởng đoàn"},
+                new String[]{"Nguyễn Văn B", "NL", "Nam", "10/05/1985", "Việt Nam", "012345678", "", "0912345602", "b@test.com", "Deluxe - Phòng 1", "", "CMND cũ thiếu địa chỉ & phòng"},
+                new String[]{"Bé An", "TE", "Nữ", "01/01/2018", "", "", "", "", "", "Deluxe - Phòng 1", "", "Trẻ em chưa có giấy tờ"}
+        );
+
+        byte[] bytes = createWorkbookBytes("RoomingList", headers12, data);
+        MockMultipartFile file = new MockMultipartFile("file", "test-12cols.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes);
+
+        RoomingListPreviewResponse res = excelParserService.parseRoomingList(file);
+
+        assertThat(res.getTotalRows()).isEqualTo(3);
+        assertThat(res.getValidCount()).isEqualTo(3);
+
+        // Dòng 1: Đủ chuẩn BCA, 12 số -> CCCD
+        assertThat(res.getRows().get(0).getGuestType()).isEqualTo(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT);
+        assertThat(res.getRows().get(0).getDocumentType()).isEqualTo(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.CCCD);
+        assertThat(res.getRows().get(0).getBcaReady()).isTrue();
+        assertThat(res.getRows().get(0).getWarnings()).isEmpty();
+
+        // Dòng 2: 9 số -> CMND, thiếu ĐKTT & số phòng -> bcaReady = false
+        assertThat(res.getRows().get(1).getDocumentType()).isEqualTo(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.CMND);
+        assertThat(res.getRows().get(1).getBcaReady()).isFalse();
+        assertThat(res.getRows().get(1).getWarnings()).isNotEmpty();
+
+        // Dòng 3: Trẻ em chưa có ID -> documentType = null, cảnh báo quốc tịch & thiếu định danh trẻ em
+        assertThat(res.getRows().get(2).getGuestType()).isEqualTo(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD);
+        assertThat(res.getRows().get(2).getDocumentType()).isNull();
+        assertThat(res.getRows().get(2).getBcaReady()).isFalse();
+        assertThat(res.getRows().get(2).getWarnings()).anyMatch(w -> w.contains("Quốc tịch"));
+    }
+
+    @Test
+    @DisplayName("BVA-15: Sinh template Excel động theo Booking & Data Validation dropdown")
+    void testBva15_generateDynamicTemplate() throws IOException {
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(sampleBooking));
+
+        byte[] templateBytes = bookingService.generateRoomingListTemplate(100L);
+        assertThat(templateBytes).isNotEmpty();
+
+        try (Workbook wb = new XSSFWorkbook(new java.io.ByteArrayInputStream(templateBytes))) {
+            Sheet sheet = wb.getSheet("RoomingList");
+            assertThat(sheet).isNotNull();
+            assertThat(wb.getSheet("_RefData")).isNotNull();
+            assertThat(sheet.getRow(0).getCell(1).getStringCellValue()).isEqualTo("Guest Type");
+            assertThat(sheet.getRow(0).getCell(9).getStringCellValue()).isEqualTo("Room Group");
+            assertThat(sheet.getDataValidations()).isNotEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("BVA-16: Lưu trẻ em không có giấy tờ và khách CMND 9 số không vi phạm chk_booking_guest_identity_type")
+    void testBva16_saveChildAndCmndRespectsIdentityTypeConstraint() {
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(sampleBooking));
+        List<StayGuest> savedCapture = new ArrayList<>();
+        when(stayGuestRepository.save(any(StayGuest.class))).thenAnswer(inv -> {
+            StayGuest g = inv.getArgument(0);
+            savedCapture.add(g);
+            return g;
+        });
+
+        RoomingListConfirmRequest req = new RoomingListConfirmRequest();
+        req.setGuests(List.of(
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(2)
+                        .fullName("Lê Minh Khôi")
+                        .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD)
+                        .documentType(null)
+                        .idNumber(null)
+                        .isValid(true)
+                        .build(),
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(3)
+                        .fullName("Nguyễn Văn B")
+                        .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT)
+                        .documentType(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.CMND)
+                        .idNumber("012345678")
+                        .isValid(true)
+                        .build()
+        ));
+
+        RoomingListImportResultResponse result = bookingService.confirmRoomingList(100L, req);
+        assertThat(result.getImportedCount()).isEqualTo(2);
+        assertThat(savedCapture).hasSize(2);
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(savedCapture.get(0), "identityType")).isNull();
+        assertThat(savedCapture.get(0).getDocumentType()).isEqualTo(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.OTHER);
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(savedCapture.get(1), "identityType")).isNull();
+        assertThat(savedCapture.get(1).getDocumentType()).isEqualTo(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.CMND);
+    }
+
+    @Test
+    @DisplayName("BVA-17: Đồng bộ adultCount, childCount, infantCount, guestCount trên BookingRoom sau khi import nhiều khách vào cùng phòng")
+    void testBva17_syncBookingRoomGuestCountsAfterImport() {
+        BookingDetail detail = sampleBooking.getBookingDetails().get(0);
+        detail.setRoomTypeName("Deluxe Room");
+        BookingRoom br1 = detail.getBookingRooms().get(0);
+        br1.setRoomInstance(null);
+        br1.setAdultCount((short) 1);
+        br1.setChildCount((short) 0);
+        br1.setInfantCount((short) 0);
+        br1.setGuestCount((short) 1);
+
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(sampleBooking));
+        when(stayGuestRepository.save(any(StayGuest.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(stayGuestRepository.findByBookingRoomId(50L)).thenReturn(List.of());
+
+        RoomingListConfirmRequest req = new RoomingListConfirmRequest();
+        req.setGuests(List.of(
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(2)
+                        .fullName("Lê Hoàng Minh")
+                        .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT)
+                        .roomGroup("Deluxe Room - Phòng 1")
+                        .isValid(true)
+                        .build(),
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(3)
+                        .fullName("Lê Minh Khôi")
+                        .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD)
+                        .roomGroup("Deluxe Room - Phòng 1")
+                        .isValid(true)
+                        .build(),
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(4)
+                        .fullName("Lê Bảo Ngọc")
+                        .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.INFANT)
+                        .roomGroup("Deluxe Room - Phòng 1")
+                        .isValid(true)
+                        .build()
+        ));
+
+        RoomingListImportResultResponse result = bookingService.confirmRoomingList(100L, req);
+
+        assertThat(result.getImportedCount()).isEqualTo(3);
+        assertThat(br1.getAdultCount()).isEqualTo((short) 1);
+        assertThat(br1.getChildCount()).isEqualTo((short) 1);
+        assertThat(br1.getInfantCount()).isEqualTo((short) 1);
+        assertThat(br1.getGuestCount()).isEqualTo((short) 3);
+        verify(bookingRoomRepository).save(br1);
+    }
 }

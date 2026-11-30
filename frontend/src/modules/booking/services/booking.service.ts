@@ -128,6 +128,9 @@ export const bookingService = {
       data
     ),
 
+  downloadRoomingListTemplate: (bookingId: number) =>
+    apiClient.getBlob(`${BASE_URL}/${bookingId}/rooming-list/template`),
+
   getVacantRooms: (hotelId?: number, checkInDate?: string, checkOutDate?: string) => {
     const params = new URLSearchParams();
     if (hotelId) params.append('hotelId', hotelId.toString());

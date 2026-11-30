@@ -71,6 +71,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -121,8 +122,10 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.stream.Collectors;
+import vn.edu.utc.hotel_booking.modules.pricing.entity.HotelAgePolicy;
 import vn.edu.utc.hotel_booking.modules.pricing.entity.SurchargeRule;
 import vn.edu.utc.hotel_booking.modules.pricing.entity.TaxCategory;
+import vn.edu.utc.hotel_booking.modules.pricing.repository.HotelAgePolicyRepository;
 import vn.edu.utc.hotel_booking.modules.pricing.repository.SurchargeRuleRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -193,6 +196,7 @@ public class BookingServiceImpl implements BookingService {
     RoomInstanceMapper roomInstanceMapper;
     ApplicationEventPublisher eventPublisher;
     GuestRepository guestRepository;
+    HotelAgePolicyRepository hotelAgePolicyRepository;
 
     @NonFinal
     @Value("${app.mail.portal-url:http://localhost:3000/my-bookings}")
@@ -3928,6 +3932,92 @@ public class BookingServiceImpl implements BookingService {
     }
 
     @Override
+    public byte[] generateRoomingListTemplate(Long bookingId) {
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new AppException(ErrorCode.BOOKING_NOT_FOUND, "Không tìm thấy đơn đặt phòng ID: " + bookingId));
+
+        Short hotelId = booking.getHotel() != null ? booking.getHotel().getId() : null;
+        List<String> guestTypeOptions = buildGuestTypeDropdownOptions(hotelId);
+        List<String> roomGroupOptions = buildRoomGroupDropdownOptions(booking);
+
+        return excelParserService.generateRoomingListTemplate(guestTypeOptions, roomGroupOptions);
+    }
+
+    private List<String> buildGuestTypeDropdownOptions(Short hotelId) {
+        List<String> options = new ArrayList<>();
+        Map<String, HotelAgePolicy> policyMap = resolveHotelAgePolicies(hotelId);
+
+        for (BookingGuestType type : List.of(BookingGuestType.ADULT, BookingGuestType.CHILD, BookingGuestType.INFANT)) {
+            HotelAgePolicy policy = policyMap.get(type.name());
+            String labelVn = switch (type) {
+                case ADULT -> "Người lớn";
+                case CHILD -> "Trẻ em";
+                case INFANT -> "Em bé";
+            };
+            if (policy != null && policy.getMinAge() != null && policy.getMaxAge() != null) {
+                options.add(type.name() + " (" + labelVn + " " + policy.getMinAge() + "-" + policy.getMaxAge() + " tuổi)");
+            } else {
+                options.add(type.name() + " (" + labelVn + ")");
+            }
+        }
+        return options;
+    }
+
+    private Map<String, HotelAgePolicy> resolveHotelAgePolicies(Short hotelId) {
+        Map<String, HotelAgePolicy> map = new HashMap<>();
+        if (hotelAgePolicyRepository == null) {
+            return map;
+        }
+        for (String type : List.of("ADULT", "CHILD", "INFANT")) {
+            Optional<HotelAgePolicy> hotelPolicy = hotelId != null
+                    ? hotelAgePolicyRepository.findActiveByHotelIdAndGuestType(hotelId, type)
+                    : Optional.empty();
+            Optional<HotelAgePolicy> resolved = hotelPolicy.isPresent()
+                    ? hotelPolicy
+                    : hotelAgePolicyRepository.findActiveChainPolicyByGuestType(type);
+            resolved.ifPresent(p -> map.put(type, p));
+        }
+        return map;
+    }
+
+    private List<String> buildRoomGroupDropdownOptions(Booking booking) {
+        List<String> options = new ArrayList<>();
+        if (booking == null || booking.getBookingDetails() == null) {
+            return options;
+        }
+        for (BookingDetail detail : booking.getBookingDetails()) {
+            String typeName = detail.getRoomTypeName() != null ? detail.getRoomTypeName().trim() : "Phòng";
+            int qty = detail.getQuantity() != null ? detail.getQuantity() : 1;
+            List<BookingRoom> rooms = detail.getBookingRooms() != null ? detail.getBookingRooms() : List.of();
+            for (int i = 0; i < qty; i++) {
+                if (i < rooms.size() && rooms.get(i).getRoomInstance() != null && rooms.get(i).getRoomInstance().getRoomNumber() != null) {
+                    options.add(rooms.get(i).getRoomInstance().getRoomNumber().trim() + " (" + typeName + ")");
+                } else {
+                    options.add(typeName + " - Phòng " + (i + 1));
+                }
+            }
+        }
+        if (options.isEmpty() || (booking.getGroupContract() != null && booking.getGroupContract().getTotalRooms() != null
+                && options.size() < booking.getGroupContract().getTotalRooms())) {
+            if (booking.getGroupContract() != null && booking.getGroupContract().getRoomBlocks() != null
+                    && !booking.getGroupContract().getRoomBlocks().isEmpty()) {
+                options.clear();
+                for (var block : booking.getGroupContract().getRoomBlocks()) {
+                    String typeName = (block.getHotelRoomType() != null && block.getHotelRoomType().getRoomType() != null
+                            && block.getHotelRoomType().getRoomType().getName() != null)
+                            ? block.getHotelRoomType().getRoomType().getName().trim()
+                            : "Phòng";
+                    int qty = block.getTotalBlockedRooms() != null ? block.getTotalBlockedRooms() : 1;
+                    for (int i = 1; i <= qty; i++) {
+                        options.add(typeName + " - Phòng " + i);
+                    }
+                }
+            }
+        }
+        return options;
+    }
+
+    @Override
     public RoomingListPreviewResponse previewRoomingList(Long bookingId, MultipartFile file) {
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new AppException(ErrorCode.BOOKING_NOT_FOUND, "Không tìm thấy đơn đặt phòng ID: " + bookingId));
@@ -4092,6 +4182,51 @@ public class BookingServiceImpl implements BookingService {
             }
         }
 
+        // Đếm số nhóm Room Group và đối chiếu tuổi theo HotelAgePolicy của khách sạn
+        Short hotelId = booking.getHotel() != null ? booking.getHotel().getId() : null;
+        Map<String, HotelAgePolicy> agePolicies = resolveHotelAgePolicies(hotelId);
+        LocalDate refCheckInDate = (booking.getBookingDetails() != null && !booking.getBookingDetails().isEmpty()
+                && booking.getBookingDetails().get(0).getCheckInDate() != null)
+                ? booking.getBookingDetails().get(0).getCheckInDate()
+                : LocalDate.now();
+        int totalDetailRooms = booking.getBookingDetails() != null
+                ? booking.getBookingDetails().stream().mapToInt(d -> d.getQuantity() != null ? d.getQuantity() : 1).sum()
+                : 0;
+        int contractTotalRooms = (booking.getGroupContract() != null && booking.getGroupContract().getTotalRooms() != null)
+                ? booking.getGroupContract().getTotalRooms()
+                : 0;
+        int totalBookedRooms = Math.max(totalDetailRooms, contractTotalRooms);
+        Set<String> distinctRoomGroups = new HashSet<>();
+
+        for (RoomingListRowDto row : preview.getRows()) {
+            if ((row.getRoomNumber() == null || row.getRoomNumber().isBlank())
+                    && row.getRoomGroup() != null && !row.getRoomGroup().isBlank()) {
+                distinctRoomGroups.add(row.getRoomGroup().trim().toLowerCase());
+            }
+            if (row.getDateOfBirth() != null && row.getGuestType() != null && !agePolicies.isEmpty()) {
+                HotelAgePolicy policy = agePolicies.get(row.getGuestType().name());
+                if (policy != null && policy.getMinAge() != null && policy.getMaxAge() != null) {
+                    int age = java.time.Period.between(row.getDateOfBirth(), refCheckInDate).getYears();
+                    if (age < policy.getMinAge() || age > policy.getMaxAge()) {
+                        if (row.getWarnings() == null) row.setWarnings(new ArrayList<>());
+                        row.getWarnings().add("Tuổi khách (" + age + " tuổi) không khớp chính sách "
+                                + row.getGuestType().name() + " của khách sạn ("
+                                + policy.getMinAge() + "-" + policy.getMaxAge() + " tuổi)");
+                    }
+                }
+            }
+        }
+
+        if (totalBookedRooms > 0 && distinctRoomGroups.size() > totalBookedRooms) {
+            for (RoomingListRowDto row : preview.getRows()) {
+                if (row.getRoomGroup() != null && !row.getRoomGroup().isBlank()) {
+                    if (row.getWarnings() == null) row.setWarnings(new ArrayList<>());
+                    row.getWarnings().add("Số nhóm phòng dự kiến (" + distinctRoomGroups.size()
+                            + ") đang vượt quá tổng số phòng trong đơn (" + totalBookedRooms + " phòng)");
+                }
+            }
+        }
+
         // Tính lại validCount và errorCount
         int validCount = (int) preview.getRows().stream().filter(r -> Boolean.TRUE.equals(r.getIsValid())).count();
         int errorCount = preview.getRows().size() - validCount;
@@ -4174,6 +4309,8 @@ public class BookingServiceImpl implements BookingService {
                                                                  int totalRows,
                                                                  List<RoomingListErrorDto> initialErrors) {
         List<StayGuest> savedGuests = new ArrayList<>();
+        List<StayGuest> roomAssignedGuests = new ArrayList<>();
+        Set<BookingRoom> touchedRooms = new LinkedHashSet<>();
         List<RoomingListErrorDto> errors = new ArrayList<>(initialErrors);
         int skippedCount = 0;
 
@@ -4191,10 +4328,24 @@ public class BookingServiceImpl implements BookingService {
 
         Short hotelId = booking.getHotel() != null ? booking.getHotel().getId() : null;
         Map<String, BookingRoom> assignedRoomsMap = buildAssignedRoomsMap(booking);
+        Map<String, BookingRoom> roomGroupSlotMap = buildRoomGroupSlotMap(booking);
 
         for (RoomingListRowDto row : rows) {
             if (Boolean.FALSE.equals(row.getIsValid())) {
                 continue;
+            }
+
+            // Tìm BookingRoom tương ứng theo roomNumber hoặc roomGroup
+            BookingRoom targetBookingRoom = null;
+            if (row.getRoomNumber() != null && !row.getRoomNumber().isBlank()) {
+                String canonicalKey = resolveCanonicalRoomKey(row.getRoomNumber(), assignedRoomsMap);
+                if (canonicalKey != null && assignedRoomsMap.containsKey(canonicalKey)) {
+                    targetBookingRoom = assignedRoomsMap.get(canonicalKey);
+                }
+            }
+            if (targetBookingRoom == null && row.getRoomGroup() != null && !row.getRoomGroup().isBlank()) {
+                String groupKey = row.getRoomGroup().trim().toLowerCase();
+                targetBookingRoom = roomGroupSlotMap.get(groupKey);
             }
 
             // Chống trùng bản ghi (BVA-12): kiểm tra theo ID Number trong booking
@@ -4203,17 +4354,19 @@ public class BookingServiceImpl implements BookingService {
                 Optional<StayGuest> existing = stayGuestRepository
                         .findFirstByHotelIdAndBookingIdAndDocumentNumberAndIsDeletedFalse(hotelId, booking.getId(), idNumber.trim());
                 if (existing.isPresent()) {
+                    StayGuest existingGuest = existing.get();
+                    if (existingGuest.getBookingRoom() == null && targetBookingRoom != null) {
+                        existingGuest.setBookingRoom(targetBookingRoom);
+                        if (targetBookingRoom.getRoomInstance() != null) {
+                            existingGuest.setRoom(targetBookingRoom.getRoomInstance());
+                            existingGuest.setRoomNumber(targetBookingRoom.getRoomInstance().getRoomNumber());
+                        }
+                        stayGuestRepository.save(existingGuest);
+                        touchedRooms.add(targetBookingRoom);
+                        roomAssignedGuests.add(existingGuest);
+                    }
                     skippedCount++;
                     continue; // Bỏ qua không tạo bản ghi trùng lặp
-                }
-            }
-
-            // Tìm BookingRoom tương ứng theo roomNumber nếu có (hỗ trợ cả 101A, 101-A, 101 A, 101 - STD, 101, 101std)
-            BookingRoom targetBookingRoom = null;
-            if (row.getRoomNumber() != null && !row.getRoomNumber().isBlank()) {
-                String canonicalKey = resolveCanonicalRoomKey(row.getRoomNumber(), assignedRoomsMap);
-                if (canonicalKey != null && assignedRoomsMap.containsKey(canonicalKey)) {
-                    targetBookingRoom = assignedRoomsMap.get(canonicalKey);
                 }
             }
 
@@ -4226,12 +4379,36 @@ public class BookingServiceImpl implements BookingService {
                 lastName = fullName.substring(0, lastSpaceIdx);
             }
 
-            DocumentType docType = row.getDocumentType() != null ? row.getDocumentType() : DocumentType.CCCD;
-            String cleanDocNum = idNumber != null && !idNumber.isBlank() ? idNumber.trim() : null;
-
             String canonicalRoomNumber = targetBookingRoom != null && targetBookingRoom.getRoomInstance() != null
                     ? targetBookingRoom.getRoomInstance().getRoomNumber()
                     : (row.getRoomNumber() != null ? row.getRoomNumber().trim() : null);
+
+            String cleanDocNum = idNumber != null && !idNumber.isBlank() ? idNumber.trim() : null;
+            // Cột document_type là NOT NULL trong DB (trẻ em chưa có giấy tờ dùng OTHER)
+            DocumentType docType = cleanDocNum != null
+                    ? (row.getDocumentType() != null ? row.getDocumentType() : DocumentType.CCCD)
+                    : DocumentType.OTHER;
+            // Cột legacy identity_type chịu ràng buộc chk_booking_guest_identity_type (chỉ nhận CCCD, PASSPORT, DRIVER_LICENSE hoặc NULL)
+            DocumentType legacyIdentityType = (cleanDocNum != null
+                    && (docType == DocumentType.CCCD || docType == DocumentType.PASSPORT || docType == DocumentType.DRIVER_LICENSE))
+                    ? docType
+                    : null;
+            String legacyIdentityNumber = legacyIdentityType != null ? cleanDocNum : null;
+            BookingGuestType resolvedGuestType = row.getGuestType() != null ? row.getGuestType() : BookingGuestType.ADULT;
+            String baseReason = row.getNote() != null && !row.getNote().isBlank() ? row.getNote().trim() : "Du lịch";
+            if ((canonicalRoomNumber == null || canonicalRoomNumber.isBlank())
+                    && row.getRoomGroup() != null && !row.getRoomGroup().isBlank()) {
+                baseReason = baseReason + " [Nhóm phòng: " + row.getRoomGroup().trim() + "]";
+                if (baseReason.length() > 150) {
+                    baseReason = baseReason.substring(0, 150);
+                }
+            }
+
+            OffsetDateTime effectiveCheckInTime = (targetBookingRoom != null
+                    && targetBookingRoom.getStatus() == BookingRoomStatus.CHECKED_IN
+                    && canonicalRoomNumber != null && !canonicalRoomNumber.isBlank())
+                    ? checkInTime
+                    : null;
 
             StayGuest guest = StayGuest.builder()
                     .hotel(booking.getHotel())
@@ -4244,21 +4421,29 @@ public class BookingServiceImpl implements BookingService {
                     .lastName(lastName)
                     .birthDate(row.getDateOfBirth())
                     .dateOfBirth(row.getDateOfBirth())
-                    .guestType(BookingGuestType.ADULT)
+                    .guestType(resolvedGuestType)
                     .gender(row.getGender())
                     .nationality(row.getNationality() != null ? row.getNationality().trim() : "Việt Nam")
-                    .identityType(docType)
+                    .identityType(legacyIdentityType)
                     .documentType(docType)
-                    .identityNumber(cleanDocNum)
+                    .identityNumber(legacyIdentityNumber)
                     .documentNumber(cleanDocNum)
-                    .reasonForStay(row.getNote() != null && !row.getNote().isBlank() ? row.getNote().trim() : "Du lịch")
-                    .checkInTime(checkInTime)
+                    .permanentAddress(row.getPermanentAddress() != null && !row.getPermanentAddress().isBlank()
+                            ? row.getPermanentAddress().trim() : null)
+                    .reasonForStay(baseReason)
+                    .checkInTime(effectiveCheckInTime)
                     .expectedCheckOutTime(checkOutTime)
                     .build();
 
             StayGuest saved = stayGuestRepository.save(guest);
             savedGuests.add(saved);
+            if (targetBookingRoom != null) {
+                touchedRooms.add(targetBookingRoom);
+                roomAssignedGuests.add(saved);
+            }
         }
+
+        syncBookingRoomGuestCounts(touchedRooms, roomAssignedGuests);
 
         return RoomingListImportResultResponse.builder()
                 .bookingId(booking.getId())
@@ -4270,6 +4455,96 @@ public class BookingServiceImpl implements BookingService {
                 .errors(errors)
                 .importedGuests(stayGuestMapper.toResponseList(savedGuests))
                 .build();
+    }
+
+    /**
+     * Đồng bộ lại số lượng khách (adultCount, childCount, infantCount, guestCount)
+     * trên mỗi BookingRoom sau khi import/gán khách lưu trú.
+     */
+    private void syncBookingRoomGuestCounts(Set<BookingRoom> touchedRooms, List<StayGuest> recentlyAssignedGuests) {
+        if (touchedRooms == null || touchedRooms.isEmpty()) {
+            return;
+        }
+        for (BookingRoom br : touchedRooms) {
+            List<StayGuest> combined = new ArrayList<>();
+            Set<Long> seenIds = new HashSet<>();
+
+            if (br.getId() != null) {
+                List<StayGuest> dbGuests = stayGuestRepository.findByBookingRoomId(br.getId());
+                if (dbGuests != null) {
+                    for (StayGuest g : dbGuests) {
+                        if (Boolean.TRUE.equals(g.getIsDeleted())) {
+                            continue;
+                        }
+                        if (g.getId() == null || seenIds.add(g.getId())) {
+                            combined.add(g);
+                        }
+                    }
+                }
+            }
+
+            if (recentlyAssignedGuests != null) {
+                for (StayGuest g : recentlyAssignedGuests) {
+                    if (Boolean.TRUE.equals(g.getIsDeleted()) || g.getBookingRoom() == null) {
+                        continue;
+                    }
+                    boolean sameRoom = g.getBookingRoom() == br
+                            || (br.getId() != null && br.getId().equals(g.getBookingRoom().getId()));
+                    if (!sameRoom) {
+                        continue;
+                    }
+                    if (g.getId() == null) {
+                        if (!combined.contains(g)) {
+                            combined.add(g);
+                        }
+                    } else if (seenIds.add(g.getId())) {
+                        combined.add(g);
+                    }
+                }
+            }
+
+            if (combined.isEmpty()) {
+                continue;
+            }
+
+            int adults = 0;
+            int children = 0;
+            int infants = 0;
+            for (StayGuest g : combined) {
+                BookingGuestType type = g.getGuestType() != null ? g.getGuestType() : BookingGuestType.ADULT;
+                switch (type) {
+                    case CHILD -> children++;
+                    case INFANT -> infants++;
+                    default -> adults++;
+                }
+            }
+            int total = adults + children + infants;
+            br.setAdultCount((short) adults);
+            br.setChildCount((short) children);
+            br.setInfantCount((short) infants);
+            br.setGuestCount((short) Math.max(1, total));
+            bookingRoomRepository.save(br);
+        }
+    }
+
+    private Map<String, BookingRoom> buildRoomGroupSlotMap(Booking booking) {
+        Map<String, BookingRoom> map = new HashMap<>();
+        if (booking == null || booking.getBookingDetails() == null) {
+            return map;
+        }
+        int globalIdx = 1;
+        for (BookingDetail detail : booking.getBookingDetails()) {
+            String typeName = detail.getRoomTypeName() != null ? detail.getRoomTypeName().trim() : "Phòng";
+            List<BookingRoom> rooms = detail.getBookingRooms() != null ? detail.getBookingRooms() : List.of();
+            for (int i = 0; i < rooms.size(); i++) {
+                BookingRoom br = rooms.get(i);
+                String typedKey = (typeName + " - Phòng " + (i + 1)).toLowerCase();
+                map.putIfAbsent(typedKey, br);
+                map.putIfAbsent(("Phòng " + globalIdx).toLowerCase(), br);
+                globalIdx++;
+            }
+        }
+        return map;
     }
 
     @Override

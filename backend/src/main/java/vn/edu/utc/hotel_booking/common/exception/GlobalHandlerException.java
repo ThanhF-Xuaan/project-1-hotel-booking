@@ -121,6 +121,19 @@ public class GlobalHandlerException {
             return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Tiện ích này đã được gán cho hạng phòng.");
         }
 
+        if (rootMsg.contains("M1_ACTIVE_STAY_INVALID_LINK")) {
+            return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Không thể ghi nhận thời gian check-in lưu trú khi khách chưa được gán số phòng vật lý hợp lệ.");
+        }
+        if (rootMsg.contains("uq_stay_guest_active_dedup")) {
+            return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Khách này (cùng số giấy tờ) đã được ghi nhận đang lưu trú trong đơn này.");
+        }
+        if (rootMsg.contains("chk_adult_requires_identity")) {
+            return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Khách người lớn (ADULT) bắt buộc phải có thông tin giấy tờ tùy thân.");
+        }
+        if (rootMsg.contains("chk_booking_guest_identity_type")) {
+            return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Loại giấy tờ định danh không hợp lệ (chỉ chấp nhận CCCD, PASSPORT, DRIVER_LICENSE hoặc để trống nếu chưa có giấy tờ).");
+        }
+
         // 2. Fallback trích xuất cặp key-value từ câu thông báo chi tiết của PostgreSQL
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("Key \\((.*?)\\)=\\((.*?)\\) already exists").matcher(rootMsg);
         if (matcher.find()) {
@@ -129,8 +142,9 @@ public class GlobalHandlerException {
             return new DataIntegrityResult(HttpStatus.CONFLICT.value(), String.format("Giá trị '%s' của trường '%s' đã tồn tại trên hệ thống. Vui lòng kiểm tra lại.", value, field));
         }
 
-        // 3. Fallback chung an toàn, bảo mật thông tin nội bộ
-        return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Dữ liệu bị trùng lặp hoặc vi phạm ràng buộc toàn vẹn. Vui lòng kiểm tra lại thông tin nhập.");
+        // 3. Fallback kèm chi tiết ngắn gọn để dễ chẩn đoán constraint vi phạm
+        String detail = rootMsg.length() > 220 ? rootMsg.substring(0, 220) + "..." : rootMsg;
+        return new DataIntegrityResult(HttpStatus.CONFLICT.value(), "Dữ liệu bị trùng lặp hoặc vi phạm ràng buộc toàn vẹn (" + detail + ").");
     }
 
     @ExceptionHandler(value = TransactionSystemException.class)
@@ -281,6 +295,20 @@ public class GlobalHandlerException {
         return ResponseEntity
                 .status(HttpStatus.CONFLICT)
                 .body(apiResponse);
+    }
+
+    @ExceptionHandler(value = Exception.class)
+    ResponseEntity<ApiResponse<Void>> handlingCheckedException(Exception exception) {
+        log.error("Unhandled checked Exception: ", exception);
+        String msg = (exception.getMessage() != null && !exception.getMessage().isBlank())
+                ? exception.getMessage()
+                : ErrorCode.UNCATEGORIZED_EXCEPTION.getMessage();
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(
+                ApiResponse.<Void>builder()
+                        .code(ErrorCode.UNCATEGORIZED_EXCEPTION.getCode())
+                        .message("Lỗi hệ thống (500): " + msg)
+                        .build()
+        );
     }
 
     @ExceptionHandler({PessimisticLockException.class, CannotAcquireLockException.class})

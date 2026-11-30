@@ -21,6 +21,10 @@ import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateR
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
+import org.springframework.web.multipart.MultipartFile;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomingListConfirmRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListImportResultResponse;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListPreviewResponse;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -157,6 +161,36 @@ public class GroupContractController {
                 "Tạo phiên thanh toán VNPay Sandbox thành công",
                 paymentService.createGatewayPayment(paymentRequest, resolveClientIp(httpRequest))
         );
+    }
+
+    @GetMapping("/{id}/rooming-list/template")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Tải file Excel mẫu Rooming List động theo hợp đồng đoàn (6+ phòng)")
+    public ResponseEntity<byte[]> downloadRoomingListTemplate(@PathVariable Long id) {
+        byte[] content = groupContractService.generateRoomingListTemplate(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"rooming-list-contract-" + id + ".xlsx\"")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(content);
+    }
+
+    @PostMapping(value = "/{id}/rooming-list/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Xem trước và kiểm tra file Excel Rooming List theo hợp đồng đoàn")
+    public ApiResponse<RoomingListPreviewResponse> previewRoomingList(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file) {
+        return ApiResponse.success("Đọc và kiểm tra file Excel thành công", groupContractService.previewRoomingList(id, file));
+    }
+
+    @PostMapping("/{id}/rooming-list/confirm")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Xác nhận lưu danh sách khách Rooming List vào đơn đặt phòng của hợp đồng đoàn")
+    public ApiResponse<RoomingListImportResultResponse> confirmRoomingList(
+            @PathVariable Long id,
+            @Valid @RequestBody RoomingListConfirmRequest request) {
+        RoomingListImportResultResponse result = groupContractService.confirmRoomingList(id, request);
+        return ApiResponse.success("Xác nhận import danh sách phòng thành công (" + result.getImportedCount() + " khách)", result);
     }
 
     @GetMapping("/{id}/payments/latest-status")

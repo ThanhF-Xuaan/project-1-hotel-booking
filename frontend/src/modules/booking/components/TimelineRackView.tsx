@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Select from '../../../core/components/ui/Select';
 import {
@@ -120,6 +120,119 @@ const parseLocalDate = (str: string): Date => {
   return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
 };
 
+const DEFAULT_ROOM_TYPE_COL_WIDTH = 200;
+const MIN_ROOM_TYPE_COL_WIDTH = 120;
+const MAX_ROOM_TYPE_COL_WIDTH = 440;
+
+const DEFAULT_ROOM_NUMBER_COL_WIDTH = 80;
+const MIN_ROOM_NUMBER_COL_WIDTH = 64;
+const MAX_ROOM_NUMBER_COL_WIDTH = 200;
+
+const DEFAULT_DAY_COL_WIDTH = 100;
+const MIN_DAY_COL_WIDTH = 72;
+const MAX_DAY_COL_WIDTH = 360;
+
+const COL_WIDTHS_STORAGE_KEY = 'smartstay_timeline_col_widths_v1';
+
+interface TimelineColumnWidths {
+  roomType: number;
+  roomNumber: number;
+  days: Record<string, number>;
+}
+
+const clampWidth = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(value)));
+
+const loadSavedColumnWidths = (): TimelineColumnWidths => {
+  try {
+    const raw = window.localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+        roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+        days: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<TimelineColumnWidths>;
+    const days: Record<string, number> = {};
+    if (parsed.days && typeof parsed.days === 'object') {
+      Object.entries(parsed.days).forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          days[k] = clampWidth(v, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+        }
+      });
+    }
+    return {
+      roomType:
+        typeof parsed.roomType === 'number' && Number.isFinite(parsed.roomType)
+          ? clampWidth(parsed.roomType, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH)
+          : DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber:
+        typeof parsed.roomNumber === 'number' && Number.isFinite(parsed.roomNumber)
+          ? clampWidth(parsed.roomNumber, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH)
+          : DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days,
+    };
+  } catch {
+    return {
+      roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days: {},
+    };
+  }
+};
+
+const measureTextPx = (text: string, font = '700 12px sans-serif'): number => {
+  if (typeof document === 'undefined') return text.length * 8;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return text.length * 8;
+  ctx.font = font;
+  return ctx.measureText(text).width;
+};
+
+const getRoomDisplayGuestLabel = (
+  booking: BookingResponse,
+  bookingRoom: BookingRoomResponse
+): { cellLabel: string; tooltipDetail: string; stayingGuestNames: string[] } => {
+  const stayingGuestNames = (bookingRoom.bookingGuests || [])
+    .map((g) => g.fullName?.trim())
+    .filter((name): name is string => Boolean(name));
+
+  if (stayingGuestNames.length > 0) {
+    const primary = stayingGuestNames[0];
+    const extraCount = stayingGuestNames.length - 1;
+    const cellLabel = extraCount > 0 ? `${primary} (+${extraCount})` : primary;
+    const extraInfo = [
+      booking.companyName?.trim() ? `Đoàn: ${booking.companyName.trim()}` : '',
+      booking.guestName?.trim() ? `Người đặt: ${booking.guestName.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    return {
+      cellLabel,
+      tooltipDetail: `Khách ở: ${stayingGuestNames.join(', ')}${extraInfo ? ` (${extraInfo})` : ''}`,
+      stayingGuestNames,
+    };
+  }
+
+  if (booking.bookingType === 'GIT' && booking.companyName?.trim()) {
+    const company = booking.companyName.trim();
+    return {
+      cellLabel: company,
+      tooltipDetail: `Đoàn/Công ty: ${company}${booking.guestName?.trim() ? ` | Đại diện: ${booking.guestName.trim()}` : ''}`,
+      stayingGuestNames: [],
+    };
+  }
+
+  const fallback = booking.guestName?.trim() || '';
+  return {
+    cellLabel: fallback,
+    tooltipDetail: fallback || 'Chưa có thông tin khách',
+    stayingGuestNames: [],
+  };
+};
+
 export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   rooms,
   bookings,
@@ -170,6 +283,25 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   const [selectedRoomTypeFilter, setSelectedRoomTypeFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'OUT_OF_SERVICE'>('ALL');
   const [density, setDensity] = useState<'STANDARD' | 'COMPACT'>('STANDARD');
+
+  // Excel-like column resizing states
+  const [colWidths, setColWidths] = useState<TimelineColumnWidths>(loadSavedColumnWidths);
+  const [resizingColKey, setResizingColKey] = useState<string | null>(null);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COL_WIDTHS_STORAGE_KEY, JSON.stringify(colWidths));
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  }, [colWidths]);
+
+  useEffect(() => {
+    return () => {
+      cleanupResizeRef.current?.();
+    };
+  }, []);
 
   // Compute days in the selected date range
   const daysRange = useMemo(() => {
@@ -376,7 +508,14 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         let matchGuest = false;
         for (const day of daysRange) {
           const bookingInfo = roomBookingMap.get(`${room.id}_${day.dateStr}`);
-          if (bookingInfo?.booking?.guestName?.toLowerCase().includes(query)) {
+          if (!bookingInfo) continue;
+          const matchesBooker = bookingInfo.booking.guestName?.toLowerCase().includes(query);
+          const matchesCompany = bookingInfo.booking.companyName?.toLowerCase().includes(query);
+          const matchesBookingNumber = bookingInfo.booking.bookingNumber?.toLowerCase().includes(query);
+          const matchesStayGuest = bookingInfo.bookingRoom.bookingGuests?.some((g) =>
+            g.fullName?.toLowerCase().includes(query)
+          );
+          if (matchesBooker || matchesCompany || matchesBookingNumber || matchesStayGuest) {
             matchGuest = true;
             break;
           }
@@ -509,6 +648,161 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     allGroupsCount > 0 && (!searchQuery.trim() ? collapsedGroups.size === 0 : true);
   const isAllCollapsed =
     allGroupsCount > 0 && !searchQuery.trim() && collapsedGroups.size >= allGroupsCount;
+
+  const getDayColWidth = useCallback(
+    (dateStr: string) => colWidths.days[dateStr] ?? DEFAULT_DAY_COL_WIDTH,
+    [colWidths.days]
+  );
+
+  const totalTableWidth = useMemo(() => {
+    const daysTotal = daysRange.reduce((sum, d) => sum + getDayColWidth(d.dateStr), 0);
+    return colWidths.roomType + colWidths.roomNumber + daysTotal;
+  }, [colWidths.roomType, colWidths.roomNumber, daysRange, getDayColWidth]);
+
+  const hasCustomColWidths =
+    colWidths.roomType !== DEFAULT_ROOM_TYPE_COL_WIDTH ||
+    colWidths.roomNumber !== DEFAULT_ROOM_NUMBER_COL_WIDTH ||
+    Object.keys(colWidths.days).length > 0;
+
+  const handleResetColumnWidths = useCallback(() => {
+    setColWidths({
+      roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days: {},
+    });
+  }, []);
+
+  const renderColumnResizeHandle = (colKey: string, currentWidth: number) => (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      title="Kéo để chỉnh độ rộng cột (Nhấp đúp để tự căn vừa chữ)"
+      onMouseDown={(e) => handleStartColumnResize(colKey, currentWidth, e)}
+      onDoubleClick={(e) => handleAutoFitColumn(colKey, e)}
+      className={`absolute top-0 -right-1 bottom-0 w-2.5 cursor-col-resize z-50 flex items-center justify-center ${
+        resizingColKey === colKey
+          ? 'opacity-100'
+          : 'opacity-0 group-hover/col:opacity-100 hover:opacity-100'
+      }`}
+    >
+      <span
+        className={`w-[2px] h-full ${
+          resizingColKey === colKey ? 'bg-red-500' : 'bg-red-400/80'
+        }`}
+      />
+    </span>
+  );
+
+  const handleStartColumnResize = useCallback(
+    (colKey: string, startWidth: number, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      cleanupResizeRef.current?.();
+
+      const startX = e.clientX;
+      setResizingColKey(colKey);
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const delta = moveEvent.clientX - startX;
+        const rawNext = startWidth + delta;
+
+        if (colKey === 'roomType') {
+          const next = clampWidth(rawNext, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH);
+          setColWidths((prev) => ({ ...prev, roomType: next }));
+        } else if (colKey === 'roomNumber') {
+          const next = clampWidth(rawNext, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH);
+          setColWidths((prev) => ({ ...prev, roomNumber: next }));
+        } else {
+          const next = clampWidth(rawNext, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+          setColWidths((prev) => ({
+            ...prev,
+            days: { ...prev.days, [colKey]: next },
+          }));
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', cleanup);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        setResizingColKey(null);
+        cleanupResizeRef.current = null;
+      };
+
+      cleanupResizeRef.current = cleanup;
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', cleanup);
+    },
+    []
+  );
+
+  const handleAutoFitColumn = useCallback(
+    (colKey: string, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (colKey === 'roomType') {
+        let maxTextWidth = measureTextPx('LOẠI PHÒNG', '900 12px sans-serif') + 24;
+        filteredRoomGroups.forEach(([typeName, gRooms]) => {
+          const groupHeaderW =
+            measureTextPx(typeName.toUpperCase(), '900 12px sans-serif') +
+            measureTextPx(`${gRooms.length} phòng`, '700 10px sans-serif') +
+            44 -
+            colWidths.roomNumber;
+          const rowTextW = measureTextPx(typeName, '500 11px sans-serif') + 48;
+          maxTextWidth = Math.max(maxTextWidth, groupHeaderW, rowTextW);
+        });
+        const next = clampWidth(maxTextWidth, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH);
+        setColWidths((prev) => ({ ...prev, roomType: next }));
+        return;
+      }
+
+      if (colKey === 'roomNumber') {
+        let maxTextWidth = measureTextPx('PHÒNG', '900 12px sans-serif') + 24;
+        filteredRoomGroups.forEach(([, gRooms]) => {
+          gRooms.forEach((r) => {
+            maxTextWidth = Math.max(maxTextWidth, measureTextPx(r.roomNumber, '900 12px sans-serif') + 24);
+          });
+        });
+        const next = clampWidth(maxTextWidth, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH);
+        setColWidths((prev) => ({ ...prev, roomNumber: next }));
+        return;
+      }
+
+      const targetDay = daysRange.find((d) => d.dateStr === colKey);
+      let maxTextWidth = measureTextPx(targetDay?.dateDisplay || '00/00', '900 12px sans-serif') + 24;
+      filteredRoomGroups.forEach(([typeName, gRooms]) => {
+        const stats = groupOccupancy.get(typeName)?.get(colKey);
+        if (stats) {
+          const rollupText =
+            stats.available === 0
+              ? `Hết (0/${stats.total})`
+              : `${stats.available}/${stats.total} trống`;
+          maxTextWidth = Math.max(maxTextWidth, measureTextPx(rollupText, '700 10px sans-serif') + 22);
+        }
+        gRooms.forEach((r) => {
+          const bInfo = roomBookingMap.get(`${r.id}_${colKey}`);
+          if (bInfo) {
+            const label = getRoomDisplayGuestLabel(bInfo.booking, bInfo.bookingRoom).cellLabel || 'ĐÃ ĐẶT';
+            maxTextWidth = Math.max(
+              maxTextWidth,
+              measureTextPx(label.toUpperCase(), '700 11px sans-serif') + 24
+            );
+          }
+        });
+      });
+      const next = clampWidth(maxTextWidth, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+      setColWidths((prev) => ({
+        ...prev,
+        days: { ...prev.days, [colKey]: next },
+      }));
+    },
+    [colWidths.roomNumber, daysRange, filteredRoomGroups, groupOccupancy, roomBookingMap]
+  );
 
   // Row and cell styling according to Density
   const isCompact = density === 'COMPACT';
@@ -806,6 +1100,17 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
               </button>
             </div>
 
+            {hasCustomColWidths && (
+              <button
+                type="button"
+                onClick={handleResetColumnWidths}
+                className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 hover:text-red-600 transition-all cursor-pointer shadow-2xs"
+                title="Đặt lại độ rộng các cột về mặc định (Mẹo: kéo viền cột hoặc nhấp đúp để tự căn vừa chữ như Excel)"
+              >
+                ↺ Đặt lại cột
+              </button>
+            )}
+
             {/* Auto-Refresh Control */}
             <div className="inline-flex items-center gap-1.5 pl-2 border-l border-neutral-200">
               <div className="inline-flex rounded-lg p-0.5 bg-neutral-100 border border-neutral-200 text-[11px] font-semibold">
@@ -990,38 +1295,63 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       {/* 3. Timeline Matrix Grid with Collapsible Groups & Occupancy Rollup */}
       <div className="bg-white border border-neutral-300 rounded-xl shadow-xs overflow-hidden isolate">
         <div className="overflow-x-auto max-h-[640px] scrollbar-thin">
-          <table className="w-full border-separate border-spacing-0 text-left bg-white">
+          <table
+            className="border-separate border-spacing-0 text-left bg-white"
+            style={{ width: `${totalTableWidth}px`, tableLayout: 'fixed' }}
+          >
             {/* Table Header: Solid Black matching Brand Standards */}
             <thead className="sticky top-0 z-30 bg-neutral-900 text-white">
               <tr className="bg-neutral-900">
                 <th
                   scope="col"
-                  className="sticky top-0 left-0 z-40 w-[200px] min-w-[200px] max-w-[200px] p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-l border-neutral-700 whitespace-nowrap"
+                  style={{
+                    width: `${colWidths.roomType}px`,
+                    minWidth: `${colWidths.roomType}px`,
+                    maxWidth: `${colWidths.roomType}px`,
+                  }}
+                  className="sticky top-0 left-0 z-40 p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-l border-neutral-700 whitespace-nowrap group/col"
                 >
-                  LOẠI PHÒNG
+                  <span className="block truncate">LOẠI PHÒNG</span>
+                  {renderColumnResizeHandle('roomType', colWidths.roomType)}
                 </th>
                 <th
                   scope="col"
-                  className="sticky top-0 left-[200px] z-40 w-[80px] min-w-[80px] max-w-[80px] p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap"
+                  style={{
+                    left: `${colWidths.roomType}px`,
+                    width: `${colWidths.roomNumber}px`,
+                    minWidth: `${colWidths.roomNumber}px`,
+                    maxWidth: `${colWidths.roomNumber}px`,
+                  }}
+                  className="sticky top-0 z-40 p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap group/col"
                 >
-                  PHÒNG
+                  <span className="block truncate">PHÒNG</span>
+                  {renderColumnResizeHandle('roomNumber', colWidths.roomNumber)}
                 </th>
-                {daysRange.map((day) => (
-                  <th
-                    key={day.dateStr}
-                    scope="col"
-                    className={`sticky top-0 z-30 w-[100px] min-w-[100px] max-w-[100px] p-2 text-center bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap ${
-                      day.isToday ? 'bg-neutral-800 ring-1 ring-red-500/50' : ''
-                    }`}
-                  >
-                    <div className="text-[11px] font-bold text-neutral-300 uppercase">
-                      {day.dayName}
-                    </div>
-                    <div className="text-xs font-black tracking-tight text-white mt-0.5">
-                      {day.dateDisplay}
-                    </div>
-                  </th>
-                ))}
+                {daysRange.map((day) => {
+                  const dayWidth = getDayColWidth(day.dateStr);
+                  return (
+                    <th
+                      key={day.dateStr}
+                      scope="col"
+                      style={{
+                        width: `${dayWidth}px`,
+                        minWidth: `${dayWidth}px`,
+                        maxWidth: `${dayWidth}px`,
+                      }}
+                      className={`sticky top-0 z-30 p-2 text-center bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap group/col ${
+                        day.isToday ? 'bg-neutral-800 ring-1 ring-red-500/50' : ''
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold text-neutral-300 uppercase truncate">
+                        {day.dayName}
+                      </div>
+                      <div className="text-xs font-black tracking-tight text-white mt-0.5 truncate">
+                        {day.dateDisplay}
+                      </div>
+                      {renderColumnResizeHandle(day.dateStr, dayWidth)}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
 
@@ -1050,7 +1380,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                         <td
                           colSpan={2}
                           onClick={() => toggleGroupCollapse(roomTypeName)}
-                          className="sticky left-0 z-25 w-[280px] min-w-[280px] max-w-[280px] px-3.5 py-2 font-black text-xs uppercase bg-neutral-100 hover:bg-neutral-200 text-neutral-900 border-b border-r border-l border-neutral-300 cursor-pointer select-none transition-colors"
+                          style={{
+                            width: `${colWidths.roomType + colWidths.roomNumber}px`,
+                            minWidth: `${colWidths.roomType + colWidths.roomNumber}px`,
+                            maxWidth: `${colWidths.roomType + colWidths.roomNumber}px`,
+                          }}
+                          className="sticky left-0 z-25 px-3.5 py-2 font-black text-xs uppercase bg-neutral-100 hover:bg-neutral-200 text-neutral-900 border-b border-r border-l border-neutral-300 cursor-pointer select-none transition-colors"
                         >
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2 min-w-0">
@@ -1071,6 +1406,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
                         {/* Rollup Summary Cells across all date columns */}
                         {daysRange.map((day) => {
+                          const dayWidth = getDayColWidth(day.dateStr);
                           const stats = groupOccupancy.get(roomTypeName)?.get(day.dateStr) || {
                             total: groupRooms.length,
                             busy: 0,
@@ -1083,7 +1419,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                             <td
                               key={day.dateStr}
                               onClick={() => toggleGroupCollapse(roomTypeName)}
-                              className="w-[100px] min-w-[100px] max-w-[100px] h-9 px-1 border-b border-r border-neutral-300 text-center cursor-pointer select-none bg-neutral-50 hover:bg-neutral-100 transition-colors"
+                              style={{
+                                width: `${dayWidth}px`,
+                                minWidth: `${dayWidth}px`,
+                                maxWidth: `${dayWidth}px`,
+                              }}
+                              className="h-9 px-1 border-b border-r border-neutral-300 text-center cursor-pointer select-none bg-neutral-50 hover:bg-neutral-100 transition-colors"
                               title={`${roomTypeName} ngày ${day.dateDisplay}: Trống ${stats.available}/${stats.total} phòng (Bấm để ${isCollapsed ? 'mở rộng' : 'thu gọn'})`}
                             >
                               <span
@@ -1114,7 +1455,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                             >
                               {/* Col 1: Room Type (Subtle tree branch indicator) */}
                               <td
-                                className="sticky left-0 z-20 w-[200px] min-w-[200px] max-w-[200px] p-2 pl-6 font-medium text-neutral-500 text-[11px] bg-white border-b border-r border-l border-neutral-200 truncate"
+                                style={{
+                                  width: `${colWidths.roomType}px`,
+                                  minWidth: `${colWidths.roomType}px`,
+                                  maxWidth: `${colWidths.roomType}px`,
+                                }}
+                                className="sticky left-0 z-20 p-2 pl-6 font-medium text-neutral-500 text-[11px] bg-white border-b border-r border-l border-neutral-200 truncate"
                                 title={roomTypeName}
                               >
                                 <span className="text-neutral-400 mr-1.5">↳</span>
@@ -1122,12 +1468,21 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                               </td>
 
                               {/* Col 2: PHÒNG Number */}
-                              <td className="sticky left-[200px] z-20 w-[80px] min-w-[80px] max-w-[80px] p-2 text-center font-black text-xs bg-white text-neutral-900 border-b border-r border-neutral-300 whitespace-nowrap">
+                              <td
+                                style={{
+                                  left: `${colWidths.roomType}px`,
+                                  width: `${colWidths.roomNumber}px`,
+                                  minWidth: `${colWidths.roomNumber}px`,
+                                  maxWidth: `${colWidths.roomNumber}px`,
+                                }}
+                                className="sticky z-20 p-2 text-center font-black text-xs bg-white text-neutral-900 border-b border-r border-neutral-300 whitespace-nowrap truncate"
+                              >
                                 {room.roomNumber}
                               </td>
 
                               {/* Days Cells: Flat 1-cell layout matching density */}
                               {daysRange.map((day) => {
+                                const dayWidth = getDayColWidth(day.dateStr);
                                 const cellKey = `${room.id}_${day.dateStr}`;
                                 const bookingInfo = roomBookingMap.get(cellKey);
 
@@ -1135,17 +1490,23 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                                 let statusType: 'READY' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED' = 'READY';
                                 let cellBgClass = 'bg-white text-neutral-700 hover:bg-neutral-100';
                                 let cellText = 'SẴN SÀNG';
+                                let cellTitle = '';
 
                                 if (bookingInfo) {
+                                  const guestDisplay = getRoomDisplayGuestLabel(
+                                    bookingInfo.booking,
+                                    bookingInfo.bookingRoom
+                                  );
+                                  cellTitle = guestDisplay.tooltipDetail;
                                   const rStatus = bookingInfo.bookingRoom.status;
                                   if (rStatus === 'CHECKED_IN') {
                                     statusType = 'OCCUPIED';
                                     cellBgClass = 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold';
-                                    cellText = bookingInfo.booking.guestName || 'ĐANG Ở';
+                                    cellText = guestDisplay.cellLabel || 'ĐANG Ở';
                                   } else {
                                     statusType = 'RESERVED';
                                     cellBgClass = 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold';
-                                    cellText = bookingInfo.booking.guestName || 'ĐÃ ĐẶT';
+                                    cellText = guestDisplay.cellLabel || 'ĐÃ ĐẶT';
                                   }
                                 } else if (day.isToday) {
                                   // Only apply current physical room status for TODAY
@@ -1180,8 +1541,13 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                                         statusType,
                                       })
                                     }
-                                    className={`w-[100px] min-w-[100px] max-w-[100px] ${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${cellBgClass}`}
-                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${cellText}`}
+                                    style={{
+                                      width: `${dayWidth}px`,
+                                      minWidth: `${dayWidth}px`,
+                                      maxWidth: `${dayWidth}px`,
+                                    }}
+                                    className={`${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${cellBgClass}`}
+                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${cellTitle || cellText}`}
                                   >
                                     <span className="block truncate">{cellText}</span>
                                   </td>
@@ -1346,11 +1712,39 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-neutral-400 text-[10px]">KHÁCH HÀNG</div>
+                      <div className="text-neutral-400 text-[10px]">
+                        {activeCellInfo.bookingRoom.bookingGuests?.length
+                          ? 'KHÁCH LƯU TRÚ PHÒNG'
+                          : 'NGƯỜI ĐẶT / ĐẠI DIỆN'}
+                      </div>
                       <div className="font-bold text-neutral-900 truncate">
-                        {activeCellInfo.booking.guestName || 'Khách vãng lai'}
+                        {activeCellInfo.bookingRoom.bookingGuests?.length
+                          ? activeCellInfo.bookingRoom.bookingGuests
+                              .map((g) => g.fullName)
+                              .filter(Boolean)
+                              .join(', ')
+                          : activeCellInfo.booking.guestName || 'Khách vãng lai'}
                       </div>
                     </div>
+                    {(activeCellInfo.bookingRoom.bookingGuests?.length ||
+                      activeCellInfo.booking.companyName) && (
+                      <div className="col-span-2">
+                        <div className="text-neutral-400 text-[10px]">
+                          {activeCellInfo.booking.companyName
+                            ? 'ĐOÀN / CÔNG TY & NGƯỜI ĐẠI DIỆN'
+                            : 'NGƯỜI ĐẶT PHÒNG'}
+                        </div>
+                        <div className="font-medium text-neutral-800 truncate">
+                          {activeCellInfo.booking.companyName
+                            ? `${activeCellInfo.booking.companyName}${
+                                activeCellInfo.booking.guestName
+                                  ? ` (${activeCellInfo.booking.guestName})`
+                                  : ''
+                              }`
+                            : activeCellInfo.booking.guestName || 'Khách vãng lai'}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       <div className="text-neutral-400 text-[10px]">NGÀY NHẬN / TRẢ</div>
                       <div className="font-medium text-neutral-800">

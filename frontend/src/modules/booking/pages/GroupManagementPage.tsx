@@ -201,7 +201,7 @@ export const GroupManagementPage: React.FC = () => {
         : 'Tạo hợp đồng khách đoàn thành công! Khối phòng đã được giữ chỗ.',
       'Tạo hợp đồng thành công'
     );
-    setActiveTab('CONTRACTS');
+    setMainTab('CONTRACTS');
     await Promise.all([loadData(0), loadInquiries(inquiryPage)]);
   };
 
@@ -883,7 +883,7 @@ export const GroupManagementPage: React.FC = () => {
                           {(inq.status === 'QUOTED' || inq.status === 'CONVERTED') && inq.convertedContractNumber && (
                             <button
                               type="button"
-                              onClick={() => setActiveTab('CONTRACTS')}
+                              onClick={() => setMainTab('CONTRACTS')}
                               className="text-[11px] font-mono text-emerald-700 hover:text-emerald-800 hover:underline font-bold whitespace-nowrap cursor-pointer"
                               title="Chuyển sang tab Hợp Đồng Khách Đoàn"
                             >

@@ -107,6 +107,8 @@ public interface BookingService {
 
     RoomingListImportResultResponse confirmRoomingList(Long bookingId, RoomingListConfirmRequest request);
 
+    byte[] generateRoomingListTemplate(Long bookingId);
+
     List<RoomInstanceResponse> getVacantRooms(Short hotelId);
 
     List<RoomInstanceResponse> getVacantRooms(Short hotelId, LocalDate checkInDate, LocalDate checkOutDate);

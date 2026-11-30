@@ -1,11 +1,15 @@
 package vn.edu.utc.hotel_booking.modules.booking.service;
 
+import org.springframework.web.multipart.MultipartFile;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomingListConfirmRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListImportResultResponse;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListPreviewResponse;
 
 import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
 
@@ -51,4 +55,10 @@ public interface GroupContractService {
     int cancelExpiredTentativeContracts(OffsetDateTime now);
 
     GroupContract saveEntity(GroupContract contract);
+
+    byte[] generateRoomingListTemplate(Long contractId);
+
+    RoomingListPreviewResponse previewRoomingList(Long contractId, MultipartFile file);
+
+    RoomingListImportResultResponse confirmRoomingList(Long contractId, RoomingListConfirmRequest request);
 }

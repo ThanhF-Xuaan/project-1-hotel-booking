@@ -6,7 +6,10 @@ import jakarta.validation.Valid;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.utc.hotel_booking.common.annotation.Auditable;
@@ -271,6 +274,17 @@ public class BookingController {
             @Valid @RequestBody BookingCancelRequest request
     ) {
         return ApiResponse.success("Hủy phòng thành công", bookingService.cancelBookingRoom(bookingRoomId, request));
+    }
+
+    @GetMapping("/{id}/rooming-list/template")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Tải file Excel mẫu Rooming List động theo hợp đồng/booking và chính sách độ tuổi khách sạn")
+    public ResponseEntity<byte[]> downloadRoomingListTemplate(@PathVariable Long id) {
+        byte[] content = bookingService.generateRoomingListTemplate(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"rooming-list-booking-" + id + ".xlsx\"")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(content);
     }
 
     @PostMapping(value = "/{id}/rooming-list/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

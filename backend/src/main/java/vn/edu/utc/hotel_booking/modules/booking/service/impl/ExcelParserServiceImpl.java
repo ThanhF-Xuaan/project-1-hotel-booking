@@ -2,6 +2,7 @@ package vn.edu.utc.hotel_booking.modules.booking.service.impl;
 
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellRangeAddressList;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -10,10 +11,12 @@ import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListErrorDto;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListPreviewResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.booking.service.ExcelParserService;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.Gender;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.text.Normalizer;
@@ -153,6 +156,8 @@ public class ExcelParserServiceImpl implements ExcelParserService {
 
             if (matchesFullName(normalized)) {
                 colMap.put("fullName", c);
+            } else if (matchesGuestType(normalized)) {
+                colMap.put("guestType", c);
             } else if (matchesGender(normalized)) {
                 colMap.put("gender", c);
             } else if (matchesDob(normalized)) {
@@ -161,10 +166,14 @@ public class ExcelParserServiceImpl implements ExcelParserService {
                 colMap.put("nationality", c);
             } else if (matchesIdNumber(normalized)) {
                 colMap.put("idNumber", c);
+            } else if (matchesPermanentAddress(normalized)) {
+                colMap.put("permanentAddress", c);
             } else if (matchesPhone(normalized)) {
                 colMap.put("phone", c);
             } else if (matchesEmail(normalized)) {
                 colMap.put("email", c);
+            } else if (matchesRoomGroup(normalized)) {
+                colMap.put("roomGroup", c);
             } else if (matchesRoomNumber(normalized)) {
                 colMap.put("roomNumber", c);
             } else if (matchesNote(normalized)) {
@@ -209,6 +218,18 @@ public class ExcelParserServiceImpl implements ExcelParserService {
         return s.contains("email") || s.contains("thudientu");
     }
 
+    private boolean matchesGuestType(String s) {
+        return s.contains("guesttype") || s.contains("loaikhach") || s.contains("doituong");
+    }
+
+    private boolean matchesPermanentAddress(String s) {
+        return s.contains("permanentaddress") || s.contains("diachithuongtru") || s.contains("thuongtru") || s.contains("dktt") || s.contains("noicap");
+    }
+
+    private boolean matchesRoomGroup(String s) {
+        return s.contains("roomgroup") || s.contains("nhomphong") || s.contains("maphongghep") || s.contains("phongdukien");
+    }
+
     private boolean matchesRoomNumber(String s) {
         return s.contains("roomnumber") || s.contains("sophong") || s.contains("phong") || s.contains("room");
     }
@@ -234,6 +255,7 @@ public class ExcelParserServiceImpl implements ExcelParserService {
                                                   Map<String, Integer> seenIdNumbers,
                                                   List<RoomingListErrorDto> allErrors) {
         List<String> rowErrors = new ArrayList<>();
+        List<String> rowWarnings = new ArrayList<>();
 
         // 1. Full Name (Bắt buộc)
         String fullName = getCellString(row, colMap.get("fullName"));
@@ -241,6 +263,16 @@ public class ExcelParserServiceImpl implements ExcelParserService {
             addError(excelRowNum, "Full Name", "Họ và tên khách không được để trống", rowErrors, allErrors);
         } else if (fullName.length() > 250) {
             addError(excelRowNum, "Full Name", "Họ và tên không được vượt quá 250 ký tự", rowErrors, allErrors);
+        }
+
+        // 1b. Guest Type (Tùy chọn: ADULT/NL, CHILD/TE, INFANT/EB)
+        String guestTypeRaw = getCellString(row, colMap.get("guestType"));
+        BookingGuestType guestType = null;
+        if (guestTypeRaw != null && !guestTypeRaw.trim().isEmpty()) {
+            guestType = parseGuestType(guestTypeRaw.trim());
+            if (guestType == null) {
+                addError(excelRowNum, "Guest Type", "Loại khách '" + guestTypeRaw + "' không hợp lệ (hỗ trợ: ADULT/NL, CHILD/TE, INFANT/EB)", rowErrors, allErrors);
+            }
         }
 
         // 2. Gender
@@ -273,15 +305,18 @@ public class ExcelParserServiceImpl implements ExcelParserService {
 
         // 4. Nationality
         String nationality = getCellString(row, colMap.get("nationality"));
+        boolean nationalityDefaulted = false;
         if (nationality == null || nationality.trim().isEmpty()) {
             nationality = "Việt Nam";
+            nationalityDefaulted = true;
+            rowWarnings.add("Chưa điền Quốc tịch (đang tạm gán 'Việt Nam' — vui lòng xác nhận nếu có khách nước ngoài)");
         } else if (nationality.length() > 100) {
             addError(excelRowNum, "Nationality", "Quốc tịch không được vượt quá 100 ký tự", rowErrors, allErrors);
         }
 
         // 5. ID Number
         String idNumber = getCellString(row, colMap.get("idNumber"));
-        DocumentType documentType = DocumentType.CCCD;
+        DocumentType documentType = null;
         if (idNumber != null && !idNumber.trim().isEmpty()) {
             idNumber = idNumber.replaceAll("\\s+", "");
             if (idNumber.length() < 6 || idNumber.length() > 50) {
@@ -295,6 +330,12 @@ public class ExcelParserServiceImpl implements ExcelParserService {
                 }
             }
             documentType = inferDocumentType(idNumber);
+        }
+
+        // 5b. Permanent Address (Tùy chọn khi Pre-arrival, bắt buộc BCA cho công dân VN)
+        String permanentAddress = getCellString(row, colMap.get("permanentAddress"));
+        if (permanentAddress != null && permanentAddress.length() > 250) {
+            addError(excelRowNum, "Permanent Address", "Địa chỉ thường trú không được vượt quá 250 ký tự", rowErrors, allErrors);
         }
 
         // 6. Phone
@@ -315,7 +356,12 @@ public class ExcelParserServiceImpl implements ExcelParserService {
             }
         }
 
-        // 8. Room Number
+        // 8. Room Group (Tùy chọn khi chưa có số phòng vật lý) & Room Number
+        String roomGroup = getCellString(row, colMap.get("roomGroup"));
+        if (roomGroup != null && roomGroup.length() > 100) {
+            addError(excelRowNum, "Room Group", "Nhóm phòng không được vượt quá 100 ký tự", rowErrors, allErrors);
+        }
+
         String roomNumber = getCellString(row, colMap.get("roomNumber"));
         if (roomNumber != null && !roomNumber.trim().isEmpty()) {
             roomNumber = roomNumber.trim();
@@ -330,11 +376,22 @@ public class ExcelParserServiceImpl implements ExcelParserService {
             addError(excelRowNum, "Note", "Ghi chú không được vượt quá 250 ký tự", rowErrors, allErrors);
         }
 
+        if (guestType == null) {
+            guestType = inferGuestTypeFromDob(dateOfBirth, LocalDate.now());
+        }
+
+        boolean bcaReady = evaluateBcaReadiness(
+                fullName, gender, dateOfBirth, nationality, nationalityDefaulted,
+                idNumber, permanentAddress, roomNumber, guestType, rowWarnings
+        );
+
         boolean isValid = rowErrors.isEmpty();
 
         return RoomingListRowDto.builder()
                 .rowNumber(excelRowNum)
                 .fullName(fullName != null ? fullName.trim() : null)
+                .guestType(guestType)
+                .guestTypeRaw(guestTypeRaw)
                 .gender(gender)
                 .genderRaw(genderRaw)
                 .dateOfBirth(dateOfBirth)
@@ -342,12 +399,16 @@ public class ExcelParserServiceImpl implements ExcelParserService {
                 .nationality(nationality != null ? nationality.trim() : "Việt Nam")
                 .documentType(documentType)
                 .idNumber(idNumber)
+                .permanentAddress(permanentAddress != null ? permanentAddress.trim() : null)
                 .phone(phone)
                 .email(email)
                 .roomNumber(roomNumber)
+                .roomGroup(roomGroup != null ? roomGroup.trim() : null)
                 .note(note != null ? note.trim() : null)
+                .bcaReady(bcaReady)
                 .isValid(isValid)
                 .errors(rowErrors)
+                .warnings(rowWarnings)
                 .build();
     }
 
@@ -414,15 +475,183 @@ public class ExcelParserServiceImpl implements ExcelParserService {
         return null;
     }
 
+    private BookingGuestType parseGuestType(String val) {
+        String s = normalizeHeader(val);
+        if (s.startsWith("adult") || s.equals("nl") || s.contains("nguoilon")) {
+            return BookingGuestType.ADULT;
+        }
+        if (s.startsWith("child") || s.equals("te") || s.contains("treem")) {
+            return BookingGuestType.CHILD;
+        }
+        if (s.startsWith("infant") || s.equals("eb") || s.contains("embe") || s.contains("sosinh")) {
+            return BookingGuestType.INFANT;
+        }
+        return null;
+    }
+
+    private BookingGuestType inferGuestTypeFromDob(LocalDate dob, LocalDate referenceDate) {
+        if (dob == null) {
+            return BookingGuestType.ADULT;
+        }
+        int age = java.time.Period.between(dob, referenceDate != null ? referenceDate : LocalDate.now()).getYears();
+        if (age < 2) {
+            return BookingGuestType.INFANT;
+        }
+        if (age < 12) {
+            return BookingGuestType.CHILD;
+        }
+        return BookingGuestType.ADULT;
+    }
+
+    private boolean evaluateBcaReadiness(String fullName,
+                                         Gender gender,
+                                         LocalDate dateOfBirth,
+                                         String nationality,
+                                         boolean nationalityDefaulted,
+                                         String idNumber,
+                                         String permanentAddress,
+                                         String roomNumber,
+                                         BookingGuestType guestType,
+                                         List<String> rowWarnings) {
+        List<String> missingBca = new ArrayList<>();
+        if (fullName == null || fullName.trim().isEmpty()) missingBca.add("Họ và tên");
+        if (gender == null) missingBca.add("Giới tính");
+        if (dateOfBirth == null) missingBca.add("Ngày sinh");
+        if (nationalityDefaulted || nationality == null || nationality.trim().isEmpty()) {
+            missingBca.add("Quốc tịch");
+        }
+        if (idNumber == null || idNumber.trim().isEmpty()) {
+            if (guestType == BookingGuestType.CHILD || guestType == BookingGuestType.INFANT) {
+                rowWarnings.add("Trẻ em chưa có số định danh/CCCD — cần khai báo kèm người lớn khi Check-in");
+            }
+            missingBca.add("Số giấy tờ");
+        }
+        boolean isVietnamese = "Việt Nam".equalsIgnoreCase(nationality)
+                || "Viet Nam".equalsIgnoreCase(nationality)
+                || "Vietnam".equalsIgnoreCase(nationality);
+        if (isVietnamese && (permanentAddress == null || permanentAddress.trim().isEmpty())) {
+            missingBca.add("Nơi ĐKTT / Nơi cấp");
+        }
+        if (roomNumber == null || roomNumber.trim().isEmpty()) {
+            missingBca.add("Số phòng vật lý");
+        }
+
+        if (!missingBca.isEmpty()) {
+            rowWarnings.add("Thiếu thông tin chuẩn BCA (cần bổ sung trước khi Check-in): " + String.join(", ", missingBca));
+            return false;
+        }
+        return true;
+    }
+
     private DocumentType inferDocumentType(String idNumber) {
-        if (idNumber == null || idNumber.isEmpty()) return DocumentType.CCCD;
-        if (idNumber.matches("^\\d{9}$") || idNumber.matches("^\\d{12}$")) {
+        if (idNumber == null || idNumber.isEmpty()) return null;
+        if (idNumber.matches("^\\d{12}$")) {
             return DocumentType.CCCD;
+        }
+        if (idNumber.matches("^\\d{9}$")) {
+            return DocumentType.CMND;
         }
         if (idNumber.matches("^[A-Za-z][0-9A-Za-z]{6,11}$")) {
             return DocumentType.PASSPORT;
         }
         return DocumentType.OTHER;
+    }
+
+    @Override
+    public byte[] generateRoomingListTemplate(List<String> guestTypeOptions, List<String> roomGroupOptions) {
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+
+            Sheet sheet = workbook.createSheet(EXPECTED_SHEET_NAME);
+            Sheet refSheet = workbook.createSheet("_RefData");
+            workbook.setSheetHidden(workbook.getSheetIndex(refSheet), true);
+
+            String[] headers = {
+                    "Full Name", "Guest Type", "Gender", "Date of Birth",
+                    "Nationality", "ID Number", "Permanent Address",
+                    "Phone", "Email", "Room Group", "Room Number", "Note"
+            };
+
+            Font headerFont = workbook.createFont();
+            headerFont.setBold(true);
+            headerFont.setColor(IndexedColors.WHITE.getIndex());
+            CellStyle headerStyle = workbook.createCellStyle();
+            headerStyle.setFont(headerFont);
+            headerStyle.setFillForegroundColor(IndexedColors.DARK_RED.getIndex());
+            headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+
+            Row headerRow = sheet.createRow(0);
+            for (int i = 0; i < headers.length; i++) {
+                Cell cell = headerRow.createCell(i);
+                cell.setCellValue(headers[i]);
+                cell.setCellStyle(headerStyle);
+                sheet.setColumnWidth(i, 22 * 256);
+            }
+
+            List<String> effectiveGuestTypes = (guestTypeOptions != null && !guestTypeOptions.isEmpty())
+                    ? guestTypeOptions
+                    : List.of("ADULT (Người lớn)", "CHILD (Trẻ em)", "INFANT (Em bé)");
+            List<String> effectiveGenders = List.of("Nam", "Nữ", "Khác");
+
+            // Populate hidden reference sheet for Data Validation
+            for (int i = 0; i < effectiveGuestTypes.size(); i++) {
+                Row r = refSheet.getRow(i) != null ? refSheet.getRow(i) : refSheet.createRow(i);
+                r.createCell(0).setCellValue(effectiveGuestTypes.get(i));
+            }
+            for (int i = 0; i < effectiveGenders.size(); i++) {
+                Row r = refSheet.getRow(i) != null ? refSheet.getRow(i) : refSheet.createRow(i);
+                r.createCell(1).setCellValue(effectiveGenders.get(i));
+            }
+            if (roomGroupOptions != null && !roomGroupOptions.isEmpty()) {
+                for (int i = 0; i < roomGroupOptions.size(); i++) {
+                    Row r = refSheet.getRow(i) != null ? refSheet.getRow(i) : refSheet.createRow(i);
+                    r.createCell(2).setCellValue(roomGroupOptions.get(i));
+                }
+            }
+
+            // Sample row 2
+            Row sampleRow = sheet.createRow(1);
+            sampleRow.createCell(0).setCellValue("Nguyễn Văn An");
+            sampleRow.createCell(1).setCellValue(effectiveGuestTypes.get(0));
+            sampleRow.createCell(2).setCellValue("Nam");
+            sampleRow.createCell(3).setCellValue("12/03/1988");
+            sampleRow.createCell(4).setCellValue("Việt Nam");
+            sampleRow.createCell(5).setCellValue("001088001234");
+            sampleRow.createCell(6).setCellValue("Phường Dịch Vọng, Cầu Giấy, Hà Nội");
+            sampleRow.createCell(7).setCellValue("0912345601");
+            sampleRow.createCell(8).setCellValue("an.nguyen@example.com");
+            if (roomGroupOptions != null && !roomGroupOptions.isEmpty()) {
+                sampleRow.createCell(9).setCellValue(roomGroupOptions.get(0));
+            } else {
+                sampleRow.createCell(9).setCellValue("Phòng 1");
+            }
+            sampleRow.createCell(10).setCellValue("");
+            sampleRow.createCell(11).setCellValue("Trưởng đoàn");
+
+            DataValidationHelper dvHelper = sheet.getDataValidationHelper();
+            // Guest Type dropdown (Col 1)
+            addDropdownValidation(sheet, dvHelper, 1, "_RefData!$A$1:$A$" + effectiveGuestTypes.size());
+            // Gender dropdown (Col 2)
+            addDropdownValidation(sheet, dvHelper, 2, "_RefData!$B$1:$B$" + effectiveGenders.size());
+            // Room Group dropdown (Col 9)
+            if (roomGroupOptions != null && !roomGroupOptions.isEmpty()) {
+                addDropdownValidation(sheet, dvHelper, 9, "_RefData!$C$1:$C$" + roomGroupOptions.size());
+            }
+
+            workbook.write(out);
+            return out.toByteArray();
+        } catch (Exception e) {
+            log.error("Lỗi khi tạo file Excel mẫu Rooming List: {}", e.getMessage(), e);
+            throw new AppException(ErrorCode.EXCEL_INVALID_FILE, "Không thể tạo file Excel mẫu: " + e.getMessage());
+        }
+    }
+
+    private void addDropdownValidation(Sheet sheet, DataValidationHelper dvHelper, int colIndex, String formula) {
+        DataValidationConstraint constraint = dvHelper.createFormulaListConstraint(formula);
+        CellRangeAddressList addressList = new CellRangeAddressList(1, MAX_ALLOWED_ROWS, colIndex, colIndex);
+        DataValidation validation = dvHelper.createValidation(constraint, addressList);
+        validation.setShowErrorBox(false);
+        sheet.addValidationData(validation);
     }
 
     private void addError(int rowNum, String col, String msg, List<String> rowErrors, List<RoomingListErrorDto> allErrors) {

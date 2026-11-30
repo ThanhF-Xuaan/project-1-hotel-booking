@@ -482,7 +482,10 @@ export interface RoomingListErrorDto {
 export interface RoomingListRowDto {
   rowNumber: number;
   roomNumber?: string;
+  roomGroup?: string;
   fullName: string;
+  guestType?: string;
+  guestTypeRaw?: string;
   gender?: string;
   genderRaw?: string;
   dateOfBirth?: string;
@@ -491,12 +494,15 @@ export interface RoomingListRowDto {
   documentType?: string;
   documentNumber?: string;
   idNumber?: string;
+  permanentAddress?: string;
   phone?: string;
   email?: string;
   note?: string;
+  bcaReady?: boolean;
   isValid?: boolean;
   valid?: boolean;
   errors?: (string | RoomingListErrorDto)[];
+  warnings?: string[];
 }
 
 export interface RoomingListPreviewResponse {

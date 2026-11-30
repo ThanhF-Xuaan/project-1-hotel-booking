@@ -123,9 +123,18 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     }
   };
 
-  // Tính tổng số lượng phòng
+  const getRoomGuestCount = (room: BookingRoomResponse) =>
+    Math.max(room.guestCount || 1, room.bookingGuests?.length || 0);
+
+  // Tính tổng số lượng phòng và tổng số khách
   const totalRoomsCount =
     booking.bookingDetails?.reduce((acc, detail) => acc + (detail.bookingRooms?.length || 0), 0) || 0;
+  const totalGuestsCount =
+    booking.bookingDetails?.reduce(
+      (acc, detail) =>
+        acc + (detail.bookingRooms?.reduce((rAcc, room) => rAcc + getRoomGuestCount(room), 0) || 0),
+      0
+    ) || 0;
 
   return (
     <Modal
@@ -222,7 +231,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-neutral-800 uppercase tracking-wider flex items-center gap-2">
               <DoorClosed className="w-4 h-4 text-red-600" />
-              Danh sách phòng lưu trú ({totalRoomsCount} phòng)
+              Danh sách phòng lưu trú ({totalRoomsCount} phòng • {totalGuestsCount} khách)
             </h3>
           </div>
 
@@ -416,7 +425,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                           {/* Thông tin số khách */}
                           <span className="text-xs text-neutral-500 hidden sm:inline-flex items-center gap-1">
                             <Users className="w-3.5 h-3.5 text-neutral-400" />
-                            {room.guestCount || 1} khách
+                            {getRoomGuestCount(room)} khách
                           </span>
                         </div>
 
