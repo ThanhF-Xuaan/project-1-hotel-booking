@@ -45,7 +45,11 @@ import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.service.HotelService;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.response.TaxCategoryResponse;
 import org.springframework.web.multipart.MultipartFile;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomingListConfirmRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListImportResultResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListPreviewResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto;
@@ -1116,5 +1120,150 @@ public class GroupContractServiceImpl implements GroupContractService {
                 .filter(b -> b.getStatus() != BookingStatus.CANCELLED)
                 .findFirst()
                 .orElse(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public GroupCheckInPreviewResponse previewCheckIn(Long contractId) {
+        GroupContract contract = getEntityById(contractId);
+        Booking linkedBooking = findActiveBookingForContract(contractId);
+        if (linkedBooking == null) {
+            return GroupCheckInPreviewResponse.builder()
+                    .contractId(contract.getId())
+                    .contractNumber(contract.getContractNumber())
+                    .groupName(contract.getGroupName())
+                    .contractStatus(contract.getStatus() != null ? contract.getStatus().name() : null)
+                    .lockCheckin(Boolean.TRUE.equals(contract.getLockCheckin()))
+                    .hotelId(contract.getHotel() != null ? contract.getHotel().getId() : null)
+                    .hotelName(contract.getHotel() != null ? contract.getHotel().getName() : null)
+                    .checkInDate(contract.getCheckInDate())
+                    .checkOutDate(contract.getCheckOutDate())
+                    .totalRooms(contract.getTotalRooms() != null ? contract.getTotalRooms() : 0)
+                    .checkedInRooms(0)
+                    .expectedRooms(contract.getTotalRooms() != null ? contract.getTotalRooms() : 0)
+                    .readyToCheckInRooms(0)
+                    .rooms(List.of())
+                    .availableCandidates(List.of())
+                    .build();
+        }
+        return bookingService.previewBatchCheckIn(linkedBooking.getId());
+    }
+
+    @Override
+    @Transactional
+    public GroupCheckInPreviewResponse batchAssignRooms(Long contractId, GroupBatchAssignRoomsRequest request) {
+        GroupContract contract = getEntityById(contractId);
+        if (contract.getStatus() == GroupContractStatus.TENTATIVE
+                || contract.getStatus() == GroupContractStatus.CANCELLED
+                || contract.getStatus() == GroupContractStatus.CANCELLED_NO_DEPOSIT
+                || contract.getStatus() == GroupContractStatus.NO_SHOW
+                || contract.getStatus() == GroupContractStatus.COMPLETED) {
+            throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                    "Hợp đồng đoàn ở trạng thái " + contract.getStatus() + " không thể phân phòng nhận phòng.");
+        }
+        Booking linkedBooking = findActiveBookingForContract(contractId);
+        if (linkedBooking == null) {
+            linkedBooking = createBookingFromContract(contract);
+        } else {
+            ensureBookingRoomsForBooking(linkedBooking);
+        }
+        return bookingService.batchAssignRooms(linkedBooking.getId(), request);
+    }
+
+    @Override
+    @Transactional
+    public GroupCheckInResultResponse checkInGroup(Long contractId, GroupCheckInRequest request) {
+        GroupContract contract = getEntityById(contractId);
+        if (contract.getStatus() == GroupContractStatus.TENTATIVE
+                || contract.getStatus() == GroupContractStatus.CANCELLED
+                || contract.getStatus() == GroupContractStatus.CANCELLED_NO_DEPOSIT
+                || contract.getStatus() == GroupContractStatus.NO_SHOW
+                || contract.getStatus() == GroupContractStatus.COMPLETED) {
+            throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                    "Hợp đồng đoàn ở trạng thái " + contract.getStatus() + " không thể Check-in.");
+        }
+        Booking linkedBooking = findActiveBookingForContract(contractId);
+        if (linkedBooking == null) {
+            linkedBooking = createBookingFromContract(contract);
+        } else {
+            ensureBookingRoomsForBooking(linkedBooking);
+        }
+
+        GroupCheckInResultResponse result = bookingService.batchCheckIn(linkedBooking.getId(), request);
+        if (auditLogService != null) {
+            String username = SecurityUtils.getCurrentUsername().orElse("STAFF");
+            auditLogService.recordLog(
+                    null,
+                    "GROUP_CHECK_IN",
+                    "GROUP_CONTRACT",
+                    String.valueOf(contract.getId()),
+                    null,
+                    "[" + username + "] Check-in toàn đoàn " + contract.getContractNumber()
+                            + ": thành công " + result.getSucceededCount() + "/" + result.getRequestedCount()
+                            + " phòng, đồng bộ " + result.getLodgingSyncedGuestsCount() + " khách sang BCA.",
+                    "ADMIN_PORTAL",
+                    "GroupContractService"
+            );
+        }
+        return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse previewCheckOut(Long contractId) {
+        GroupContract contract = getEntityById(contractId);
+        Booking linkedBooking = findActiveBookingForContract(contractId);
+        if (linkedBooking == null) {
+            return vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse.builder()
+                    .contractId(contract.getId())
+                    .contractNumber(contract.getContractNumber())
+                    .groupName(contract.getGroupName())
+                    .contractStatus(contract.getStatus() != null ? contract.getStatus().name() : null)
+                    .hotelId(contract.getHotel() != null ? contract.getHotel().getId() : null)
+                    .hotelName(contract.getHotel() != null ? contract.getHotel().getName() : null)
+                    .checkInDate(contract.getCheckInDate())
+                    .checkOutDate(contract.getCheckOutDate())
+                    .totalRooms(contract.getTotalRooms() != null ? contract.getTotalRooms() : 0)
+                    .checkedInRooms(0)
+                    .checkedOutRooms(0)
+                    .rooms(List.of())
+                    .build();
+        }
+        return bookingService.previewBatchCheckOut(linkedBooking.getId());
+    }
+
+    @Override
+    @Transactional
+    public vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse checkOutGroup(
+            Long contractId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request
+    ) {
+        GroupContract contract = getEntityById(contractId);
+        if (contract.getStatus() != GroupContractStatus.IN_HOUSE && contract.getStatus() != GroupContractStatus.SETTLED) {
+            throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                    "Hợp đồng đoàn đang ở trạng thái " + contract.getStatus() + ", chỉ Check-out toàn đoàn khi đang IN_HOUSE hoặc SETTLED.");
+        }
+        Booking linkedBooking = findActiveBookingForContract(contractId);
+        if (linkedBooking == null) {
+            throw new AppException(ErrorCode.BOOKING_NOT_FOUND, "Hợp đồng chưa có booking lưu trú nào để Check-out.");
+        }
+        vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse result =
+                bookingService.batchCheckOut(linkedBooking.getId(), request);
+        if (auditLogService != null) {
+            String username = SecurityUtils.getCurrentUsername().orElse("STAFF");
+            auditLogService.recordLog(
+                    null,
+                    "GROUP_CHECK_OUT",
+                    "GROUP_CONTRACT",
+                    String.valueOf(contract.getId()),
+                    null,
+                    "[" + username + "] Check-out toàn đoàn " + contract.getContractNumber()
+                            + ": thành công " + result.getSucceededCount() + "/" + result.getRequestedCount()
+                            + " phòng. Phụ thu LATE_CHECKOUT: " + result.getSurchargeActionApplied(),
+                    "ADMIN_PORTAL",
+                    "GroupContractService"
+            );
+        }
+        return result;
     }
 }

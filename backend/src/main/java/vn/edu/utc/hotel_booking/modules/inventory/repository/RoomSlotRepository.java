@@ -9,6 +9,7 @@ import org.springframework.stereotype.Repository;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlot;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -51,5 +52,14 @@ public interface RoomSlotRepository extends JpaRepository<RoomSlot, Long> {
             @Param("hotelId") Short hotelId,
             @Param("checkInDate") LocalDate checkInDate,
             @Param("checkOutDate") LocalDate checkOutDate
+    );
+
+    @Query("SELECT rs FROM RoomSlot rs " +
+            "WHERE rs.roomInstance.id IN :roomInstanceIds " +
+            "AND rs.slotDate = :slotDate " +
+            "AND rs.status IN ('RESERVED', 'OCCUPIED', 'BLOCKED', 'MAINTENANCE')")
+    List<RoomSlot> findBlockingSlotsOnDateForRooms(
+            @Param("roomInstanceIds") Collection<Integer> roomInstanceIds,
+            @Param("slotDate") LocalDate slotDate
     );
 }

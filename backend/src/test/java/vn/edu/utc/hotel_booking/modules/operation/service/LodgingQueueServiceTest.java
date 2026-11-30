@@ -24,6 +24,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.response.LodgingQueueRespo
 import vn.edu.utc.hotel_booking.modules.operation.entity.LodgingQueue;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.Gender;
+import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingGuestCategory;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingQueueStatus;
 import vn.edu.utc.hotel_booking.modules.operation.mapper.LodgingQueueMapper;
 import vn.edu.utc.hotel_booking.modules.operation.repository.LodgingQueueRepository;
@@ -178,5 +179,26 @@ class LodgingQueueServiceTest {
         assertEquals(LodgingQueueStatus.PENDING, response.getStatus());
         assertEquals(LodgingQueueStatus.PENDING, queue.getStatus());
         assertNull(queue.getErrorMessage());
+    }
+
+    @Test
+    void search_withCategoryFilter_delegatesToCategoryQuery() {
+        doReturn(List.of(new SimpleGrantedAuthority("ROLE_CHAIN_ADMIN"))).when(authentication).getAuthorities();
+        when(securityContext.getAuthentication()).thenReturn(authentication);
+
+        LodgingQueueSearchDto request = new LodgingQueueSearchDto();
+        request.setHotelId((short) 1);
+        request.setCategory(LodgingGuestCategory.FOREIGNER);
+        request.setPage(0);
+        request.setPageSize(10);
+
+        Page<LodgingQueue> page = new PageImpl<>(Collections.emptyList());
+        when(repository.searchByCategory(eq((short) 1), any(), any(), any(), eq(false), any(Pageable.class)))
+                .thenReturn(page);
+
+        PageResponse<LodgingQueueResponse> response = lodgingQueueService.search(request);
+        assertNotNull(response);
+        verify(repository).searchByCategory(eq((short) 1), any(), any(), any(), eq(false), any(Pageable.class));
+        verify(repository, never()).search(any(), any(), any(), any(), any());
     }
 }

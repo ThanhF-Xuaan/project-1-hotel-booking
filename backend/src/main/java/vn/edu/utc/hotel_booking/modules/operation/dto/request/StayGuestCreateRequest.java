@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.Gender;
 
@@ -49,13 +50,15 @@ public class StayGuestCreateRequest {
     @Builder.Default
     String nationality = "Việt Nam";
 
+    @Schema(description = "Phân loại khách (ADULT, CHILD, INFANT)")
+    BookingGuestType guestType;
+
     @NotNull(message = "Loại giấy tờ không được để trống")
     @Schema(description = "Loại giấy tờ", example = "CCCD")
     @Builder.Default
     DocumentType documentType = DocumentType.CCCD;
 
-    @NotBlank(message = "Số giấy tờ không được để trống")
-    @Schema(description = "Số giấy tờ định danh (CCCD/Passport)", example = "001200001234")
+    @Schema(description = "Số giấy tờ định danh (CCCD/Passport/ĐDCN; trẻ em VN < 14 tuổi đi cùng người lớn có thể để trống nếu không có Giấy khai sinh)", example = "001200001234")
     String documentNumber;
 
     @Schema(description = "Nơi ĐKTT / Nơi cấp", example = "Phường Hàng Trống, Quận Hoàn Kiếm, Hà Nội")
@@ -75,6 +78,21 @@ public class StayGuestCreateRequest {
     @Schema(description = "Lý do lưu trú", example = "Du lịch")
     @Builder.Default
     String reasonForStay = "Du lịch";
+
+    @Schema(description = "Số thị thực / Thẻ tạm trú (Khách nước ngoài)")
+    String visaNumber;
+
+    @Schema(description = "Ngày hết hạn thị thực / Thẻ tạm trú")
+    LocalDate visaExpiryDate;
+
+    @Schema(description = "Ngày nhập cảnh (Khách nước ngoài)")
+    LocalDate entryDate;
+
+    @Schema(description = "Cửa khẩu nhập cảnh")
+    String entryPort;
+
+    @Schema(description = "Lý do ngoại lệ thiếu giấy tờ gốc tại quầy (US10 AC2)")
+    String missingIdExceptionReason;
 
     @Schema(description = "Đường dẫn ảnh giấy tờ tuỳ thân")
     String documentImageUrl;

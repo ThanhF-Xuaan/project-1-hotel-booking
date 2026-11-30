@@ -14,6 +14,7 @@ import vn.edu.utc.hotel_booking.common.annotation.Auditable;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.BillingRoutingRuleRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioAdjustmentRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioPaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioStatusUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.BillingRoutingRuleResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse;
@@ -121,6 +122,25 @@ public class MasterFolioController {
             @Valid @RequestBody MasterFolioStatusUpdateRequest request
     ) {
         return ApiResponse.success("Cập nhật trạng thái Master Folio thành công", masterFolioService.updateMasterFolioStatus(id, request));
+    }
+
+    @Auditable(
+            actionType = "FOLIO_SETTLEMENT",
+            entityName = "MasterFolio",
+            entityId = "#id.toString()",
+            description = "'Ghi nhận thanh toán quyết toán Master Folio ID ' + #id + ' số tiền ' + #request.amount"
+    )
+    @PostMapping("/{id}/payments")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE', 'RECEPTIONIST')")
+    @Operation(summary = "Ghi nhận thanh toán / quyết toán công nợ đoàn vào Master Folio (bảo toàn tiền cọc 50%)")
+    public ApiResponse<MasterFolioResponse> recordPayment(
+            @PathVariable Long id,
+            @Valid @RequestBody MasterFolioPaymentRequest request
+    ) {
+        return ApiResponse.success(
+                "Ghi nhận thanh toán Master Folio thành công",
+                masterFolioService.recordMasterFolioPayment(id, request, getCurrentUsername())
+        );
     }
 
     private String getCurrentUsername() {

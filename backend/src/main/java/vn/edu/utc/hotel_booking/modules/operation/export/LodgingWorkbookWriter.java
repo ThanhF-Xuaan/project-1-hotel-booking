@@ -22,9 +22,12 @@ public class LodgingWorkbookWriter {
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
     private static final ZoneOffset REPORT_OFFSET = ZoneOffset.ofHours(7);
-    private static final String[] HEADERS = {
+    private static final String[] VN_HEADERS = {
             "STT", "Họ và tên", "Ngày tháng năm sinh", "Giới tính", "Quốc tịch", "Loại giấy tờ", "Số giấy tờ",
             "Nơi ĐKTT / Nơi cấp", "Chỗ ở hiện nay", "Ngày đến", "Ngày đi (dự kiến)", "Số phòng", "Lý do lưu trú"
+    };
+    private static final String[] FOREIGN_EXTRA_HEADERS = {
+            "Số Visa / Thẻ tạm trú", "Hạn Visa", "Ngày nhập cảnh", "Cửa khẩu nhập cảnh"
     };
 
     public void write(List<LodgingQueue> items, boolean vietnamese, OutputStream output) throws IOException {
@@ -40,10 +43,17 @@ public class LodgingWorkbookWriter {
             headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
             headerStyle.setBorderBottom(BorderStyle.THIN);
             Row header = sheet.createRow(0);
-            for (int index = 0; index < HEADERS.length; index++) {
+            for (int index = 0; index < VN_HEADERS.length; index++) {
                 Cell cell = header.createCell(index);
-                cell.setCellValue(HEADERS[index]);
+                cell.setCellValue(VN_HEADERS[index]);
                 cell.setCellStyle(headerStyle);
+            }
+            if (!vietnamese) {
+                for (int i = 0; i < FOREIGN_EXTRA_HEADERS.length; i++) {
+                    Cell cell = header.createCell(VN_HEADERS.length + i);
+                    cell.setCellValue(FOREIGN_EXTRA_HEADERS[i]);
+                    cell.setCellStyle(headerStyle);
+                }
             }
             int rowIndex = 1;
             for (LodgingQueue item : items) {
@@ -62,6 +72,12 @@ public class LodgingWorkbookWriter {
                 row.createCell(10).setCellValue(formatTime(guest.getExpectedCheckOutTime()));
                 row.createCell(11).setCellValue(guest.getRoomNumber() != null ? guest.getRoomNumber() : "");
                 row.createCell(12).setCellValue(guest.getReasonForStay() != null ? guest.getReasonForStay() : "");
+                if (!vietnamese) {
+                    row.createCell(13).setCellValue(guest.getVisaNumber() != null ? guest.getVisaNumber() : "");
+                    row.createCell(14).setCellValue(guest.getVisaExpiryDate() != null ? guest.getVisaExpiryDate().format(DATE_FORMATTER) : "");
+                    row.createCell(15).setCellValue(guest.getEntryDate() != null ? guest.getEntryDate().format(DATE_FORMATTER) : "");
+                    row.createCell(16).setCellValue(guest.getEntryPort() != null ? guest.getEntryPort() : "");
+                }
             }
             workbook.write(output);
         }

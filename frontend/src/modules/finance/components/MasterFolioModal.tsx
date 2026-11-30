@@ -43,7 +43,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   const [folio, setFolio] = useState<MasterFolioResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'DEBITS' | 'SUB_FOLIOS' | 'ROUTING_RULES'>('DEBITS');
+  const [activeTab, setActiveTab] = useState<'DEBITS' | 'SUB_FOLIOS' | 'ROUTING_RULES' | 'TRANSACTIONS'>('DEBITS');
 
   // Adjustment Modal
   const [adjustingItem, setAdjustingItem] = useState<MasterFolioLineItemDto | null>(null);
@@ -137,11 +137,23 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
     if (!folio) return;
     try {
       setIsActionLoading(true);
-      const res = await masterFolioService.updateStatus(folio.id, {
-        status: 'SETTLED',
-        note: 'Đã hoàn tất thanh toán quyết toán đoàn và xuất hóa đơn tổng hợp',
-      });
-      if (res.result) setFolio(res.result);
+      let updated: MasterFolioResponse | undefined;
+      if ((folio.balance || 0) > 0) {
+        const payRes = await masterFolioService.recordPayment(folio.id, {
+          amount: folio.balance,
+          paymentMethod: 'BANK_TRANSFER',
+          note: 'Thanh toán quyết toán công nợ đoàn',
+          autoSettleWhenZero: true,
+        });
+        updated = payRes.result;
+      } else {
+        const res = await masterFolioService.updateStatus(folio.id, {
+          status: 'SETTLED',
+          note: 'Đã hoàn tất thanh toán quyết toán đoàn và xuất hóa đơn tổng hợp',
+        });
+        updated = res.result;
+      }
+      if (updated) setFolio(updated);
       setIsSettleConfirmOpen(false);
     } catch (err: unknown) {
       alert((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Lỗi khi quyết toán');
@@ -402,6 +414,19 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                 >
                   <ShieldCheck className="w-4 h-4" />
                   Quy Tắc Định Tuyến ({folio.routingRules?.length || 0})
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('TRANSACTIONS')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                    activeTab === 'TRANSACTIONS'
+                      ? 'bg-neutral-900 text-white shadow-xs'
+                      : 'text-neutral-600 hover:bg-neutral-100'
+                  }`}
+                >
+                  <Receipt className="w-4 h-4" />
+                  Sổ Cái Bút Toán ({folio.transactions?.length || 0})
                 </button>
               </div>
 
@@ -763,6 +788,76 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                                       )}
                                     </div>
                                   )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: MASTER FOLIO TRANSACTIONS (Sổ cái bút toán kép) */}
+              {activeTab === 'TRANSACTIONS' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-neutral-500">
+                      Nhật ký bút toán bất biến của Master Folio (<code className="font-mono">master_folio_transactions</code>): ghi Có khoản cọc 50%, ghi Nợ tiệc/hội nghị, hoàn hủy và quyết toán.
+                    </p>
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                      Cọc bảo toàn: <strong className="font-mono">{formatVND(folio.depositCredited)}</strong>
+                    </span>
+                  </div>
+
+                  <div className="border border-neutral-200 rounded-2xl overflow-hidden">
+                    <table className="w-full text-left text-xs text-neutral-700">
+                      <thead className="bg-neutral-100 text-neutral-900 font-bold uppercase text-[10px] tracking-wider border-b border-neutral-200">
+                        <tr>
+                          <th className="p-3">Loại / Nhóm</th>
+                          <th className="p-3">Diễn giải</th>
+                          <th className="p-3">Chứng từ</th>
+                          <th className="p-3">Người ghi</th>
+                          <th className="p-3 text-right">Số tiền</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-200">
+                        {!folio.transactions || folio.transactions.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="p-8 text-center text-neutral-400">
+                              Chưa có bút toán nào được ghi nhận trong sổ cái Master Folio.
+                            </td>
+                          </tr>
+                        ) : (
+                          folio.transactions.map((tx) => {
+                            const isCredit = tx.transactionType === 'CREDIT';
+                            return (
+                              <tr key={tx.id} className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      isCredit
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-red-50 text-red-700 border-red-200'
+                                    }`}
+                                  >
+                                    {tx.transactionType} · {tx.category}
+                                  </span>
+                                </td>
+                                <td className="p-3 font-medium text-neutral-900">{tx.description}</td>
+                                <td className="p-3 font-mono text-[11px] text-neutral-500">
+                                  {tx.sourceType}
+                                  {tx.referenceCode ? ` (${tx.referenceCode})` : ''}
+                                </td>
+                                <td className="p-3 text-neutral-500 whitespace-nowrap">{tx.postedBy}</td>
+                                <td
+                                  className={`p-3 text-right font-mono font-bold whitespace-nowrap ${
+                                    isCredit ? 'text-emerald-700' : 'text-red-700'
+                                  }`}
+                                >
+                                  {isCredit ? '-' : '+'}
+                                  {formatVND(tx.amount)}
                                 </td>
                               </tr>
                             );

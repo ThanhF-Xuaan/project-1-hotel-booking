@@ -8,10 +8,12 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
+import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.*;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.BillingRoutingRuleRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioAdjustmentRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioPaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioStatusUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.BillingRoutingRuleResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse;
@@ -19,6 +21,7 @@ import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.repository.BillingRoutingRuleRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioItemAdjustmentRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioRepository;
+import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioTransactionRepository;
 import vn.edu.utc.hotel_booking.modules.finance.service.impl.MasterFolioServiceImpl;
 import vn.edu.utc.hotel_booking.modules.identity.entity.BookingGuest;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Company;
@@ -28,6 +31,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderDetai
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentMethod;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
+import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 
@@ -55,6 +59,9 @@ class MasterFolioServiceTest {
 
     @Mock
     private MasterFolioItemAdjustmentRepository masterFolioItemAdjustmentRepository;
+
+    @Mock
+    private MasterFolioTransactionRepository masterFolioTransactionRepository;
 
     @Mock
     private BookingLookupService bookingLookupService;
@@ -362,5 +369,146 @@ class MasterFolioServiceTest {
 
         verify(masterFolioRepository, times(2)).save(testMasterFolio);
         verify(auditLogService, times(1)).recordLog(any(), eq("UPDATE_MASTER_FOLIO_STATUS"), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("TC_GIT_009: Tổng hợp đơn tiệc đoàn cấp CONTRACT (POST_TO_MASTER) vào Master Folio Debits & công nợ")
+    void getMasterFolio_AggregatesContractBanquetOrders() {
+        when(masterFolioRepository.findById(1L)).thenReturn(Optional.of(testMasterFolio));
+        when(masterFolioRepository.save(any(MasterFolio.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(new ArrayList<>());
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(new ArrayList<>());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(new ArrayList<>());
+
+        ServiceOrderResponse banquetOrder = ServiceOrderResponse.builder()
+                .id(777L)
+                .orderNumber("SO-BANQUET-777")
+                .contractId(100L)
+                .contractNumber("GC-20261026-0001")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_MASTER)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .details(List.of(
+                        ServiceOrderDetailResponse.builder()
+                                .id(801L)
+                                .itemName("Set Tiệc Gala")
+                                .quantity(3)
+                                .unitPrice(new BigDecimal("5000000.00"))
+                                .subtotal(new BigDecimal("15000000.00"))
+                                .serviceFeeRate(new BigDecimal("5.00"))
+                                .serviceFeeAmount(new BigDecimal("750000.00"))
+                                .vatRate(BigDecimal.TEN)
+                                .vatAmount(new BigDecimal("1575000.00"))
+                                .totalAmount(new BigDecimal("17325000.00"))
+                                .build(),
+                        ServiceOrderDetailResponse.builder()
+                                .id(802L)
+                                .itemName("Rượu Vang")
+                                .quantity(10)
+                                .unitPrice(new BigDecimal("500000.00"))
+                                .subtotal(new BigDecimal("5000000.00"))
+                                .serviceFeeRate(new BigDecimal("5.00"))
+                                .serviceFeeAmount(new BigDecimal("250000.00"))
+                                .vatRate(BigDecimal.TEN)
+                                .vatAmount(new BigDecimal("525000.00"))
+                                .totalAmount(new BigDecimal("5775000.00"))
+                                .build()))
+                .build();
+
+        when(serviceOrderService.getOrdersByContractId(100L)).thenReturn(List.of(banquetOrder));
+
+        MasterFolioResponse response = masterFolioService.getMasterFolioById(1L);
+
+        assertThat(response.getDebits()).hasSize(2);
+        assertThat(response.getDebits()).allMatch(d -> d.getRoutingTarget() == RoutingTarget.MASTER);
+        assertThat(response.getDebits().get(0).getRoomNumber()).isEqualTo("HĐ GC-20261026-0001");
+        // Contract base 23,100,000 + Gala 23,100,000 = 46,200,000
+        assertThat(response.getTotalAmount()).isEqualByComparingTo("46200000.00");
+        assertThat(response.getBalance()).isEqualByComparingTo("34650000.00");
+    }
+
+    @Test
+    @DisplayName("Giai đoạn 1 & 2: Đồng bộ ngay bút toán DEBIT BANQUET / CREDIT VOID / SETTLEMENT và bảo toàn tiền cọc 50%")
+    void contractServiceOrderEventAndSettlementPayment_PreserveDepositIntegrity() {
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(masterFolioRepository.findById(1L)).thenReturn(Optional.of(testMasterFolio));
+        when(masterFolioRepository.save(any(MasterFolio.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(new ArrayList<>());
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(new ArrayList<>());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(new ArrayList<>());
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+        when(masterFolioTransactionRepository.save(any(MasterFolioTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Tạo đơn Tiệc Gala -> Ghi DEBIT BANQUET & đồng bộ DB ngay
+        ContractServiceOrderEvent createdEvent = new ContractServiceOrderEvent(
+                ContractServiceOrderEvent.Phase.CREATED,
+                100L,
+                777L,
+                "SO-BANQUET-777",
+                ServiceOrderPaymentMethod.POST_TO_MASTER,
+                "Set Tiệc Gala (+1 món)",
+                new BigDecimal("20000000.00"),
+                new BigDecimal("5.00"),
+                new BigDecimal("1000000.00"),
+                new BigDecimal("2100000.00"),
+                new BigDecimal("23100000.00")
+        );
+        masterFolioService.onContractServiceOrderEvent(createdEvent);
+
+        verify(masterFolioTransactionRepository).save(argThat(tx ->
+                "DEBIT".equals(tx.getTransactionType())
+                        && "BANQUET".equals(tx.getCategory())
+                        && "SERVICE_ORDER".equals(tx.getSourceType())
+                        && Long.valueOf(777L).equals(tx.getSourceId())
+                        && tx.getAmount().compareTo(new BigDecimal("23100000.00")) == 0));
+        // Cọc 50% (11,550,000) được bảo toàn hoàn toàn
+        assertThat(testMasterFolio.getDepositCredited()).isEqualByComparingTo("11550000.00");
+        assertThat(testMasterFolio.getTotalPaid()).isEqualByComparingTo("11550000.00");
+
+        // 2. Hủy đơn Tiệc Gala -> Ghi CREDIT VOID đảo bút toán
+        ContractServiceOrderEvent cancelledEvent = new ContractServiceOrderEvent(
+                ContractServiceOrderEvent.Phase.CANCELLED,
+                100L,
+                777L,
+                "SO-BANQUET-777",
+                ServiceOrderPaymentMethod.POST_TO_MASTER,
+                "Hủy đơn tiệc đoàn",
+                new BigDecimal("20000000.00"),
+                new BigDecimal("5.00"),
+                new BigDecimal("1000000.00"),
+                new BigDecimal("2100000.00"),
+                new BigDecimal("23100000.00")
+        );
+        masterFolioService.onContractServiceOrderEvent(cancelledEvent);
+        verify(masterFolioTransactionRepository).save(argThat(tx ->
+                "CREDIT".equals(tx.getTransactionType())
+                        && "VOID".equals(tx.getCategory())
+                        && "SERVICE_ORDER_VOID".equals(tx.getSourceType())));
+
+        // 3. Thanh toán quyết toán phần dư 11,550,000 -> Deposit 50% giữ nguyên, totalPaid = 23,100,000, balance = 0, status = SETTLED
+        MasterFolioResponse settled = masterFolioService.recordMasterFolioPayment(
+                1L,
+                MasterFolioPaymentRequest.builder()
+                        .amount(new BigDecimal("11550000.00"))
+                        .paymentMethod("BANK_TRANSFER")
+                        .referenceCode("UNC-261213-999")
+                        .autoSettleWhenZero(true)
+                        .build(),
+                "accountant_hoa"
+        );
+        assertThat(settled.getDepositCredited()).isEqualByComparingTo("11550000.00");
+        assertThat(settled.getTotalPaid()).isEqualByComparingTo("23100000.00");
+        assertThat(settled.getBalance()).isEqualByComparingTo("0.00");
+        assertThat(settled.getStatus()).isEqualTo(MasterFolioStatus.SETTLED);
+
+        // 4. Khi Master Folio đã SETTLED (khác OPEN) -> chặn ghi nợ POST_TO_MASTER mới
+        ContractServiceOrderEvent blockedEvent = new ContractServiceOrderEvent(
+                ContractServiceOrderEvent.Phase.VALIDATE_BEFORE_CREATE,
+                100L, null, "SO-BANQUET-999", ServiceOrderPaymentMethod.POST_TO_MASTER,
+                null, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO
+        );
+        assertThatThrownBy(() -> masterFolioService.onContractServiceOrderEvent(blockedEvent))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.MASTER_FOLIO_ALREADY_CLOSED);
     }
 }

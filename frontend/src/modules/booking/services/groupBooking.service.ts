@@ -11,6 +11,13 @@ import type {
   GroupInquiryCreateRequest,
   GroupInquiryResponse,
   GroupInquirySearchDto,
+  GroupBatchAssignRoomsRequest,
+  GroupCheckInRequest,
+  GroupCheckInPreviewResponse,
+  GroupCheckInResultResponse,
+  GroupCheckOutRequest,
+  GroupCheckOutPreviewResponse,
+  GroupCheckOutResultResponse,
 } from '../types/groupBooking.types';
 import type {
   RoomingListConfirmRequest,
@@ -326,4 +333,19 @@ export const groupBookingService = {
       `${BASE_URL}/${contractId}/rooming-list/confirm`,
       data
     ),
+
+  previewCheckIn: (contractId: number) =>
+    apiClient.get<GroupCheckInPreviewResponse>(`${BASE_URL}/${contractId}/check-in-preview`),
+
+  batchAssignRooms: (contractId: number, data?: GroupBatchAssignRoomsRequest) =>
+    apiClient.post<GroupCheckInPreviewResponse>(`${BASE_URL}/${contractId}/assign-rooms-batch`, data || {}),
+
+  checkInGroup: (contractId: number, data?: GroupCheckInRequest) =>
+    apiClient.post<GroupCheckInResultResponse>(`${BASE_URL}/${contractId}/check-in`, data || {}),
+
+  previewCheckOut: (contractId: number) =>
+    apiClient.get<GroupCheckOutPreviewResponse>(`${BASE_URL}/${contractId}/check-out-preview`),
+
+  checkOutGroup: (contractId: number, data?: GroupCheckOutRequest) =>
+    apiClient.post<GroupCheckOutResultResponse>(`${BASE_URL}/${contractId}/check-out`, data || {}),
 };

@@ -53,4 +53,7 @@ public class MasterFolioResponse {
 
     @Builder.Default
     List<SubFolioSummaryDto> subFolios = new ArrayList<>();
+
+    @Builder.Default
+    List<MasterFolioTransactionDto> transactions = new ArrayList<>();
 }

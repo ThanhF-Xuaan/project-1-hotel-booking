@@ -16,6 +16,10 @@ public interface ServiceOrderService {
 
     List<ServiceOrderResponse> getOrdersByBookingId(Long bookingId);
 
+    default List<ServiceOrderResponse> getOrdersByContractId(Long contractId) {
+        return List.of();
+    }
+
     PageResponse<ServiceOrderResponse> filter(ServiceOrderSearchDto searchDto);
 
     ServiceOrderResponse updateStatus(Long id, ServiceOrderStatus status);

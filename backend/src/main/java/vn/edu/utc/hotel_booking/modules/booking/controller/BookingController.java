@@ -159,8 +159,65 @@ public class BookingController {
     @PostMapping("/rooms/{bookingRoomId}/check-in")
     @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
     @Operation(summary = "Thực hiện Check-in nhận phòng")
-    public ApiResponse<BookingResponse> checkIn(@PathVariable Long bookingRoomId) {
-        return ApiResponse.success("Check-in nhận phòng thành công", bookingService.checkIn(bookingRoomId));
+    public ApiResponse<BookingResponse> checkIn(
+            @PathVariable Long bookingRoomId,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomCheckInRequest request) {
+        return ApiResponse.success("Check-in nhận phòng thành công", bookingService.checkIn(bookingRoomId, request));
+    }
+
+    @GetMapping("/{id}/check-in-preview")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Xem trước điều kiện xếp phòng & Check-in hàng loạt cho đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> previewBatchCheckIn(
+            @PathVariable Long id) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-in thành công", bookingService.previewBatchCheckIn(id));
+    }
+
+    @PostMapping("/{id}/assign-rooms-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Xếp phòng hàng loạt hoặc tự động gán phòng READY trống cho đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> batchAssignRooms(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest request) {
+        return ApiResponse.success("Gán phòng hàng loạt thành công", bookingService.batchAssignRooms(id, request));
+    }
+
+    @Auditable(
+            actionType = "BATCH_CHECK_IN",
+            entityName = "Booking",
+            entityId = "#id.toString()",
+            description = "'Check-in hàng loạt cho đơn đặt phòng #' + #id"
+    )
+    @PostMapping("/{id}/check-in-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Check-in hàng loạt nhiều phòng trong đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse> batchCheckIn(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest request) {
+        return ApiResponse.success("Check-in hàng loạt thành công", bookingService.batchCheckIn(id, request));
+    }
+
+    @GetMapping("/{id}/check-out-preview")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Xem trước công nợ phòng và phụ thu trả phòng muộn (LATE_CHECKOUT) trước khi Check-out hàng loạt")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse> previewBatchCheckOut(
+            @PathVariable Long id) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-out hàng loạt thành công", bookingService.previewBatchCheckOut(id));
+    }
+
+    @Auditable(
+            actionType = "BATCH_CHECK_OUT",
+            entityName = "Booking",
+            entityId = "#id.toString()",
+            description = "'Check-out hàng loạt cho đơn đặt phòng #' + #id"
+    )
+    @PostMapping("/{id}/check-out-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Check-out hàng loạt nhiều phòng trong đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse> batchCheckOut(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request) {
+        return ApiResponse.success("Check-out hàng loạt thành công", bookingService.batchCheckOut(id, request));
     }
 
     @Auditable(

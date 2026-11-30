@@ -40,6 +40,20 @@ public interface BookingService {
 
     BookingResponse checkIn(Long bookingRoomId);
 
+    BookingResponse checkIn(Long bookingRoomId, vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomCheckInRequest request);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse previewBatchCheckIn(Long bookingId);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse batchAssignRooms(
+            Long bookingId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest request
+    );
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse batchCheckIn(
+            Long bookingId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest request
+    );
+
     BookingResponse checkOut(Long bookingRoomId);
 
     vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomSwapResponse swapRoom(
@@ -112,4 +126,11 @@ public interface BookingService {
     List<RoomInstanceResponse> getVacantRooms(Short hotelId);
 
     List<RoomInstanceResponse> getVacantRooms(Short hotelId, LocalDate checkInDate, LocalDate checkOutDate);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse previewBatchCheckOut(Long bookingId);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse batchCheckOut(
+            Long bookingId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request
+    );
 }

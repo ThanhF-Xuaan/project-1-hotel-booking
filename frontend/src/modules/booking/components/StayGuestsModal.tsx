@@ -32,6 +32,7 @@ export interface StayGuestsModalProps {
   onClose: () => void;
   bookingRoomId: number | null;
   initialEditGuestId?: number;
+  autoEditIncomplete?: boolean;
   hotelId: number;
   bookingId?: number;
   roomId?: number;
@@ -40,6 +41,51 @@ export interface StayGuestsModalProps {
   leadGuestPhone?: string;
   defaultCheckInTime?: string;
   defaultExpectedCheckOutTime?: string;
+  onGuestsChanged?: () => void | Promise<void>;
+}
+
+const QUICK_NATIONALITIES = ['Việt Nam', 'Singapore', 'Hàn Quốc', 'Nhật Bản', 'Trung Quốc', 'Mỹ'];
+const QUICK_REASONS = ['Du lịch / Nghỉ dưỡng', 'Công tác / Hội nghị', 'Thăm thân'];
+const QUICK_TIMES = ['12:00', '14:00', '15:00', '18:00'];
+
+function splitLocalDateTime(localDt: string): { date: string; time: string } {
+  if (!localDt || !localDt.includes('T')) return { date: localDt || '', time: '14:00' };
+  const [d, t] = localDt.split('T');
+  return { date: d || '', time: (t || '14:00').slice(0, 5) };
+}
+
+function isMinorGuest(g: StayGuestResponse): boolean {
+  if (g.guestType === 'CHILD' || g.guestType === 'INFANT') return true;
+  if (!g.dateOfBirth) return false;
+  const dob = new Date(`${g.dateOfBirth}T00:00:00`);
+  if (Number.isNaN(dob.getTime())) return false;
+  const now = new Date();
+  let age = now.getFullYear() - dob.getFullYear();
+  const m = now.getMonth() - dob.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+  return age < 14;
+}
+
+function isVietnameseNat(nat?: string): boolean {
+  return ['việt nam', 'viet nam', 'vietnam', 'vn', ''].includes((nat ?? '').trim().toLowerCase());
+}
+
+function getGuestBcaMissingFields(g: StayGuestResponse, allGuests: StayGuestResponse[]): string[] {
+  const missing: string[] = [];
+  if (!g.fullName?.trim()) missing.push('Họ tên');
+  if (!g.dateOfBirth) missing.push('Ngày sinh');
+  if (!g.gender) missing.push('Giới tính');
+  if (!g.nationality?.trim()) missing.push('Quốc tịch');
+  const hasAdult = allGuests.some((other) => !isMinorGuest(other));
+  const vnMinorWithAdult = isVietnameseNat(g.nationality) && isMinorGuest(g) && hasAdult;
+  if (!vnMinorWithAdult) {
+    if (!g.documentType) missing.push('Loại giấy tờ');
+    if (!g.documentNumber?.trim()) missing.push('Số giấy tờ');
+  }
+  if (isVietnameseNat(g.nationality) && !g.permanentAddress?.trim()) {
+    missing.push('Nơi ĐKTT');
+  }
+  return missing;
 }
 
 // A committed context change mounts fresh state, so old room data is never rendered under a new title.
@@ -57,9 +103,12 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
   roomNumber,
   leadGuestName,
   initialEditGuestId,
+  autoEditIncomplete = false,
   defaultCheckInTime,
   defaultExpectedCheckOutTime,
+  onGuestsChanged,
 }) => {
+  const didAutoSelectRef = useRef(false);
   const [guests, setGuests] = useState<StayGuestResponse[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -81,6 +130,25 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
   const [nationality, setNationality] = useState('Việt Nam');
   const [permanentAddress, setPermanentAddress] = useState('');
   const [reasonForStay, setReasonForStay] = useState('Du lịch / Nghỉ dưỡng');
+  const [visaNumber, setVisaNumber] = useState('');
+  const [visaExpiryDate, setVisaExpiryDate] = useState('');
+  const [entryDate, setEntryDate] = useState('');
+  const [entryPort, setEntryPort] = useState('');
+
+  const isForeignGuest = !['việt nam', 'viet nam', 'vietnam', 'vn', ''].includes(
+    nationality.trim().toLowerCase()
+  );
+
+  const isVnMinor = (() => {
+    if (isForeignGuest || !dateOfBirth) return false;
+    const dob = new Date(`${dateOfBirth}T00:00:00`);
+    if (Number.isNaN(dob.getTime())) return false;
+    const now = new Date();
+    let age = now.getFullYear() - dob.getFullYear();
+    const m = now.getMonth() - dob.getMonth();
+    if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+    return age < 14;
+  })();
 
   const [ocrDraft, setOcrDraft] = useState<IdentityOcrDraft | null>(null);
   const [isReadingImage, setIsReadingImage] = useState(false);
@@ -172,15 +240,27 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
     try {
       const res = await stayGuestService.getByBookingRoomId(bookingRoomId, request.signal);
       if (current()) {
-        setGuests(res.result ?? []);
+        const list = res.result ?? [];
+        setGuests(list);
         setGuestsLoaded(true);
+        if (autoEditIncomplete && !didAutoSelectRef.current && initialEditGuestId === undefined) {
+          didAutoSelectRef.current = true;
+          if (list.length === 0) {
+            setShowAddForm(true);
+          } else {
+            const firstIncomplete = list.find((g) => getGuestBcaMissingFields(g, list).length > 0);
+            if (firstIncomplete) {
+              setEditGuestId(firstIncomplete.id);
+            }
+          }
+        }
       }
     } catch {
       if (current()) setErrorMessage('Không thể tải danh sách khách lưu trú.');
     } finally {
       if (current()) setIsLoading(false);
     }
-  }, [bookingRoomId]);
+  }, [bookingRoomId, autoEditIncomplete, initialEditGuestId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -212,8 +292,12 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
       setErrorMessage('Vui lòng nhập giờ lưu trú hợp lệ; giờ trả phải sau giờ nhận phòng.');
       return;
     }
-    if (!fullName.trim() || !documentNumber.trim()) {
-      setErrorMessage('Vui lòng nhập họ tên và số giấy tờ.');
+    if (!fullName.trim() || (!isVnMinor && !documentNumber.trim())) {
+      setErrorMessage(
+        isForeignGuest
+          ? 'Vui lòng nhập họ tên và Số hộ chiếu (bắt buộc với khách quốc tế kể cả trẻ em).'
+          : 'Vui lòng nhập họ tên và số giấy tờ.'
+      );
       return;
     }
 
@@ -234,6 +318,10 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
       nationality: nationality.trim() || undefined,
       permanentAddress: permanentAddress.trim() || undefined,
       reasonForStay: reasonForStay.trim() || undefined,
+      visaNumber: isForeignGuest ? visaNumber.trim() || undefined : undefined,
+      visaExpiryDate: isForeignGuest ? visaExpiryDate || undefined : undefined,
+      entryDate: isForeignGuest ? entryDate || undefined : undefined,
+      entryPort: isForeignGuest ? entryPort.trim() || undefined : undefined,
       checkInTime: new Date(checkInTime).toISOString(),
       expectedCheckOutTime: new Date(expectedCheckOutTime).toISOString(),
     };
@@ -244,6 +332,9 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
       setSuccessMessage('Khai báo khách lưu trú thành công!');
       resetForm();
       loadGuests();
+      if (onGuestsChanged) {
+        void onGuestsChanged();
+      }
     } catch (err: unknown) {
       if (!alive.current) return;
       void err; // Không ghi payload giấy tờ hoặc lỗi Axios vào console.
@@ -260,6 +351,9 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
       if (!alive.current) return;
       setSuccessMessage('Đã xóa thông tin khách lưu trú.');
       loadGuests();
+      if (onGuestsChanged) {
+        void onGuestsChanged();
+      }
     } catch {
       if (!alive.current) return;
       setErrorMessage('Không thể xóa khách lưu trú.');
@@ -315,6 +409,9 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
             setEditGuestId(undefined);
             setSuccessMessage('Đã lưu hồ sơ khách lưu trú.');
             void loadGuests();
+            if (onGuestsChanged) {
+              void onGuestsChanged();
+            }
           }}
         />}
         {canEdit && editGuestId !== undefined && guestsLoaded && !editing && !isLoading &&
@@ -360,10 +457,18 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {guests.map((g) => (
+              {guests.map((g) => {
+                const missingFields = getGuestBcaMissingFields(g, guests);
+                const isComplete = missingFields.length === 0;
+                const vnMinor = isVietnameseNat(g.nationality) && isMinorGuest(g);
+                return (
                 <div
                   key={g.id}
-                  className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl flex items-center justify-between gap-3 hover:bg-neutral-100/60 transition-colors"
+                  className={`p-3.5 border rounded-xl flex items-center justify-between gap-3 transition-colors ${
+                    isComplete
+                      ? 'bg-neutral-50 border-neutral-200 hover:bg-neutral-100/60'
+                      : 'bg-red-50/40 border-red-200 hover:bg-red-50/70'
+                  }`}
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -371,10 +476,24 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                       <span className="text-xs px-2 py-0.5 rounded-md font-mono font-medium bg-neutral-200 text-neutral-800">
                         {g.gender === 'MALE' ? 'Nam' : g.gender === 'FEMALE' ? 'Nữ' : 'Khác'}
                       </span>
+                      {vnMinor && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-md font-semibold bg-sky-100 text-sky-800">
+                          Trẻ em VN (&lt;14t)
+                        </span>
+                      )}
                       {g.documentNumber && (
                         <span className="text-xs px-2 py-0.5 rounded-md font-mono bg-blue-100 text-blue-800 flex items-center gap-1">
                           <CreditCard className="w-3 h-3" />
                           {g.documentType}: ••••{g.documentNumber.length > 4 ? g.documentNumber.slice(-4) : ''}
+                        </span>
+                      )}
+                      {isComplete ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md font-bold bg-emerald-100 text-emerald-800">
+                          <ShieldCheck className="w-3 h-3" /> Đủ chuẩn BCA
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md font-bold bg-red-100 text-red-700">
+                          <AlertCircle className="w-3 h-3" /> Thiếu: {missingFields.join(', ')}
                         </span>
                       )}
                     </div>
@@ -394,11 +513,19 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    {canEdit && !showAddForm && !editing && <Button variant="outline" size="sm" onClick={() => {
-                      setSuccessMessage(null);
-                      setErrorMessage(null);
-                      setEditGuestId(g.id);
-                    }}>Sửa hồ sơ</Button>}
+                    {canEdit && !showAddForm && !editing && (
+                      <Button
+                        variant={isComplete ? 'outline' : 'primary'}
+                        size="sm"
+                        onClick={() => {
+                          setSuccessMessage(null);
+                          setErrorMessage(null);
+                          setEditGuestId(g.id);
+                        }}
+                      >
+                        {isComplete ? 'Sửa hồ sơ' : 'Bổ sung ngay'}
+                      </Button>
+                    )}
                     <button
                       type="button"
                       disabled={!!editing}
@@ -411,7 +538,8 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -573,6 +701,7 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                   >
                     <option value="CCCD">Căn cước công dân (CCCD)</option>
                     <option value="PASSPORT">Hộ chiếu (Passport)</option>
+                    <option value="VNEID">Định danh điện tử VNeID (Mức 2)</option>
                     <option value="CMND">Chứng minh nhân dân (CMND)</option>
                     <option value="DRIVER_LICENSE">Giấy phép lái xe</option>
                     <option value="OTHER">Khác</option>
@@ -581,12 +710,12 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
 
                 <div>
                   <label htmlFor="guest-doc-number" className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Số giấy tờ (CCCD/Passport) <span className="text-red-500">*</span>
+                    Số giấy tờ (CCCD/Passport/ĐDCN){!isVnMinor && <span className="text-red-500"> *</span>}
                   </label>
                   <Input
                     id="guest-doc-number"
-                    required
-                    placeholder="001200001234"
+                    required={!isVnMinor}
+                    placeholder={isVnMinor ? 'Số ĐDCN (nếu có) hoặc để trống đi kèm người lớn' : '001200001234'}
                     value={documentNumber}
                     onChange={(e) => {
                       manualOcrFields.current.add('documentNumber');
@@ -594,6 +723,16 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                       setDocumentNumber(e.target.value);
                     }}
                   />
+                  {isVnMinor && (
+                    <p className="text-[11px] text-neutral-500 mt-1">
+                      Trẻ em VN dưới 14 tuổi đi cùng người lớn có thể nhập Số ĐDCN (Giấy khai sinh / VNeID cha mẹ) hoặc để trống.
+                    </p>
+                  )}
+                  {isForeignGuest && (
+                    <p className="text-[11px] text-amber-700 mt-1">
+                      Khách nước ngoài (kể cả trẻ em / em bé) bắt buộc nhập Số hộ chiếu riêng hoặc chung cha/mẹ.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -618,6 +757,7 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                   </label>
                   <Input
                     id="guest-nationality"
+                    list="stay-nationalities-add"
                     placeholder="Việt Nam"
                     value={nationality}
                     onChange={(e) => {
@@ -626,6 +766,29 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                       setNationality(e.target.value);
                     }}
                   />
+                  <datalist id="stay-nationalities-add">
+                    {QUICK_NATIONALITIES.map((nat) => <option key={nat} value={nat} />)}
+                  </datalist>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {QUICK_NATIONALITIES.map((nat) => (
+                      <button
+                        key={nat}
+                        type="button"
+                        onClick={() => {
+                          manualOcrFields.current.add('nationality');
+                          setHumanVerified(false);
+                          setNationality(nat);
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer border transition-colors ${
+                          nationality.trim().toLowerCase() === nat.toLowerCase()
+                            ? 'bg-neutral-900 text-white border-neutral-900'
+                            : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        {nat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -654,35 +817,153 @@ const StayGuestsModalContent: React.FC<StayGuestsModalProps> = ({
                     value={reasonForStay}
                     onChange={(e) => setReasonForStay(e.target.value)}
                   />
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {QUICK_REASONS.map((rs) => (
+                      <button
+                        key={rs}
+                        type="button"
+                        onClick={() => setReasonForStay(rs)}
+                        className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer border transition-colors ${
+                          reasonForStay.trim() === rs
+                            ? 'bg-neutral-900 text-white border-neutral-900'
+                            : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        {rs}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                {/* ĐƯA THỜI GIAN NHẬN/TRẢ PHÒNG VÀO LƯỚI 2 CỘT CHUẨN FIGMA DESIGN TOKENS */}
+                {isForeignGuest && (
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-blue-50/60 border border-blue-200 rounded-xl">
+                    <div className="sm:col-span-2 text-xs font-bold text-blue-900">
+                      Thông tin khai báo bổ sung cho Khách nước ngoài (FR-GST-04)
+                    </div>
+                    <div>
+                      <label htmlFor="guest-visa-number" className="block text-xs font-semibold text-neutral-700 mb-1">
+                        Số Thị thực (Visa) / Thẻ tạm trú
+                      </label>
+                      <Input
+                        id="guest-visa-number"
+                        placeholder="VD: EV1234567"
+                        value={visaNumber}
+                        onChange={(e) => setVisaNumber(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="guest-visa-expiry" className="block text-xs font-semibold text-neutral-700 mb-1">
+                        Hạn Visa / Tạm trú
+                      </label>
+                      <Input
+                        id="guest-visa-expiry"
+                        type="date"
+                        value={visaExpiryDate}
+                        onChange={(e) => setVisaExpiryDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="guest-entry-date" className="block text-xs font-semibold text-neutral-700 mb-1">
+                        Ngày nhập cảnh
+                      </label>
+                      <Input
+                        id="guest-entry-date"
+                        type="date"
+                        value={entryDate}
+                        onChange={(e) => setEntryDate(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="guest-entry-port" className="block text-xs font-semibold text-neutral-700 mb-1">
+                        Cửa khẩu nhập cảnh
+                      </label>
+                      <Input
+                        id="guest-entry-port"
+                        placeholder="VD: Nội Bài / Tân Sơn Nhất"
+                        value={entryPort}
+                        onChange={(e) => setEntryPort(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* ĐƯA THỜI GIAN NHẬN/TRẢ PHÒNG DẠNG NGÀY + GIỜ 24H GỌN GÀNG */}
                 <div>
                   <label htmlFor="guest-check-in-time" className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Giờ nhận phòng <span className="text-red-500">*</span>
+                    Giờ nhận phòng (24h) <span className="text-red-500">*</span>
                   </label>
-                  <Input
-                    id="guest-check-in-time"
-                    aria-label="Giờ nhận phòng"
-                    type="datetime-local"
-                    required
-                    value={checkInTime}
-                    onChange={(e) => setCheckInTime(e.target.value)}
-                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      id="guest-check-in-date"
+                      aria-label="Ngày nhận phòng"
+                      type="date"
+                      required
+                      value={splitLocalDateTime(checkInTime).date}
+                      onChange={(e) =>
+                        setCheckInTime(`${e.target.value}T${splitLocalDateTime(checkInTime).time}`)
+                      }
+                    />
+                    <Input
+                      id="guest-check-in-time"
+                      aria-label="Giờ nhận phòng"
+                      type="time"
+                      required
+                      value={splitLocalDateTime(checkInTime).time}
+                      onChange={(e) =>
+                        setCheckInTime(`${splitLocalDateTime(checkInTime).date}T${e.target.value}`)
+                      }
+                    />
+                  </div>
                 </div>
 
                 <div>
                   <label htmlFor="guest-expected-check-out-time" className="block text-xs font-semibold text-neutral-700 mb-1">
-                    Giờ dự kiến trả phòng <span className="text-red-500">*</span>
+                    Giờ dự kiến trả phòng (24h) <span className="text-red-500">*</span>
                   </label>
-                  <Input
-                    id="guest-expected-check-out-time"
-                    aria-label="Giờ dự kiến trả phòng"
-                    type="datetime-local"
-                    required
-                    value={expectedCheckOutTime}
-                    onChange={(e) => setExpectedCheckOutTime(e.target.value)}
-                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      id="guest-expected-check-out-date"
+                      aria-label="Ngày dự kiến trả phòng"
+                      type="date"
+                      required
+                      value={splitLocalDateTime(expectedCheckOutTime).date}
+                      onChange={(e) =>
+                        setExpectedCheckOutTime(
+                          `${e.target.value}T${splitLocalDateTime(expectedCheckOutTime).time}`
+                        )
+                      }
+                    />
+                    <Input
+                      id="guest-expected-check-out-time"
+                      aria-label="Giờ dự kiến trả phòng"
+                      type="time"
+                      required
+                      value={splitLocalDateTime(expectedCheckOutTime).time}
+                      onChange={(e) =>
+                        setExpectedCheckOutTime(
+                          `${splitLocalDateTime(expectedCheckOutTime).date}T${e.target.value}`
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {QUICK_TIMES.map((hr) => (
+                      <button
+                        key={hr}
+                        type="button"
+                        onClick={() =>
+                          setExpectedCheckOutTime(`${splitLocalDateTime(expectedCheckOutTime).date}T${hr}`)
+                        }
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer border transition-colors ${
+                          splitLocalDateTime(expectedCheckOutTime).time === hr
+                            ? 'bg-red-600 text-white border-red-600'
+                            : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-100'
+                        }`}
+                      >
+                        {hr}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 

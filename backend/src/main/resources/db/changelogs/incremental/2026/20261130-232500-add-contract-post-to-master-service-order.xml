@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261130-232500-add-contract-post-to-master-service-order" author="utc-hotel-team">
+        <comment>Mo rong CHECK constraint cho service_orders: them CONTRACT (reference_type) va POST_TO_MASTER (payment_method)</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261130-232500-add-contract-post-to-master-service-order.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE service_orders DROP CONSTRAINT IF EXISTS chk_service_orders_reference_type;
+                ALTER TABLE service_orders ADD CONSTRAINT chk_service_orders_reference_type
+                    CHECK (reference_type IN ('BOOKING', 'BOOKING_ROOM', 'STAY_GUEST', 'WALK_IN'));
+                ALTER TABLE service_orders DROP CONSTRAINT IF EXISTS chk_service_orders_payment_method;
+                ALTER TABLE service_orders ADD CONSTRAINT chk_service_orders_payment_method
+                    CHECK (payment_method IN ('POST_TO_ROOM', 'CASH', 'VNPAY'));
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

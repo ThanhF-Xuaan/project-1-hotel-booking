@@ -13,6 +13,8 @@ import {
   Sparkles,
   RefreshCw,
   AlertCircle,
+  BedDouble,
+  Building2,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
@@ -20,14 +22,18 @@ import Select from '../../../core/components/ui/Select';
 import { Modal, ConfirmModal } from '../../../core/components/ui/Modal';
 import { operationService } from '../services/operation.service';
 import bookingService from '../../booking/services/booking.service';
+import { groupBookingService } from '../../booking/services/groupBooking.service';
+import type { GroupContractResponse } from '../../booking/types/groupBooking.types';
 import type {
   MenuResponse,
+  ServiceOrderPaymentMethod,
   ServiceOrderResponse,
   ServiceOrderStatus,
 } from '../types/operation.types';
 
 export interface BookedRoomOption {
   id: number;
+  bookingRoomId: number;
   roomNumber: string;
   hotelName: string;
   roomTypeName?: string;
@@ -38,10 +44,18 @@ export interface BookedRoomOption {
 }
 
 export const RoomServiceOrderPage: React.FC = () => {
+  const [orderMode, setOrderMode] = useState<'ROOM' | 'CONTRACT'>('ROOM');
+  const [paymentMethod, setPaymentMethod] = useState<ServiceOrderPaymentMethod>('POST_TO_ROOM');
+
   // Destination: Chỉ các phòng đã được tạo đơn hàng (đang lưu trú / đã đặt)
   const [roomInstanceId, setRoomInstanceId] = useState<number | ''>('');
   const [roomList, setRoomList] = useState<BookedRoomOption[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState(false);
+
+  // Destination 2: Hợp đồng đoàn (TC_GIT_009 - Tiệc/Hội nghị ghi nợ Master Folio)
+  const [contractId, setContractId] = useState<number | ''>('');
+  const [contractList, setContractList] = useState<GroupContractResponse[]>([]);
+  const [isLoadingContracts, setIsLoadingContracts] = useState(false);
 
   // Menu items list
   const [menuItems, setMenuItems] = useState<MenuResponse[]>([]);
@@ -118,6 +132,7 @@ export const RoomServiceOrderPage: React.FC = () => {
               if (!existing || room.status === 'CHECKED_IN') {
                 bookedRoomsMap.set(room.roomInstanceId, {
                   id: room.roomInstanceId,
+                  bookingRoomId: room.id,
                   roomNumber: room.roomNumber || String(room.roomInstanceId),
                   hotelName: b.hotelName,
                   roomTypeName: detail.roomTypeName,
@@ -146,20 +161,38 @@ export const RoomServiceOrderPage: React.FC = () => {
     }
   }, []);
 
+  const fetchContracts = useCallback(async () => {
+    setIsLoadingContracts(true);
+    try {
+      const res = await groupBookingService.filter({ page: 0, pageSize: 100 });
+      const eligible = (res?.result?.content || []).filter((c) =>
+        ['IN_HOUSE', 'ROOMING_LIST_ATTACHED', 'DEPOSIT_PAID'].includes(c.status)
+      );
+      setContractList(eligible);
+      if (eligible.length > 0) {
+        setContractId((prev) => (eligible.some((c) => c.id === prev) ? prev : eligible[0].id));
+      } else {
+        setContractId('');
+      }
+    } catch (err) {
+      console.error('Failed to load active group contracts:', err);
+    } finally {
+      setIsLoadingContracts(false);
+    }
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
     const init = async () => {
       if (isMounted) {
-        await fetchRooms();
-        await fetchMenuItems();
-        await fetchRecentOrders();
+        await Promise.all([fetchRooms(), fetchContracts(), fetchMenuItems(), fetchRecentOrders()]);
       }
     };
     void init();
     return () => {
       isMounted = false;
     };
-  }, [fetchRooms, fetchMenuItems, fetchRecentOrders]);
+  }, [fetchRooms, fetchContracts, fetchMenuItems, fetchRecentOrders]);
 
   const addToCart = (item: MenuResponse) => {
     setCart((prev) => {
@@ -213,25 +246,54 @@ export const RoomServiceOrderPage: React.FC = () => {
       : 'Thuế GTGT (VAT):';
 
   const selectedRoom = roomList.find((r) => r.id === roomInstanceId);
+  const selectedContract = contractList.find((c) => c.id === contractId);
+
+  const handleModeChange = (mode: 'ROOM' | 'CONTRACT') => {
+    setOrderMode(mode);
+    setPaymentMethod(mode === 'CONTRACT' ? 'POST_TO_MASTER' : 'POST_TO_ROOM');
+  };
 
   const handleConfirmPlaceOrder = async () => {
-    if (!roomInstanceId || cart.length === 0) return;
+    if (cart.length === 0) return;
+    if (orderMode === 'ROOM' && !selectedRoom) return;
+    if (orderMode === 'CONTRACT' && !selectedContract) return;
 
     setIsPlacingOrder(true);
     setOrderSuccessMessage('');
     setOrderErrorMessage('');
 
     try {
-      const res = await operationService.createServiceOrder({
-        roomInstanceId: Number(roomInstanceId),
-        bookingId: selectedRoom?.bookingId,
-        items: cart.map((c) => ({
-          menuId: c.item.id,
-          quantity: c.quantity,
-        })),
-      });
+      const payload =
+        orderMode === 'CONTRACT' && selectedContract
+          ? {
+              hotelId: selectedContract.hotelId,
+              referenceType: 'CONTRACT' as const,
+              referenceId: selectedContract.id,
+              paymentMethod,
+              items: cart.map((c) => ({
+                menuId: c.item.id,
+                quantity: c.quantity,
+              })),
+            }
+          : {
+              referenceType: 'BOOKING_ROOM' as const,
+              referenceId: selectedRoom!.bookingRoomId,
+              roomInstanceId: Number(roomInstanceId),
+              bookingId: selectedRoom!.bookingId,
+              paymentMethod,
+              items: cart.map((c) => ({
+                menuId: c.item.id,
+                quantity: c.quantity,
+              })),
+            };
 
-      setOrderSuccessMessage(`Đã tạo đơn dịch vụ #${res.orderNumber} thành công và tự động đẩy vào Folio phòng!`);
+      const res = await operationService.createServiceOrder(payload);
+
+      setOrderSuccessMessage(
+        orderMode === 'CONTRACT'
+          ? `Đã tạo đơn tiệc đoàn #${res.orderNumber} thành công và ${paymentMethod === 'POST_TO_MASTER' ? 'ghi nợ Master Folio hợp đồng!' : 'ghi nhận thanh toán!'}`
+          : `Đã tạo đơn dịch vụ #${res.orderNumber} thành công và tự động đẩy vào Sub-Folio phòng!`
+      );
       setCart([]);
       setIsConfirmOrderModalOpen(false);
       fetchRecentOrders();
@@ -294,52 +356,185 @@ export const RoomServiceOrderPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Destination Selector: Chỉ hiện các phòng đã được tạo đơn hàng */}
-      <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs flex flex-wrap items-center gap-4">
-        <div className="text-sm font-semibold text-neutral-800">Thông tin phòng nhận dịch vụ:</div>
-        <div className="w-80">
-          <Select<number | ''>
-            value={roomInstanceId}
-            onChange={(val) => setRoomInstanceId(val ? Number(val) : '')}
-            disabled={isLoadingRooms}
-            placeholder={roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng'}
-            options={[
-              {
-                value: '',
-                label: roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng',
-                disabled: true,
-              },
-              ...roomList.map((room) => ({
-                value: room.id,
-                label: `Phòng ${room.roomNumber} (${room.roomTypeName || 'Tiêu chuẩn'}) - ${room.currentStatus} [${room.bookingNumber}]`,
-              })),
-            ]}
-            size="lg"
-          />
+      {/* Destination Selector: Room Service (Phòng) hoặc Tạo Đơn Tiệc Đoàn (Master Folio) */}
+      <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleModeChange('ROOM')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                orderMode === 'ROOM'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+              }`}
+            >
+              <BedDouble className="w-4 h-4 text-red-500" />
+              Đơn Room Service (Theo phòng)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeChange('CONTRACT')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                orderMode === 'CONTRACT'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              Tạo Đơn Tiệc Đoàn (Master Folio)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-neutral-600">Phương thức hạch toán:</span>
+            {orderMode === 'CONTRACT' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('POST_TO_MASTER')}
+                  className={`px-3 py-1.5 rounded-lg font-bold border cursor-pointer transition-colors ${
+                    paymentMethod === 'POST_TO_MASTER'
+                      ? 'bg-red-50 text-red-700 border-red-600'
+                      : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'
+                  }`}
+                >
+                  GHI NỢ HỢP ĐỒNG ĐOÀN (POST TO MASTER)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('CASH')}
+                  className={`px-3 py-1.5 rounded-lg font-bold border cursor-pointer transition-colors ${
+                    paymentMethod === 'CASH'
+                      ? 'bg-neutral-900 text-white border-neutral-900'
+                      : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'
+                  }`}
+                >
+                  Tiền mặt tại quầy (CASH)
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('POST_TO_ROOM')}
+                  className={`px-3 py-1.5 rounded-lg font-bold border cursor-pointer transition-colors ${
+                    paymentMethod === 'POST_TO_ROOM'
+                      ? 'bg-red-50 text-red-700 border-red-600'
+                      : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'
+                  }`}
+                >
+                  GHI NỢ VÀO PHÒNG (POST TO ROOM)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('CASH')}
+                  className={`px-3 py-1.5 rounded-lg font-bold border cursor-pointer transition-colors ${
+                    paymentMethod === 'CASH'
+                      ? 'bg-neutral-900 text-white border-neutral-900'
+                      : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-50'
+                  }`}
+                >
+                  Tiền mặt (CASH)
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        {selectedRoom ? (
-          <div className="text-xs text-neutral-600 bg-neutral-50 px-3.5 py-2 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-3">
-            <span>Số phòng: <strong className="text-neutral-900 font-bold">Phòng {selectedRoom.roomNumber}</strong></span>
-            <span>•</span>
-            <span>Đơn hàng: <strong className="text-neutral-900 font-mono font-bold">{selectedRoom.bookingNumber}</strong></span>
-            <span>•</span>
-            <span>Khách hàng: <strong className="text-neutral-900">{selectedRoom.guestName}</strong></span>
-            <span>•</span>
-            <span>Khách sạn: <strong className="text-neutral-900">{selectedRoom.hotelName}</strong></span>
-            <span>•</span>
-            <span>
-              Trạng thái:{' '}
-              <strong className={selectedRoom.currentStatus === 'Đang ở' ? 'text-blue-700' : 'text-emerald-700'}>
-                {selectedRoom.currentStatus}
-              </strong>
-            </span>
+
+        {orderMode === 'ROOM' ? (
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="text-sm font-semibold text-neutral-800">Thông tin phòng nhận dịch vụ:</div>
+            <div className="w-80">
+              <Select<number | ''>
+                value={roomInstanceId}
+                onChange={(val) => setRoomInstanceId(val ? Number(val) : '')}
+                disabled={isLoadingRooms}
+                placeholder={roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng'}
+                options={[
+                  {
+                    value: '',
+                    label: roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng',
+                    disabled: true,
+                  },
+                  ...roomList.map((room) => ({
+                    value: room.id,
+                    label: `Phòng ${room.roomNumber} (${room.roomTypeName || 'Tiêu chuẩn'}) - ${room.currentStatus} [${room.bookingNumber}]`,
+                  })),
+                ]}
+                size="lg"
+              />
+            </div>
+            {selectedRoom ? (
+              <div className="text-xs text-neutral-600 bg-neutral-50 px-3.5 py-2 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-3">
+                <span>Số phòng: <strong className="text-neutral-900 font-bold">Phòng {selectedRoom.roomNumber}</strong></span>
+                <span>•</span>
+                <span>Đơn hàng: <strong className="text-neutral-900 font-mono font-bold">{selectedRoom.bookingNumber}</strong></span>
+                <span>•</span>
+                <span>Khách hàng: <strong className="text-neutral-900">{selectedRoom.guestName}</strong></span>
+                <span>•</span>
+                <span>Khách sạn: <strong className="text-neutral-900">{selectedRoom.hotelName}</strong></span>
+                <span>•</span>
+                <span>
+                  Trạng thái:{' '}
+                  <strong className={selectedRoom.currentStatus === 'Đang ở' ? 'text-blue-700' : 'text-emerald-700'}>
+                    {selectedRoom.currentStatus}
+                  </strong>
+                </span>
+              </div>
+            ) : (
+              roomList.length === 0 && (
+                <span className="text-xs text-amber-600 italic">
+                  Hiện chưa có phòng nào có đơn đặt phòng hợp lệ đang lưu trú để gọi món.
+                </span>
+              )
+            )}
           </div>
         ) : (
-          roomList.length === 0 && (
-            <span className="text-xs text-amber-600 italic">
-              Hiện chưa có phòng nào có đơn đặt phòng hợp lệ đang lưu trú để gọi món.
-            </span>
-          )
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="text-sm font-semibold text-neutral-800">Hợp đồng đoàn áp dụng:</div>
+            <div className="w-96">
+              <Select<number | ''>
+                value={contractId}
+                onChange={(val) => setContractId(val ? Number(val) : '')}
+                disabled={isLoadingContracts}
+                placeholder={contractList.length === 0 ? 'Chưa có hợp đồng đoàn hoạt động' : 'Chọn hợp đồng đoàn'}
+                options={[
+                  {
+                    value: '',
+                    label: contractList.length === 0 ? 'Chưa có hợp đồng đoàn hoạt động' : 'Chọn hợp đồng đoàn',
+                    disabled: true,
+                  },
+                  ...contractList.map((c) => ({
+                    value: c.id,
+                    label: `${c.contractNumber} — ${c.groupName} (${c.status})`,
+                  })),
+                ]}
+                size="lg"
+              />
+            </div>
+            {selectedContract ? (
+              <div className="text-xs text-neutral-600 bg-red-50/50 px-3.5 py-2 rounded-xl border border-red-200 flex flex-wrap items-center gap-3">
+                <span>Hợp đồng: <strong className="text-neutral-900 font-mono font-bold">{selectedContract.contractNumber}</strong></span>
+                <span>•</span>
+                <span>Đoàn: <strong className="text-neutral-900">{selectedContract.groupName}</strong></span>
+                {selectedContract.masterFolioNumber && (
+                  <>
+                    <span>•</span>
+                    <span>Master Folio: <strong className="text-red-700 font-mono font-bold">{selectedContract.masterFolioNumber}</strong></span>
+                  </>
+                )}
+                <span>•</span>
+                <span>Khách sạn: <strong className="text-neutral-900">{selectedContract.hotelName || `#${selectedContract.hotelId}`}</strong></span>
+              </div>
+            ) : (
+              contractList.length === 0 && (
+                <span className="text-xs text-amber-600 italic">
+                  Chưa có hợp đồng đoàn ở trạng thái Đã cọc / Đã gắn danh sách / IN_HOUSE.
+                </span>
+              )
+            )}
+          </div>
         )}
       </div>
 
@@ -542,11 +737,11 @@ export const RoomServiceOrderPage: React.FC = () => {
 
               <Button
                 onClick={() => setIsConfirmOrderModalOpen(true)}
-                disabled={isPlacingOrder || !roomInstanceId || cart.length === 0}
+                disabled={isPlacingOrder || cart.length === 0 || (orderMode === 'ROOM' ? !roomInstanceId : !contractId)}
                 className="w-full mt-4 flex items-center justify-center gap-2 h-12 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Send className="w-4 h-4" />
-                Xác nhận đặt đơn & Ghi Folio
+                {orderMode === 'CONTRACT' ? 'Xác nhận Đơn Tiệc Đoàn' : 'Xác nhận đặt đơn & Ghi Folio'}
               </Button>
             </div>
           )}
@@ -596,12 +791,28 @@ export const RoomServiceOrderPage: React.FC = () => {
                   <tr key={order.id} className="hover:bg-neutral-50 transition-colors">
                     <td className="py-3 px-4 font-bold text-neutral-900">{order.orderNumber}</td>
                     <td className="py-3 px-4">
-                      <div className="font-semibold text-neutral-800">
-                        {order.roomNumber ? `Phòng ${order.roomNumber}` : 'Phòng dịch vụ'}
-                      </div>
-                      <div className="text-xs text-neutral-500">
-                        {order.bookingNumber ? `Booking #${order.bookingNumber}` : `Mã đơn: #${order.orderNumber}`}
-                      </div>
+                      {order.referenceType === 'CONTRACT' ? (
+                        <>
+                          <div className="font-semibold text-red-700 flex items-center gap-1.5">
+                            <span>HĐ {order.contractNumber || `#${order.referenceId ?? ''}`}</span>
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-red-50 border border-red-200 font-bold">
+                              {order.paymentMethod === 'POST_TO_MASTER' ? 'MASTER FOLIO' : order.paymentMethod || 'MASTER'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-neutral-500">
+                            {order.groupName || 'Đoàn hội nghị / Tiệc'}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-semibold text-neutral-800">
+                            {order.roomNumber ? `Phòng ${order.roomNumber}` : 'Phòng dịch vụ'}
+                          </div>
+                          <div className="text-xs text-neutral-500">
+                            {order.bookingNumber ? `Booking #${order.bookingNumber}` : `Mã đơn: #${order.orderNumber}`}
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="py-3 px-4">
                       <div className="text-xs text-neutral-700 space-y-0.5">
@@ -681,29 +892,50 @@ export const RoomServiceOrderPage: React.FC = () => {
       <Modal
         isOpen={isConfirmOrderModalOpen}
         onClose={() => setIsConfirmOrderModalOpen(false)}
-        title="Xác nhận đặt đơn dịch vụ phòng"
-        description="Vui lòng kiểm tra lại thông tin đơn hàng trước khi tự động hạch toán vào hóa đơn Folio."
+        title={orderMode === 'CONTRACT' ? 'Xác nhận Đơn Tiệc / Hội nghị Đoàn' : 'Xác nhận đặt đơn dịch vụ phòng'}
+        description={
+          orderMode === 'CONTRACT'
+            ? 'Kiểm tra chi tiết đơn tiệc đoàn trước khi hạch toán vào Master Folio.'
+            : 'Vui lòng kiểm tra lại thông tin đơn hàng trước khi tự động hạch toán vào hóa đơn Folio.'
+        }
         maxWidth="lg"
       >
         <div className="space-y-4">
-          <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs flex justify-between items-center">
-            <div>
-              <span className="text-neutral-500">Phòng nhận dịch vụ:</span>{' '}
-              <strong className="text-neutral-900">
-                {selectedRoom ? `Phòng ${selectedRoom.roomNumber}` : 'Phòng đã chọn'}
-              </strong>
+          {orderMode === 'CONTRACT' ? (
+            <div className="p-3 bg-red-50/50 rounded-xl border border-red-200 text-xs flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <span className="text-neutral-500">Hợp đồng đoàn:</span>{' '}
+                <strong className="text-neutral-900 font-mono">{selectedContract?.contractNumber || 'N/A'}</strong>
+              </div>
+              <div>
+                <span className="text-neutral-500">Tên đoàn:</span>{' '}
+                <strong className="text-neutral-900">{selectedContract?.groupName || 'N/A'}</strong>
+              </div>
+              <div>
+                <span className="text-neutral-500">Hạch toán:</span>{' '}
+                <strong className="text-red-700">{paymentMethod}</strong>
+              </div>
             </div>
-            <div>
-              <span className="text-neutral-500">Mã đơn đặt phòng:</span>{' '}
-              <strong className="text-neutral-900 font-mono">
-                {selectedRoom?.bookingNumber || 'N/A'}
-              </strong>
+          ) : (
+            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs flex justify-between items-center">
+              <div>
+                <span className="text-neutral-500">Phòng nhận dịch vụ:</span>{' '}
+                <strong className="text-neutral-900">
+                  {selectedRoom ? `Phòng ${selectedRoom.roomNumber}` : 'Phòng đã chọn'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-neutral-500">Mã đơn đặt phòng:</span>{' '}
+                <strong className="text-neutral-900 font-mono">
+                  {selectedRoom?.bookingNumber || 'N/A'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-neutral-500">Hạch toán:</span>{' '}
+                <strong className="text-neutral-900">{paymentMethod}</strong>
+              </div>
             </div>
-            <div>
-              <span className="text-neutral-500">Loại phòng:</span>{' '}
-              <strong className="text-neutral-900">{selectedRoom?.roomTypeName || 'Tiêu chuẩn'}</strong>
-            </div>
-          </div>
+          )}
 
           <div className="max-h-60 overflow-y-auto divide-y divide-neutral-100 border border-neutral-100 rounded-xl">
             {cart.map(({ item, quantity }) => (
@@ -731,11 +963,11 @@ export const RoomServiceOrderPage: React.FC = () => {
               <span>{formatVND(serviceFeeAmount)}</span>
             </div>
             <div className="flex justify-between text-neutral-600">
-              <span>Thuế GTGT (VAT 8%):</span>
+              <span>{vatRateLabel}</span>
               <span>{formatVND(vatAmount)}</span>
             </div>
             <div className="flex justify-between font-bold text-neutral-900 text-sm pt-2 border-t border-neutral-200">
-              <span>Tổng hạch toán Folio:</span>
+              <span>{orderMode === 'CONTRACT' ? 'Tổng ghi nợ Master Folio:' : 'Tổng hạch toán Folio:'}</span>
               <span className="text-red-600 font-extrabold">{formatVND(grandTotal)}</span>
             </div>
           </div>
@@ -743,8 +975,12 @@ export const RoomServiceOrderPage: React.FC = () => {
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <span>
-              <strong>Lưu ý tài chính:</strong> Thao tác này sẽ tự động trừ tồn kho mặt hàng và ghi nhận trực tiếp khoản phí{' '}
-              <strong>{formatVND(grandTotal)}</strong> vào Folio của phòng.
+              <strong>Lưu ý tài chính:</strong> Thao tác này sẽ tự động trừ tồn kho mặt hàng và{' '}
+              {orderMode === 'CONTRACT'
+                ? paymentMethod === 'POST_TO_MASTER'
+                  ? <>ghi nợ trực tiếp khoản phí <strong>{formatVND(grandTotal)}</strong> vào Master Folio hợp đồng đoàn.</>
+                  : <>ghi nhận thanh toán tại quầy <strong>{formatVND(grandTotal)}</strong>.</>
+                : <>ghi nhận trực tiếp khoản phí <strong>{formatVND(grandTotal)}</strong> vào Sub-Folio của phòng.</>}
             </span>
           </div>
 
@@ -762,7 +998,7 @@ export const RoomServiceOrderPage: React.FC = () => {
               isLoading={isPlacingOrder}
             >
               <Send className="w-4 h-4" />
-              Xác nhận đặt & Ghi Folio
+              Xác nhận Đơn Hàng
             </Button>
           </div>
         </div>

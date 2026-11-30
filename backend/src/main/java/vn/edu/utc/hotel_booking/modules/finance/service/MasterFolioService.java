@@ -3,6 +3,7 @@ package vn.edu.utc.hotel_booking.modules.finance.service;
 import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.BillingRoutingRuleRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioAdjustmentRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioPaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioStatusUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.BillingRoutingRuleResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse;
@@ -109,4 +110,11 @@ public interface MasterFolioService {
      * @return MasterFolioResponse sau cập nhật
      */
     MasterFolioResponse updateMasterFolioStatus(Long masterFolioId, MasterFolioStatusUpdateRequest request);
+
+    /**
+     * Ghi nhận thanh toán / quyết toán công nợ trực tiếp vào Sổ cái Master Folio (CREDIT SETTLEMENT)
+     */
+    default MasterFolioResponse recordMasterFolioPayment(Long masterFolioId, MasterFolioPaymentRequest request, String staffUsername) {
+        throw new UnsupportedOperationException("recordMasterFolioPayment chưa được triển khai");
+    }
 }

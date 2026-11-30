@@ -197,4 +197,35 @@ class RoomSlotServiceImplTest {
         assertThat(oldSlot.getBookingRoomId()).isNull();
         verify(roomSlotRepository).save(oldSlot);
     }
+
+    @Test
+    @DisplayName("hasBlockingSlotForCheckIn - Sparse data: chưa có bản ghi hoặc READY hoặc RESERVED cùng bookingRoom -> không chặn")
+    void hasBlockingSlotForCheckIn_SparseDataAndReadyAndSameBookingRoom_ReturnsFalse() {
+        LocalDate d1 = LocalDate.now().plusDays(1);
+        LocalDate d2 = LocalDate.now().plusDays(2);
+        LocalDate checkOut = LocalDate.now().plusDays(3);
+
+        // d1: chưa có bản ghi (sparse data), d2: RESERVED của chính bookingRoom 55L
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, d1)).thenReturn(Optional.empty());
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, d2)).thenReturn(Optional.of(
+                RoomSlot.builder().id(10L).roomInstance(sampleRoom).slotDate(d2).status("RESERVED").bookingRoomId(55L).build()
+        ));
+
+        boolean blocked = roomSlotService.hasBlockingSlotForCheckIn(101, d1, checkOut, 55L);
+        assertThat(blocked).isFalse();
+    }
+
+    @Test
+    @DisplayName("hasBlockingSlotForCheckIn - Slot BLOCKED hoặc RESERVED bởi bookingRoom khác -> chặn")
+    void hasBlockingSlotForCheckIn_BlockedOrReservedOtherRoom_ReturnsTrue() {
+        LocalDate d1 = LocalDate.now().plusDays(1);
+        LocalDate checkOut = LocalDate.now().plusDays(2);
+
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, d1)).thenReturn(Optional.of(
+                RoomSlot.builder().id(11L).roomInstance(sampleRoom).slotDate(d1).status("RESERVED").bookingRoomId(99L).build()
+        ));
+
+        boolean blocked = roomSlotService.hasBlockingSlotForCheckIn(101, d1, checkOut, 55L);
+        assertThat(blocked).isTrue();
+    }
 }

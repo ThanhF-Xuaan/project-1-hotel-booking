@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261130-211000-enhance-checkin-and-legal-lodging-fields" author="utc-hotel-team">
+        <comment>Bo sung truong Visa/nhap canh, ngoai le giay to (stay_guests) va checked_in_by (booking_rooms)</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261130-211000-enhance-checkin-and-legal-lodging-fields.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE booking_rooms
+                    DROP COLUMN IF EXISTS checked_in_by;
+                ALTER TABLE stay_guests
+                    DROP COLUMN IF EXISTS exception_approved_at,
+                    DROP COLUMN IF EXISTS exception_approved_by,
+                    DROP COLUMN IF EXISTS missing_id_exception_reason,
+                    DROP COLUMN IF EXISTS entry_port,
+                    DROP COLUMN IF EXISTS entry_date,
+                    DROP COLUMN IF EXISTS visa_expiry_date,
+                    DROP COLUMN IF EXISTS visa_number;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

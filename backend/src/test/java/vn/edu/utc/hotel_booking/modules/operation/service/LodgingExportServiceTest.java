@@ -329,4 +329,63 @@ public class LodgingExportServiceTest {
         AppException ex = assertThrows(AppException.class, () -> lodgingExportService.exportBcaLodgingReport(request));
         assertEquals(ErrorCode.LODGING_EXPORT_EMPTY, ex.getErrorCode());
     }
+
+    @Test
+    void exportBcaLodgingReport_fromDateAfterReportDate_throwsInvalidRequestData() {
+        mockChainAdminAuth();
+        LodgingExportRequest request = LodgingExportRequest.builder()
+                .hotelId((short) 1)
+                .fromDate(LocalDate.of(2026, 12, 1))
+                .date(LocalDate.of(2026, 11, 30))
+                .cutOffHour(23)
+                .category(LodgingGuestCategory.VIETNAMESE)
+                .build();
+
+        AppException ex = assertThrows(AppException.class, () -> lodgingExportService.exportBcaLodgingReport(request));
+        assertEquals(ErrorCode.INVALID_REQUEST_DATA, ex.getErrorCode());
+        verifyNoInteractions(lodgingQueueRepository);
+    }
+
+    @Test
+    void exportBcaLodgingReport_withFromDate_usesRangeQueryAndEnforcesLowerBound() throws IOException {
+        mockChainAdminAuth();
+        StayGuest inRangeGuest = StayGuest.builder().id(10L).hotel(sampleHotel).fullName("KHACH HOM NAY")
+                .dateOfBirth(LocalDate.of(1992, 5, 10)).gender(Gender.FEMALE).nationality("Singapore")
+                .documentType(DocumentType.PASSPORT).documentNumber("K99999999")
+                .checkInTime(OffsetDateTime.parse("2026-11-30T14:00:00+07:00"))
+                .expectedCheckOutTime(OffsetDateTime.parse("2026-12-02T12:00:00+07:00"))
+                .roomNumber("104C").reasonForStay("Tourism").build();
+        StayGuest staleGuestBeforeFromDate = StayGuest.builder().id(11L).hotel(sampleHotel).fullName("KHACH THANG TRUOC")
+                .nationality("Singapore").checkInTime(OffsetDateTime.parse("2026-11-03T14:00:00+07:00")).build();
+
+        LodgingQueue inRangeQueue = LodgingQueue.builder().id(200L).hotel(sampleHotel).stayGuest(inRangeGuest)
+                .status(LodgingQueueStatus.PENDING).build();
+        LodgingQueue staleQueue = LodgingQueue.builder().id(201L).hotel(sampleHotel).stayGuest(staleGuestBeforeFromDate)
+                .status(LodgingQueueStatus.PENDING).build();
+
+        OffsetDateTime expectedFrom = OffsetDateTime.parse("2026-11-30T00:00:00+07:00");
+        OffsetDateTime expectedCutoff = OffsetDateTime.parse("2026-12-01T00:00:00+07:00");
+        when(lodgingQueueRepository.findPendingForExportInRange(
+                eq((short) 1), eq(expectedFrom), eq(expectedCutoff), eq(false)))
+                .thenReturn(List.of(inRangeQueue, staleQueue));
+
+        LodgingExportRequest request = LodgingExportRequest.builder()
+                .hotelId((short) 1)
+                .fromDate(LocalDate.of(2026, 11, 30))
+                .date(LocalDate.of(2026, 11, 30))
+                .cutOffHour(23)
+                .category(LodgingGuestCategory.FOREIGNER)
+                .build();
+
+        byte[] bytes = lodgingExportService.exportBcaLodgingReport(request);
+        try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            Sheet sheet = wb.getSheet("Khai_Bao_Tam_Tru_NN");
+            assertNotNull(sheet);
+            assertEquals(1, sheet.getLastRowNum());
+            assertEquals("KHACH HOM NAY", sheet.getRow(1).getCell(1).getStringCellValue());
+        }
+        assertEquals(LodgingQueueStatus.EXPORTED, inRangeQueue.getStatus());
+        assertEquals(LodgingQueueStatus.PENDING, staleQueue.getStatus());
+        verify(lodgingQueueRepository).saveAll(List.of(inRangeQueue));
+    }
 }

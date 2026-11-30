@@ -61,4 +61,23 @@ public interface GroupContractService {
     RoomingListPreviewResponse previewRoomingList(Long contractId, MultipartFile file);
 
     RoomingListImportResultResponse confirmRoomingList(Long contractId, RoomingListConfirmRequest request);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse previewCheckIn(Long contractId);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse batchAssignRooms(
+            Long contractId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest request
+    );
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse checkInGroup(
+            Long contractId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest request
+    );
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse previewCheckOut(Long contractId);
+
+    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse checkOutGroup(
+            Long contractId,
+            vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request
+    );
 }

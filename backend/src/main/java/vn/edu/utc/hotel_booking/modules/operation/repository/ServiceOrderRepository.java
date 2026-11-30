@@ -24,6 +24,9 @@ public interface ServiceOrderRepository extends JpaRepository<ServiceOrder, Long
     @Query("SELECT so FROM ServiceOrder so WHERE so.referenceType = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING AND so.referenceId = :bookingId AND so.isDeleted = false")
     List<ServiceOrder> findByBookingIdAndIsDeletedFalse(@Param("bookingId") Long bookingId);
 
+    @Query("SELECT so FROM ServiceOrder so WHERE so.referenceType = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.CONTRACT AND so.referenceId = :contractId AND so.isDeleted = false")
+    List<ServiceOrder> findByContractIdAndIsDeletedFalse(@Param("contractId") Long contractId);
+
     @Query("SELECT so FROM ServiceOrder so WHERE so.isDeleted = false AND (" +
             "(so.referenceType = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING AND so.referenceId = :bookingId) OR " +
             "(so.referenceType = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM AND so.referenceId IN :bookingRoomIds))")

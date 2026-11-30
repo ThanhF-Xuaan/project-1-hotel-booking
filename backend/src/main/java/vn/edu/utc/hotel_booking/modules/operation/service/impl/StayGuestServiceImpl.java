@@ -23,6 +23,7 @@ import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.common.util.SecurityUtils;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Staff;
@@ -87,6 +88,17 @@ public class StayGuestServiceImpl implements StayGuestService {
         var associations = StayGuestAssociationValidator.validate(hotel.getId(), booking, bookingRoom, room, request.getRoomNumber());
         booking = associations.booking(); bookingRoom = associations.bookingRoom(); room = associations.room();
 
+        String effectiveNationality = StringUtils.hasText(request.getNationality()) ? request.getNationality().trim() : "Việt Nam";
+        BookingGuestType effectiveGuestType = resolveGuestType(request.getGuestType(), request.getDateOfBirth(),
+                request.getCheckInTime() != null ? request.getCheckInTime().toLocalDate() : java.time.LocalDate.now());
+        boolean vnMinor = isVietnameseNationality(effectiveNationality)
+                && isMinorUnder14(request.getDateOfBirth(), effectiveGuestType,
+                        request.getCheckInTime() != null ? request.getCheckInTime().toLocalDate() : java.time.LocalDate.now());
+        if (!vnMinor && !StringUtils.hasText(request.getDocumentNumber())) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Số giấy tờ không được để trống đối với khách từ 14 tuổi trở lên hoặc khách nước ngoài.");
+        }
+
         StayGuest identityCandidate = StayGuest.builder().hotel(hotel).booking(booking).bookingRoom(bookingRoom).room(room)
                 .roomNumber(associations.roomNumber()).documentNumber(request.getDocumentNumber())
                 .checkInTime(request.getCheckInTime()).build();
@@ -118,6 +130,11 @@ public class StayGuestServiceImpl implements StayGuestService {
             candidate.setExpectedCheckOutTime(request.getExpectedCheckOutTime());
             candidate.setRoomNumber(request.getRoomNumber());
             candidate.setReasonForStay(request.getReasonForStay());
+            candidate.setVisaNumber(request.getVisaNumber());
+            candidate.setVisaExpiryDate(request.getVisaExpiryDate());
+            candidate.setEntryDate(request.getEntryDate());
+            candidate.setEntryPort(request.getEntryPort());
+            candidate.setMissingIdExceptionReason(request.getMissingIdExceptionReason());
             candidate.setDocumentImageUrl(request.getDocumentImageUrl());
             boolean sameBookingRoom=Objects.equals(guest.getBookingRoom()==null?null:guest.getBookingRoom().getId(),
                     bookingRoom==null?null:bookingRoom.getId());
@@ -138,6 +155,7 @@ public class StayGuestServiceImpl implements StayGuestService {
             guest.setBooking(booking);
             guest.setRoom(room);
             guest.setBookingRoom(bookingRoom);
+            guest.setGuestType(effectiveGuestType);
             guest.setDocumentNumber(ActiveStayDedup.normalizeToken(request.getDocumentNumber()));
             StayGuestTimeValidator.validate(guest);
         }
@@ -386,21 +404,57 @@ public class StayGuestServiceImpl implements StayGuestService {
         lodgingQueueRepository.save(queue);
     }
 
+    private boolean isVietnameseNationality(String nationality) {
+        String nat = nationality != null ? nationality.trim() : "";
+        return !StringUtils.hasText(nat)
+                || "Việt Nam".equalsIgnoreCase(nat)
+                || "Viet Nam".equalsIgnoreCase(nat)
+                || "Vietnam".equalsIgnoreCase(nat);
+    }
+
+    private boolean isMinorUnder14(java.time.LocalDate dateOfBirth, BookingGuestType guestType, java.time.LocalDate refDate) {
+        if (guestType == BookingGuestType.CHILD || guestType == BookingGuestType.INFANT) {
+            return true;
+        }
+        if (dateOfBirth != null) {
+            java.time.LocalDate pivot = refDate != null ? refDate : java.time.LocalDate.now(java.time.ZoneOffset.ofHours(7));
+            return java.time.Period.between(dateOfBirth, pivot).getYears() < 14;
+        }
+        return false;
+    }
+
+    private BookingGuestType resolveGuestType(BookingGuestType explicit, java.time.LocalDate dateOfBirth, java.time.LocalDate refDate) {
+        if (explicit != null) {
+            return explicit;
+        }
+        if (dateOfBirth != null) {
+            int years = java.time.Period.between(dateOfBirth, refDate != null ? refDate : java.time.LocalDate.now()).getYears();
+            if (years < 2) return BookingGuestType.INFANT;
+            if (years < 14) return BookingGuestType.CHILD;
+        }
+        return BookingGuestType.ADULT;
+    }
+
     private List<String> validateBcaFields(StayGuest guest) {
         List<String> missing = new ArrayList<>();
         if (!StringUtils.hasText(guest.getFullName())) missing.add("Họ và tên");
         if (guest.getDateOfBirth() == null) missing.add("Ngày tháng năm sinh");
         if (guest.getGender() == null) missing.add("Giới tính");
         if (!StringUtils.hasText(guest.getNationality())) missing.add("Quốc tịch");
-        if (guest.getDocumentType() == null) missing.add("Loại giấy tờ");
-        if (!StringUtils.hasText(guest.getDocumentNumber())) missing.add("Số giấy tờ");
+
+        boolean isVietnamese = isVietnameseNationality(guest.getNationality());
+        java.time.LocalDate refDate = guest.getCheckInTime() != null
+                ? guest.getCheckInTime().toLocalDate()
+                : java.time.LocalDate.now(java.time.ZoneOffset.ofHours(7));
+        boolean vnMinor = isVietnamese && isMinorUnder14(guest.getDateOfBirth(), guest.getGuestType(), refDate);
+
+        if (!vnMinor) {
+            if (guest.getDocumentType() == null) missing.add("Loại giấy tờ");
+            if (!StringUtils.hasText(guest.getDocumentNumber())) missing.add("Số giấy tờ");
+        }
         if (guest.getCheckInTime() == null) missing.add("Thời gian đến");
         if (guest.getExpectedCheckOutTime() == null) missing.add("Thời gian đi dự kiến");
         if (!StringUtils.hasText(guest.getRoomNumber())) missing.add("Số phòng");
-
-        boolean isVietnamese = "Việt Nam".equalsIgnoreCase(guest.getNationality())
-                || "Viet Nam".equalsIgnoreCase(guest.getNationality())
-                || "Vietnam".equalsIgnoreCase(guest.getNationality());
 
         if (isVietnamese && !StringUtils.hasText(guest.getPermanentAddress())) {
             missing.add("Nơi ĐKTT / Nơi cấp");

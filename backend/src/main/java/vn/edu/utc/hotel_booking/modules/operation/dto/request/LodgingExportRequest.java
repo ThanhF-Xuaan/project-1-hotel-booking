@@ -25,6 +25,9 @@ public class LodgingExportRequest {
     @Schema(description = "Ngày báo cáo", example = "2026-10-04")
     LocalDate date;
 
+    @Schema(description = "Từ ngày check-in theo UTC+7 (tùy chọn; để trống sẽ gom cả hồ sơ tồn từ các ngày trước)", example = "2026-10-04")
+    LocalDate fromDate;
+
     @Min(value = 0, message = "Giờ chốt dữ liệu phải từ 0 đến 23")
     @Max(value = 23, message = "Giờ chốt dữ liệu phải từ 0 đến 23")
     @Schema(description = "Chốt hết giờ được chọn theo UTC+7, từ 0 đến 23 (mặc định 23)", example = "23")

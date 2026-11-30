@@ -114,7 +114,7 @@ export interface MenuResponse {
   updatedAt?: string;
 }
 
-export type ServiceOrderPaymentMethod = 'POST_TO_ROOM' | 'CASH' | 'VNPAY';
+export type ServiceOrderPaymentMethod = 'POST_TO_ROOM' | 'POST_TO_MASTER' | 'CASH' | 'VNPAY';
 
 export type ServiceOrderPaymentStatus = 'UNPAID' | 'PAID';
 
@@ -125,17 +125,20 @@ export interface OrderItemRequest {
 
 export interface ServiceOrderCreateRequest {
   hotelId?: number;
-  referenceType?: 'BOOKING' | 'BOOKING_ROOM' | 'STAY_GUEST' | 'WALK_IN';
+  referenceType?: 'BOOKING' | 'BOOKING_ROOM' | 'STAY_GUEST' | 'CONTRACT' | 'WALK_IN';
   referenceId?: number;
   bookingId?: number;
-  roomInstanceId: number;
+  roomInstanceId?: number;
   paymentMethod?: ServiceOrderPaymentMethod;
   paymentStatus?: ServiceOrderPaymentStatus;
   items: OrderItemRequest[];
 }
 
 export interface ServiceOrderSearchDto {
+  referenceType?: 'BOOKING' | 'BOOKING_ROOM' | 'STAY_GUEST' | 'CONTRACT' | 'WALK_IN';
+  referenceId?: number;
   bookingId?: number;
+  contractId?: number;
   roomInstanceId?: number;
   orderNumber?: string;
   status?: ServiceOrderStatus;
@@ -161,10 +164,15 @@ export interface ServiceOrderDetailResponse {
 export interface ServiceOrderResponse {
   id: number;
   orderNumber: string;
+  referenceType?: 'BOOKING' | 'BOOKING_ROOM' | 'STAY_GUEST' | 'CONTRACT' | 'WALK_IN';
+  referenceId?: number;
   bookingId: number;
   bookingNumber?: string;
   roomInstanceId: number;
   roomNumber?: string;
+  contractId?: number;
+  contractNumber?: string;
+  groupName?: string;
   paymentMethod?: ServiceOrderPaymentMethod;
   paymentStatus?: ServiceOrderPaymentStatus;
   subTotal: number;

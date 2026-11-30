@@ -216,3 +216,194 @@ export interface GroupInquirySearchDto {
   sortBy?: string;
   sortDirection?: 'ASC' | 'DESC';
 }
+
+export interface GroupBatchAssignRoomsRequest {
+  autoAssign?: boolean;
+  assignments?: {
+    bookingRoomId: number;
+    roomInstanceId: number;
+  }[];
+}
+
+export interface GroupCheckInRequest {
+  bookingRoomIds?: number[];
+  allowPartial?: boolean;
+  enforceLegalCheck?: boolean;
+  allowMissingIdException?: boolean;
+  missingIdExceptionReason?: string;
+  overrideLockCheckin?: boolean;
+  lockOverrideReason?: string;
+  earlyCheckinDecision?: 'NONE' | 'APPLY' | 'WAIVE';
+  surchargeRoutingTarget?: 'MASTER' | 'SUB_FOLIO';
+  waiveReason?: string;
+}
+
+export interface EarlyCheckinSummary {
+  applicable: boolean;
+  standardCheckInTime?: string;
+  timeDifferenceMinutes?: number;
+  policyRule?: string;
+  totalEstimatedSubtotal: number;
+  totalEstimatedServiceFee: number;
+  totalEstimatedVat: number;
+  totalEstimatedWithTax: number;
+  affectedRoomsCount: number;
+}
+
+export interface RoomCheckInPreviewItem {
+  bookingRoomId: number;
+  bookingDetailId: number;
+  hotelRoomTypeId?: number;
+  roomTypeName: string;
+  bookingRoomStatus: string;
+  roomInstanceId?: number;
+  roomNumber?: string;
+  roomInstanceStatus?: string;
+  roomSlotReady: boolean;
+  roomSlotBlockingReason?: string;
+  stayGuestsCount: number;
+  guestNames: string[];
+  missingLegalFields: string[];
+  legalReady: boolean;
+  hasForeignGuest?: boolean;
+  bcaDeclarationDeadline?: string;
+  earlyCheckinProposal?: import('./booking.types').SurchargeProposalResponse;
+  eligibleForCheckIn: boolean;
+  ineligibleReason?: string;
+  suggestedRoomInstanceId?: number;
+  suggestedRoomNumber?: string;
+}
+
+export interface AvailableRoomCandidate {
+  roomInstanceId: number;
+  roomNumber: string;
+  hotelRoomTypeId?: number;
+  roomTypeName?: string;
+  currentStatus: string;
+  isAvailable: boolean;
+  conflictReason?: string;
+}
+
+export interface GroupCheckInPreviewResponse {
+  contractId?: number;
+  contractNumber?: string;
+  groupName?: string;
+  contractStatus?: string;
+  lockCheckin?: boolean;
+  bookingId?: number;
+  bookingNumber?: string;
+  bookingStatus?: string;
+  hotelId?: number;
+  hotelName?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  totalRooms: number;
+  checkedInRooms: number;
+  expectedRooms: number;
+  readyToCheckInRooms: number;
+  earlyCheckinSummary?: EarlyCheckinSummary;
+  rooms: RoomCheckInPreviewItem[];
+  availableCandidates: AvailableRoomCandidate[];
+}
+
+export interface GroupCheckInResultResponse {
+  contractId?: number;
+  contractStatus?: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  requestedCount: number;
+  succeededCount: number;
+  failedCount: number;
+  lodgingSyncedGuestsCount: number;
+  surchargeActionApplied?: string;
+  totalSurchargeAdded?: number;
+  surchargeRoutingTarget?: string;
+  outcomes: {
+    bookingRoomId: number;
+    roomNumber: string;
+    success: boolean;
+    message: string;
+    guestCount: number;
+  }[];
+}
+
+export interface GroupCheckOutRequest {
+  bookingRoomIds?: number[];
+  allowPartial?: boolean;
+  lateCheckoutDecision?: 'NONE' | 'APPLY' | 'WAIVE';
+  surchargeRoutingTarget?: 'MASTER' | 'SUB_FOLIO';
+  waiveReason?: string;
+}
+
+export interface LateCheckoutSummary {
+  applicable: boolean;
+  standardCheckOutTime?: string;
+  timeDifferenceMinutes?: number;
+  policyRule?: string;
+  totalEstimatedSubtotal: number;
+  totalEstimatedServiceFee: number;
+  totalEstimatedVat: number;
+  totalEstimatedWithTax: number;
+  affectedRoomsCount: number;
+  conflictRoomsCount: number;
+}
+
+export interface RoomCheckOutPreviewItem {
+  bookingRoomId: number;
+  bookingDetailId: number;
+  roomTypeName: string;
+  bookingRoomStatus: string;
+  roomInstanceId?: number;
+  roomNumber?: string;
+  roomInstanceStatus?: string;
+  guestNames: string[];
+  coveredByMasterAmount: number;
+  personalSubFolioBalance: number;
+  nextArrivalConflict: boolean;
+  nextArrivalInfo?: string;
+  lateCheckoutProposal?: import('./booking.types').SurchargeProposalResponse;
+  eligibleForCheckOut: boolean;
+  ineligibleReason?: string;
+}
+
+export interface GroupCheckOutPreviewResponse {
+  contractId?: number;
+  contractNumber?: string;
+  groupName?: string;
+  contractStatus?: string;
+  masterFolioId?: number;
+  masterFolioStatus?: string;
+  masterFolioBalance?: number;
+  bookingId?: number;
+  bookingNumber?: string;
+  hotelId?: number;
+  hotelName?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  totalRooms: number;
+  checkedInRooms: number;
+  checkedOutRooms: number;
+  lateCheckoutSummary?: LateCheckoutSummary;
+  rooms: RoomCheckOutPreviewItem[];
+}
+
+export interface GroupCheckOutResultResponse {
+  contractId?: number;
+  contractStatus?: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  requestedCount: number;
+  succeededCount: number;
+  failedCount: number;
+  surchargeActionApplied?: string;
+  totalSurchargeAdded?: number;
+  surchargeRoutingTarget?: string;
+  outcomes: {
+    bookingRoomId: number;
+    roomNumber: string;
+    success: boolean;
+    message: string;
+    personalBalanceRemaining: number;
+    surchargeAppliedAmount: number;
+  }[];
+}

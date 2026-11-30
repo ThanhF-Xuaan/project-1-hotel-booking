@@ -3,11 +3,14 @@ package vn.edu.utc.hotel_booking.modules.inventory.service.impl;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlot;
+import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomInstanceRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomSlotRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomSlotService;
 
@@ -22,6 +25,10 @@ import java.util.Optional;
 public class RoomSlotServiceImpl implements RoomSlotService {
 
     RoomSlotRepository roomSlotRepository;
+
+    @NonFinal
+    @Autowired(required = false)
+    RoomInstanceRepository roomInstanceRepository;
 
     @Override
     @Transactional
@@ -71,14 +78,55 @@ public class RoomSlotServiceImpl implements RoomSlotService {
         if (roomInstanceId == null || checkIn == null || checkOut == null) {
             return;
         }
+        RoomInstance resolvedInstance = null;
         LocalDate cur = checkIn;
         while (cur.isBefore(checkOut)) {
-            Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, cur);
+            LocalDate slotDate = cur;
+            Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, slotDate);
             if (optSlot.isPresent()) {
                 RoomSlot slot = optSlot.get();
                 slot.setStatus("OCCUPIED");
                 roomSlotRepository.save(slot);
+            } else if (roomInstanceRepository != null) {
+                if (resolvedInstance == null) {
+                    resolvedInstance = roomInstanceRepository.findById(roomInstanceId).orElse(null);
+                }
+                if (resolvedInstance != null) {
+                    RoomSlot created = RoomSlot.builder()
+                            .roomInstance(resolvedInstance)
+                            .slotDate(slotDate)
+                            .status("OCCUPIED")
+                            .reservedAt(OffsetDateTime.now())
+                            .build();
+                    roomSlotRepository.save(created);
+                }
             }
+            cur = cur.plusDays(1);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void occupySlots(RoomInstance roomInstance, LocalDate checkIn, LocalDate checkOut, Long bookingRoomId) {
+        if (roomInstance == null || roomInstance.getId() == null || checkIn == null || checkOut == null) {
+            return;
+        }
+        LocalDate cur = checkIn;
+        while (cur.isBefore(checkOut)) {
+            LocalDate slotDate = cur;
+            Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstance.getId(), slotDate);
+            RoomSlot slot = optSlot.orElseGet(() -> RoomSlot.builder()
+                    .roomInstance(roomInstance)
+                    .slotDate(slotDate)
+                    .build());
+            slot.setStatus("OCCUPIED");
+            if (bookingRoomId != null) {
+                slot.setBookingRoomId(bookingRoomId);
+            }
+            if (slot.getReservedAt() == null) {
+                slot.setReservedAt(OffsetDateTime.now());
+            }
+            roomSlotRepository.save(slot);
             cur = cur.plusDays(1);
         }
     }
@@ -185,6 +233,45 @@ public class RoomSlotServiceImpl implements RoomSlotService {
                     continue;
                 }
                 if (vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlotStatus.isBusy(slot.getStatus())) {
+                    return true;
+                }
+            }
+            cur = cur.plusDays(1);
+        }
+        return false;
+    }
+
+    @Override
+    @Transactional
+    public boolean hasBlockingSlotForCheckIn(Integer roomInstanceId, LocalDate checkIn, LocalDate checkOut, Long excludeBookingRoomId) {
+        if (roomInstanceId == null || checkIn == null || checkOut == null) {
+            return false;
+        }
+        LocalDate today = LocalDate.now();
+        LocalDate cur = checkIn;
+        while (cur.isBefore(checkOut)) {
+            Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, cur);
+            if (optSlot.isPresent()) {
+                RoomSlot slot = optSlot.get();
+                String status = slot.getStatus() != null ? slot.getStatus().trim().toUpperCase() : "";
+                if ("READY".equals(status)) {
+                    cur = cur.plusDays(1);
+                    continue;
+                }
+                if ("RESERVED".equals(status) && excludeBookingRoomId != null && excludeBookingRoomId.equals(slot.getBookingRoomId())) {
+                    cur = cur.plusDays(1);
+                    continue;
+                }
+                if (cur.equals(today) && ("DIRTY".equals(status) || "CLEANING".equals(status))
+                        && slot.getRoomInstance() != null && "READY".equalsIgnoreCase(slot.getRoomInstance().getCurrentStatus())) {
+                    slot.setStatus("READY");
+                    slot.setBookingRoomId(null);
+                    slot.setReservedAt(null);
+                    roomSlotRepository.save(slot);
+                    cur = cur.plusDays(1);
+                    continue;
+                }
+                if (vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlotStatus.isBusy(status)) {
                     return true;
                 }
             }

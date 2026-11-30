@@ -5,6 +5,7 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -17,6 +18,8 @@ import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Folio;
@@ -25,6 +28,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderCreate
 import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderSearchDto;
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.*;
+import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
 import vn.edu.utc.hotel_booking.modules.operation.mapper.OperationMapper;
 import vn.edu.utc.hotel_booking.modules.operation.repository.ServiceOrderRepository;
 import vn.edu.utc.hotel_booking.modules.operation.service.MenuService;
@@ -56,6 +60,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     VatRuleService vatRuleService;
     OperationMapper operationMapper;
     FolioLedgerService folioLedgerService;
+    ApplicationEventPublisher eventPublisher;
 
     @Override
     @Transactional
@@ -111,6 +116,20 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 }
                 break;
 
+            case CONTRACT:
+                if (refId == null) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "ID hợp đồng đoàn không được để trống khi hạch toán CONTRACT");
+                }
+                GroupContract contract = bookingLookupService.getGroupContractEntityById(refId);
+                if (contract.getStatus() != GroupContractStatus.IN_HOUSE
+                        && contract.getStatus() != GroupContractStatus.ROOMING_LIST_ATTACHED
+                        && contract.getStatus() != GroupContractStatus.DEPOSIT_PAID) {
+                    throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                            "Chỉ có thể tạo đơn tiệc đoàn cho hợp đồng đã cọc, đã gắn danh sách hoặc đang lưu trú (IN_HOUSE)");
+                }
+                hotel = contract.getHotel();
+                break;
+
             case WALK_IN:
                 // Đối với khách vãng lai, reference_id BẮT BUỘC là NULL theo quy chuẩn nghiệp vụ
                 refId = null;
@@ -129,12 +148,33 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             throw new AppException(ErrorCode.HOTEL_NOT_FOUND, "Không xác định được khách sạn hạch toán cho đơn dịch vụ");
         }
 
-        String orderNumber = "SO-" + System.currentTimeMillis() + "-" + (int) (Math.random() * 900 + 100);
+        String prefix = refType == ServiceOrderReferenceType.CONTRACT ? "SO-BANQUET-" : "SO-";
+        String orderNumber = prefix + System.currentTimeMillis() + "-" + (int) (Math.random() * 900 + 100);
         BigDecimal standardServiceFeeRate = new BigDecimal("5.00"); // 5% Hotel Service Charge
 
         ServiceOrderPaymentMethod paymentMethod = request.getPaymentMethod() != null
                 ? request.getPaymentMethod()
-                : (refType == ServiceOrderReferenceType.WALK_IN ? ServiceOrderPaymentMethod.CASH : ServiceOrderPaymentMethod.POST_TO_ROOM);
+                : (refType == ServiceOrderReferenceType.CONTRACT
+                        ? ServiceOrderPaymentMethod.POST_TO_MASTER
+                        : (refType == ServiceOrderReferenceType.WALK_IN ? ServiceOrderPaymentMethod.CASH : ServiceOrderPaymentMethod.POST_TO_ROOM));
+
+        if (refType == ServiceOrderReferenceType.CONTRACT && paymentMethod == ServiceOrderPaymentMethod.POST_TO_ROOM) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Đơn tiệc theo hợp đồng đoàn (CONTRACT) không hỗ trợ ghi nợ phòng lẻ (POST_TO_ROOM); vui lòng chọn POST_TO_MASTER, CASH hoặc VNPAY");
+        }
+        if (refType != ServiceOrderReferenceType.CONTRACT && paymentMethod == ServiceOrderPaymentMethod.POST_TO_MASTER) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Phương thức ghi nợ Hợp đồng đoàn (POST_TO_MASTER) chỉ áp dụng cho đơn cấp CONTRACT");
+        }
+        if (refType == ServiceOrderReferenceType.CONTRACT
+                && paymentMethod == ServiceOrderPaymentMethod.POST_TO_MASTER
+                && eventPublisher != null) {
+            eventPublisher.publishEvent(new ContractServiceOrderEvent(
+                    ContractServiceOrderEvent.Phase.VALIDATE_BEFORE_CREATE,
+                    refId, null, orderNumber, paymentMethod, null,
+                    BigDecimal.ZERO, standardServiceFeeRate, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO
+            ));
+        }
 
         ServiceOrderPaymentStatus paymentStatus = request.getPaymentStatus() != null
                 ? request.getPaymentStatus()
@@ -254,6 +294,17 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
 
     @Override
+    public List<ServiceOrderResponse> getOrdersByContractId(Long contractId) {
+        if (contractId == null) {
+            return List.of();
+        }
+        return serviceOrderRepository.findByContractIdAndIsDeletedFalse(contractId).stream()
+                .filter(so -> so.getStatus() != ServiceOrderStatus.CANCELLED)
+                .map(this::toEnrichedOrderResponse)
+                .toList();
+    }
+
+    @Override
     public PageResponse<ServiceOrderResponse> filter(ServiceOrderSearchDto searchDto) {
         int page = searchDto.getPage() != null && searchDto.getPage() > 0 ? searchDto.getPage() - 1 : 0;
         int size = searchDto.getPageSize() != null && searchDto.getPageSize() > 0 ? searchDto.getPageSize() : 10;
@@ -274,6 +325,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 predicates.add(cb.equal(root.get("referenceType"), ServiceOrderReferenceType.BOOKING));
                 predicates.add(cb.equal(root.get("referenceId"), searchDto.getBookingId()));
             }
+            if (searchDto.getContractId() != null) {
+                predicates.add(cb.equal(root.get("referenceType"), ServiceOrderReferenceType.CONTRACT));
+                predicates.add(cb.equal(root.get("referenceId"), searchDto.getContractId()));
+            }
             if (searchDto.getOrderNumber() != null && !searchDto.getOrderNumber().isBlank()) {
                 predicates.add(cb.like(cb.lower(root.get("orderNumber")), "%" + searchDto.getOrderNumber().trim().toLowerCase() + "%"));
             }
@@ -285,7 +340,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         };
 
         Page<ServiceOrder> pageResult = serviceOrderRepository.findAll(spec, PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")));
-        return PageResponse.from(pageResult.map(operationMapper::toResponse));
+        return PageResponse.from(pageResult.map(this::toEnrichedOrderResponse));
     }
 
     @Override
@@ -298,17 +353,16 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             throw new AppException(ErrorCode.INVALID_SERVICE_ORDER_STATUS, "Đơn dịch vụ đã bị hủy trước đó");
         }
 
-        // Hoàn trả tồn kho qua MenuService và hoàn tác Folio nếu hủy đơn hàng
+        order.setStatus(status);
+        ServiceOrder saved = serviceOrderRepository.save(order);
         if (status == ServiceOrderStatus.CANCELLED) {
             for (ServiceOrderDetail detail : order.getDetails()) {
                 menuService.restoreStock(detail.getMenu().getId(), detail.getQuantity());
             }
-            voidServiceOrderOnFolio(order);
+            voidServiceOrderOnFolio(saved);
+        } else {
+            syncServiceOrderToFolio(saved);
         }
-
-        order.setStatus(status);
-        ServiceOrder saved = serviceOrderRepository.save(order);
-        syncServiceOrderToFolio(saved);
         return toEnrichedOrderResponse(saved);
     }
 
@@ -387,16 +441,49 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                     }
                 } catch (Exception ignored) {
                 }
+            } else if (entity.getReferenceType() == ServiceOrderReferenceType.CONTRACT) {
+                try {
+                    GroupContract contract = bookingLookupService.getGroupContractEntityById(entity.getReferenceId());
+                    if (contract != null) {
+                        response.setContractId(contract.getId());
+                        response.setContractNumber(contract.getContractNumber());
+                        response.setGroupName(contract.getGroupName());
+                    }
+                } catch (Exception ignored) {
+                }
             }
         }
         return response;
     }
 
     private void syncServiceOrderToFolio(ServiceOrder order) {
-        if (folioLedgerService == null || order == null) {
+        if (order == null || order.getStatus() == ServiceOrderStatus.CANCELLED) {
             return;
         }
-        if (order.getStatus() == ServiceOrderStatus.CANCELLED) {
+        if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT
+                && order.getPaymentMethod() == ServiceOrderPaymentMethod.POST_TO_MASTER
+                && order.getReferenceId() != null) {
+            if (eventPublisher != null) {
+                String summary = (order.getDetails() != null && !order.getDetails().isEmpty())
+                        ? order.getDetails().get(0).getItemName() + (order.getDetails().size() > 1 ? " (+" + (order.getDetails().size() - 1) + " món)" : "")
+                        : "Đơn tiệc/hội nghị đoàn";
+                eventPublisher.publishEvent(new ContractServiceOrderEvent(
+                        ContractServiceOrderEvent.Phase.CREATED,
+                        order.getReferenceId(),
+                        order.getId(),
+                        order.getOrderNumber(),
+                        order.getPaymentMethod(),
+                        summary,
+                        order.getSubTotal(),
+                        order.getServiceFeeRate(),
+                        order.getServiceFeeAmount(),
+                        order.getVatAmount(),
+                        order.getTotalAmount()
+                ));
+            }
+            return;
+        }
+        if (folioLedgerService == null) {
             return;
         }
         // Chỉ ghi nợ (DEBIT) vào Folio nếu ghi nợ phòng (POST_TO_ROOM) hoặc đã thanh toán (PAID)
@@ -455,7 +542,30 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
 
     private void voidServiceOrderOnFolio(ServiceOrder order) {
-        if (folioLedgerService == null || order == null) {
+        if (order == null) {
+            return;
+        }
+        if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT
+                && order.getPaymentMethod() == ServiceOrderPaymentMethod.POST_TO_MASTER
+                && order.getReferenceId() != null) {
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(new ContractServiceOrderEvent(
+                        ContractServiceOrderEvent.Phase.CANCELLED,
+                        order.getReferenceId(),
+                        order.getId(),
+                        order.getOrderNumber(),
+                        order.getPaymentMethod(),
+                        "Hủy đơn tiệc đoàn: " + order.getOrderNumber(),
+                        order.getSubTotal(),
+                        order.getServiceFeeRate(),
+                        order.getServiceFeeAmount(),
+                        order.getVatAmount(),
+                        order.getTotalAmount()
+                ));
+            }
+            return;
+        }
+        if (folioLedgerService == null) {
             return;
         }
         try {

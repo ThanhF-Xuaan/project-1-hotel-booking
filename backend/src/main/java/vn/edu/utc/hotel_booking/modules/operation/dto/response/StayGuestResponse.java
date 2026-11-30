@@ -2,6 +2,7 @@ package vn.edu.utc.hotel_booking.modules.operation.dto.response;
 
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.Gender;
 
@@ -24,6 +25,7 @@ public class StayGuestResponse {
     String roomNumber;
     String fullName;
     LocalDate dateOfBirth;
+    BookingGuestType guestType;
     Gender gender;
     String nationality;
     DocumentType documentType;
@@ -34,6 +36,13 @@ public class StayGuestResponse {
     OffsetDateTime expectedCheckOutTime;
     OffsetDateTime actualCheckOutTime;
     String reasonForStay;
+    String visaNumber;
+    LocalDate visaExpiryDate;
+    LocalDate entryDate;
+    String entryPort;
+    String missingIdExceptionReason;
+    Integer exceptionApprovedBy;
+    OffsetDateTime exceptionApprovedAt;
     String documentImageUrl;
     OffsetDateTime createdAt;
     OffsetDateTime updatedAt;

@@ -3,6 +3,7 @@ package vn.edu.utc.hotel_booking.modules.operation.dto.request;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.Gender;
 
@@ -37,6 +38,9 @@ public class StayGuestUpdateRequest {
     @Schema(description = "Quốc tịch", example = "Việt Nam")
     String nationality;
 
+    @Schema(description = "Phân loại khách (ADULT, CHILD, INFANT)")
+    BookingGuestType guestType;
+
     @Schema(description = "Loại giấy tờ", example = "CCCD")
     DocumentType documentType;
 
@@ -57,6 +61,21 @@ public class StayGuestUpdateRequest {
 
     @Schema(description = "Lý do lưu trú", example = "Du lịch")
     String reasonForStay;
+
+    @Schema(description = "Số thị thực / Thẻ tạm trú (Khách nước ngoài)")
+    String visaNumber;
+
+    @Schema(description = "Ngày hết hạn thị thực / Thẻ tạm trú")
+    LocalDate visaExpiryDate;
+
+    @Schema(description = "Ngày nhập cảnh (Khách nước ngoài)")
+    LocalDate entryDate;
+
+    @Schema(description = "Cửa khẩu nhập cảnh")
+    String entryPort;
+
+    @Schema(description = "Lý do ngoại lệ thiếu giấy tờ gốc tại quầy (US10 AC2)")
+    String missingIdExceptionReason;
 
     @Schema(description = "Đường dẫn ảnh giấy tờ tuỳ thân")
     String documentImageUrl;

@@ -204,6 +204,56 @@ public class GroupContractController {
                 .orElseGet(() -> ApiResponse.success("Chưa có giao dịch thanh toán", null));
     }
 
+    @GetMapping("/{id}/check-in-preview")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Xem trước trạng thái phân phòng, RoomSlot (sparse data) và hồ sơ pháp lý BCA trước khi Check-in toàn đoàn")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> previewGroupCheckIn(
+            @PathVariable Long id
+    ) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-in toàn đoàn thành công", groupContractService.previewCheckIn(id));
+    }
+
+    @PostMapping("/{id}/assign-rooms-batch")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN')")
+    @Operation(summary = "Xếp phòng hàng loạt hoặc tự động gán phòng READY trống cho toàn bộ hợp đồng đoàn")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> batchAssignRooms(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest request
+    ) {
+        return ApiResponse.success("Gán phòng hàng loạt cho đoàn thành công", groupContractService.batchAssignRooms(id, request));
+    }
+
+    @PostMapping("/{id}/check-in")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN')")
+    @Operation(summary = "Thực hiện Check-in toàn đoàn (Bulk Check-in) kèm kiểm tra điều kiện phòng, sparse RoomSlot, cọc và pháp lý BCA")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse> checkInGroup(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest request
+    ) {
+        vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse result = groupContractService.checkInGroup(id, request);
+        return ApiResponse.success("Check-in toàn đoàn thành công (" + result.getSucceededCount() + "/" + result.getRequestedCount() + " phòng)", result);
+    }
+
+    @GetMapping("/{id}/check-out-preview")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN', 'ROLE_SALES_GROUP')")
+    @Operation(summary = "Xem trước công nợ Sub-Folio, Master Folio, xung đột khách kế tiếp và phụ thu LATE_CHECKOUT toàn đoàn")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse> previewGroupCheckOut(
+            @PathVariable Long id
+    ) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-out toàn đoàn thành công", groupContractService.previewCheckOut(id));
+    }
+
+    @PostMapping("/{id}/check-out")
+    @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN')")
+    @Operation(summary = "Thực hiện Check-out toàn đoàn kèm xử lý phụ thu trả phòng muộn (MASTER/SUB_FOLIO/WAIVE) và đối soát Sub-Folio")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse> checkOutGroup(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request
+    ) {
+        vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse result = groupContractService.checkOutGroup(id, request);
+        return ApiResponse.success("Check-out toàn đoàn thành công (" + result.getSucceededCount() + "/" + result.getRequestedCount() + " phòng)", result);
+    }
+
     private String resolveClientIp(HttpServletRequest request) {
         String ip = null;
         String forwarded = request.getHeader("X-Forwarded-For");

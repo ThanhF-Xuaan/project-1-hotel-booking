@@ -63,6 +63,33 @@ export interface SubFolioSummaryDto {
   personalBalance: number;
 }
 
+export interface MasterFolioTransactionDto {
+  id: number;
+  transactionType: 'DEBIT' | 'CREDIT';
+  category: string;
+  sourceType: string;
+  sourceId?: number;
+  description: string;
+  quantity?: number;
+  unitPrice?: number;
+  subtotal?: number;
+  serviceFeeAmount?: number;
+  vatAmount?: number;
+  amount: number;
+  paymentMethod?: string;
+  referenceCode?: string;
+  postedAt: string;
+  postedBy: string;
+}
+
+export interface MasterFolioPaymentRequest {
+  amount: number;
+  paymentMethod?: string;
+  referenceCode?: string;
+  note?: string;
+  autoSettleWhenZero?: boolean;
+}
+
 export interface MasterFolioResponse {
   id: number;
   folioNumber: string;
@@ -89,6 +116,7 @@ export interface MasterFolioResponse {
   routingRules: BillingRoutingRuleResponse[];
   debits: MasterFolioLineItemDto[];
   subFolios: SubFolioSummaryDto[];
+  transactions?: MasterFolioTransactionDto[];
 }
 
 export interface MasterFolioAdjustmentRequest {

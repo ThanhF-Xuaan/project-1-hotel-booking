@@ -14,6 +14,8 @@ import {
   Receipt,
   Upload,
   ExternalLink,
+  KeyRound,
+  LogOut,
 } from 'lucide-react';
 import type {
   GroupContractResponse,
@@ -24,6 +26,8 @@ import { ConfirmModal } from '../../../core/components/ui/ConfirmModal';
 import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 import { RoomingListImportModal } from './RoomingListImportModal';
 import { CancelGroupContractModal } from './CancelGroupContractModal';
+import { GroupCheckInModal } from './GroupCheckInModal';
+import { GroupCheckOutModal } from './GroupCheckOutModal';
 
 interface GroupDetailDrawerProps {
   contract: GroupContractResponse | null;
@@ -64,6 +68,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   const [isReleasing, setIsReleasing] = useState(false);
   const [isMasterFolioOpen, setIsMasterFolioOpen] = useState(false);
   const [isRoomingListOpen, setIsRoomingListOpen] = useState(false);
+  const [isGroupCheckInOpen, setIsGroupCheckInOpen] = useState(false);
+  const [isGroupCheckOutOpen, setIsGroupCheckOutOpen] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !contract?.id) return;
@@ -121,7 +127,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
           handleSync(event.data.status, event.data.contractNumber);
         }
       };
-    } catch {}
+    } catch { /* BroadcastChannel unavailable */ }
 
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
@@ -167,7 +173,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
               returnUrl: window.location.pathname + window.location.search,
             })
           );
-        } catch {}
+        } catch { /* localStorage unavailable */ }
 
         window.open(res.result.paymentUrl, '_blank');
       }
@@ -677,6 +683,30 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
               </button>
             )}
 
+            {(contract.status === 'DEPOSIT_PAID' ||
+              contract.status === 'ROOMING_LIST_ATTACHED' ||
+              contract.status === 'IN_HOUSE') && (
+              <button
+                type="button"
+                onClick={() => setIsGroupCheckInOpen(true)}
+                className="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs"
+              >
+                <KeyRound className="w-4 h-4" />
+                Check-in Toàn Đoàn
+              </button>
+            )}
+
+            {(contract.status === 'IN_HOUSE' || contract.status === 'SETTLED') && (
+              <button
+                type="button"
+                onClick={() => setIsGroupCheckOutOpen(true)}
+                className="h-10 px-4 rounded-xl bg-neutral-900 hover:bg-black text-white font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs"
+              >
+                <LogOut className="w-4 h-4 text-red-400" />
+                Check-out Toàn Đoàn
+              </button>
+            )}
+
             {(contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED') && (
               <button
                 type="button"
@@ -774,6 +804,30 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
           contract={contract}
           onSuccess={async () => {
             setIsRoomingListOpen(false);
+            await onRefresh();
+          }}
+        />
+      )}
+
+      {/* Modal Check-in Toàn Đoàn */}
+      {contract && isGroupCheckInOpen && (
+        <GroupCheckInModal
+          isOpen={isGroupCheckInOpen}
+          onClose={() => setIsGroupCheckInOpen(false)}
+          contractId={contract.id}
+          onSuccess={async () => {
+            await onRefresh();
+          }}
+        />
+      )}
+
+      {/* Modal Check-out Toàn Đoàn */}
+      {contract && isGroupCheckOutOpen && (
+        <GroupCheckOutModal
+          isOpen={isGroupCheckOutOpen}
+          onClose={() => setIsGroupCheckOutOpen(false)}
+          contractId={contract.id}
+          onSuccess={async () => {
             await onRefresh();
           }}
         />

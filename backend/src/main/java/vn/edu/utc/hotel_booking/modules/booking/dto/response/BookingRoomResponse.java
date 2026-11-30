@@ -28,6 +28,7 @@ public class BookingRoomResponse {
     OffsetDateTime actualCheckInAt;
     OffsetDateTime actualCheckOutAt;
     OffsetDateTime assignedAt;
+    Integer checkedInBy;
 
     @Builder.Default
     List<BookingGuestResponse> bookingGuests = new ArrayList<>();

@@ -4,6 +4,7 @@ import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
@@ -12,15 +13,18 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.*;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.BillingRoutingRuleRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioAdjustmentRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioPaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioStatusUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.BillingRoutingRuleResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioLineItemDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioTransactionDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.SubFolioSummaryDto;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.repository.BillingRoutingRuleRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioItemAdjustmentRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioRepository;
+import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioTransactionRepository;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
 import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
@@ -28,6 +32,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderDetai
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentMethod;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
+import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
 
 import java.math.BigDecimal;
@@ -46,6 +51,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
     MasterFolioRepository masterFolioRepository;
     BillingRoutingRuleRepository billingRoutingRuleRepository;
     MasterFolioItemAdjustmentRepository masterFolioItemAdjustmentRepository;
+    MasterFolioTransactionRepository masterFolioTransactionRepository;
     BookingLookupService bookingLookupService;
     ServiceOrderService serviceOrderService;
     AuditLogService auditLogService;
@@ -123,6 +129,28 @@ public class MasterFolioServiceImpl implements MasterFolioService {
 
         masterFolio.setRoutingRules(rules);
         MasterFolio saved = masterFolioRepository.save(masterFolio);
+
+        if (deposit.compareTo(BigDecimal.ZERO) > 0) {
+            recordTransactionIdempotent(
+                    saved,
+                    "CREDIT",
+                    "DEPOSIT",
+                    "GROUP_CONTRACT_DEPOSIT",
+                    contract.getId(),
+                    "Tiền cọc hợp đồng đoàn " + (contract.getContractNumber() != null ? contract.getContractNumber() : ("#" + contract.getId())),
+                    1,
+                    deposit,
+                    deposit,
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    BigDecimal.ZERO,
+                    deposit,
+                    "BANK_TRANSFER",
+                    contract.getContractNumber(),
+                    "SYSTEM"
+            );
+        }
 
         auditLogService.recordLog(
                 null,
@@ -371,7 +399,174 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                 "MasterFolioService"
         );
 
+        String ledgerType = request.getAdjustedTarget() == RoutingTarget.MASTER ? "DEBIT" : "CREDIT";
+        String ledgerCategory = request.getChargeCategory() != null ? request.getChargeCategory().name() : "ADJUSTMENT";
+        String ledgerPrefix = request.getAdjustedTarget() == RoutingTarget.MASTER ? "Điều chuyển vào Master Folio: " : "Điều chuyển về Sub-Folio: ";
+        recordTransactionIdempotent(
+                masterFolio,
+                ledgerType,
+                ledgerCategory,
+                "MASTER_ROUTING",
+                adjustment.getId(),
+                ledgerPrefix + request.getItemDescription(),
+                1,
+                request.getAmount(),
+                request.getAmount(),
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                request.getAmount(),
+                "INTERNAL_TRANSFER",
+                request.getItemType() + ":" + request.getReferenceId(),
+                staffUsername != null ? staffUsername : "STAFF"
+        );
+
         return buildMasterFolioResponse(masterFolio);
+    }
+
+    @Override
+    @Transactional
+    public MasterFolioResponse recordMasterFolioPayment(Long masterFolioId, MasterFolioPaymentRequest request, String staffUsername) {
+        MasterFolio masterFolio = masterFolioRepository.findById(masterFolioId)
+                .orElseThrow(() -> new AppException(ErrorCode.MASTER_FOLIO_NOT_FOUND));
+
+        if (masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
+            throw new AppException(ErrorCode.MASTER_FOLIO_ALREADY_CLOSED);
+        }
+
+        // Đồng bộ công nợ mới nhất trước khi thanh toán
+        buildMasterFolioResponse(masterFolio);
+
+        BigDecimal existingPaid = masterFolio.getTotalPaid() != null
+                ? masterFolio.getTotalPaid()
+                : (masterFolio.getDepositCredited() != null ? masterFolio.getDepositCredited() : BigDecimal.ZERO);
+        BigDecimal paymentAmount = request.getAmount();
+        BigDecimal newTotalPaid = existingPaid.add(paymentAmount);
+        BigDecimal totalAmount = masterFolio.getTotalAmount() != null ? masterFolio.getTotalAmount() : BigDecimal.ZERO;
+        BigDecimal newBalance = totalAmount.subtract(newTotalPaid);
+
+        masterFolio.setTotalPaid(newTotalPaid);
+        masterFolio.setBalance(newBalance);
+        if (request.isAutoSettleWhenZero() && newBalance.compareTo(BigDecimal.ZERO) <= 0) {
+            masterFolio.setStatus(MasterFolioStatus.SETTLED);
+        }
+        MasterFolio saved = masterFolioRepository.save(masterFolio);
+
+        String method = (request.getPaymentMethod() != null && !request.getPaymentMethod().isBlank())
+                ? request.getPaymentMethod().trim().toUpperCase()
+                : "BANK_TRANSFER";
+        String desc = (request.getNote() != null && !request.getNote().isBlank())
+                ? request.getNote().trim()
+                : ("Thanh toán quyết toán Master Folio " + saved.getFolioNumber());
+
+        recordTransactionIdempotent(
+                saved,
+                "CREDIT",
+                "SETTLEMENT",
+                "MASTER_PAYMENT",
+                null,
+                desc,
+                1,
+                paymentAmount,
+                paymentAmount,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                paymentAmount,
+                method,
+                request.getReferenceCode(),
+                staffUsername != null ? staffUsername : "STAFF"
+        );
+
+        auditLogService.recordLog(
+                null,
+                "MASTER_FOLIO_PAYMENT",
+                "MASTER_FOLIO",
+                String.valueOf(saved.getId()),
+                null,
+                "Thanh toán quyết toán " + paymentAmount + " VNĐ (" + method + "). Mã chứng từ: " + (request.getReferenceCode() != null ? request.getReferenceCode() : "N/A"),
+                staffUsername != null ? staffUsername : "STAFF",
+                "MasterFolioService"
+        );
+
+        return buildMasterFolioResponse(saved);
+    }
+
+    @EventListener
+    @Transactional
+    public void onContractServiceOrderEvent(ContractServiceOrderEvent event) {
+        if (event == null || event.contractId() == null) {
+            return;
+        }
+        Optional<MasterFolio> mfOpt = masterFolioRepository.findByContractId(event.contractId());
+        if (mfOpt.isEmpty()) {
+            return;
+        }
+        MasterFolio masterFolio = mfOpt.get();
+
+        if (event.phase() == ContractServiceOrderEvent.Phase.VALIDATE_BEFORE_CREATE) {
+            if (masterFolio.getStatus() != MasterFolioStatus.OPEN) {
+                throw new AppException(ErrorCode.MASTER_FOLIO_ALREADY_CLOSED,
+                        "Master Folio của hợp đồng đang ở trạng thái " + masterFolio.getStatus() + ", không thể ghi nợ thêm");
+            }
+            return;
+        }
+
+        if (event.phase() == ContractServiceOrderEvent.Phase.CREATED) {
+            if (masterFolio.getStatus() != MasterFolioStatus.OPEN) {
+                throw new AppException(ErrorCode.MASTER_FOLIO_ALREADY_CLOSED,
+                        "Master Folio của hợp đồng đang ở trạng thái " + masterFolio.getStatus() + ", không thể ghi nợ thêm");
+            }
+            recordTransactionIdempotent(
+                    masterFolio,
+                    "DEBIT",
+                    "BANQUET",
+                    "SERVICE_ORDER",
+                    event.serviceOrderId(),
+                    "Đơn tiệc đoàn " + event.orderNumber() + (event.itemSummary() != null ? ": " + event.itemSummary() : ""),
+                    1,
+                    event.subtotal(),
+                    event.subtotal(),
+                    event.serviceFeeRate(),
+                    event.serviceFeeAmount(),
+                    BigDecimal.ZERO,
+                    event.vatAmount(),
+                    event.totalAmount(),
+                    event.paymentMethod() != null ? event.paymentMethod().name() : "POST_TO_MASTER",
+                    event.orderNumber(),
+                    "POS_SYSTEM"
+            );
+            buildMasterFolioResponse(masterFolio);
+            return;
+        }
+
+        if (event.phase() == ContractServiceOrderEvent.Phase.CANCELLED) {
+            if (masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
+                throw new AppException(ErrorCode.MASTER_FOLIO_ALREADY_CLOSED);
+            }
+            recordTransactionIdempotent(
+                    masterFolio,
+                    "CREDIT",
+                    "VOID",
+                    "SERVICE_ORDER_VOID",
+                    event.serviceOrderId(),
+                    "Hủy đơn tiệc đoàn " + event.orderNumber(),
+                    1,
+                    event.subtotal(),
+                    event.subtotal(),
+                    event.serviceFeeRate(),
+                    event.serviceFeeAmount(),
+                    BigDecimal.ZERO,
+                    event.vatAmount(),
+                    event.totalAmount(),
+                    event.paymentMethod() != null ? event.paymentMethod().name() : "POST_TO_MASTER",
+                    event.orderNumber(),
+                    "POS_SYSTEM"
+            );
+            buildMasterFolioResponse(masterFolio);
+        }
     }
 
     @Override
@@ -651,6 +846,62 @@ public class MasterFolioServiceImpl implements MasterFolioService {
             totalVat = contract.getVatAmount() != null ? contract.getVatAmount() : BigDecimal.ZERO;
         }
 
+        // 4. Don tiec / hoi nghi doan cap Hop dong (referenceType = CONTRACT, paymentMethod = POST_TO_MASTER)
+        List<ServiceOrderResponse> contractOrders = serviceOrderService.getOrdersByContractId(masterFolio.getContract().getId());
+        if (contractOrders != null) {
+            String groupDisplayName = masterFolio.getContract().getGroupName() != null
+                    ? masterFolio.getContract().getGroupName()
+                    : "Đoàn hội nghị";
+            for (ServiceOrderResponse order : contractOrders) {
+                if (order.getPaymentMethod() != ServiceOrderPaymentMethod.POST_TO_MASTER) {
+                    continue;
+                }
+                if (order.getDetails() != null) {
+                    for (ServiceOrderDetailResponse item : order.getDetails()) {
+                        ChargeCategory rawCat = resolveChargeCategory(item.getItemName(), item.getItemType());
+                        ChargeCategory category = rawCat == ChargeCategory.CUSTOM ? ChargeCategory.BANQUET : rawCat;
+
+                        String adjKey = "SERVICE_ORDER_DETAIL:" + item.getId();
+                        MasterFolioItemAdjustment manualAdj = adjustmentMap.get(adjKey);
+                        RoutingTarget finalTarget = manualAdj != null ? manualAdj.getAdjustedTarget() : RoutingTarget.MASTER;
+                        boolean isAdjusted = manualAdj != null;
+                        String adjReason = manualAdj != null ? manualAdj.getAdjustmentReason() : null;
+
+                        LocalDate orderDate = order.getIssuedAt() != null
+                                ? order.getIssuedAt().toLocalDate()
+                                : (order.getCreatedAt() != null ? order.getCreatedAt().toLocalDate() : LocalDate.now());
+
+                        if (finalTarget == RoutingTarget.MASTER) {
+                            masterDebits.add(MasterFolioLineItemDto.builder()
+                                    .referenceId(item.getId())
+                                    .itemType("SERVICE_ORDER_DETAIL")
+                                    .chargeCategory(category)
+                                    .description(item.getItemName() != null ? item.getItemName() : ("Tiệc đoàn #" + order.getOrderNumber()))
+                                    .itemDate(orderDate)
+                                    .roomNumber("HĐ " + (masterFolio.getContract().getContractNumber() != null ? masterFolio.getContract().getContractNumber() : "Đoàn"))
+                                    .guestName(groupDisplayName)
+                                    .quantity(item.getQuantity())
+                                    .unitPrice(item.getUnitPrice())
+                                    .subtotal(item.getSubtotal())
+                                    .serviceFeeRate(item.getServiceFeeRate())
+                                    .serviceFeeAmount(item.getServiceFeeAmount())
+                                    .vatRate(item.getVatRate())
+                                    .vatAmount(item.getVatAmount())
+                                    .totalAmount(item.getTotalAmount())
+                                    .routingTarget(RoutingTarget.MASTER)
+                                    .isManuallyAdjusted(isAdjusted)
+                                    .adjustmentReason(adjReason)
+                                    .build());
+
+                            totalSubtotal = totalSubtotal.add(item.getSubtotal());
+                            totalServiceFee = totalServiceFee.add(item.getServiceFeeAmount());
+                            totalVat = totalVat.add(item.getVatAmount());
+                        }
+                    }
+                }
+            }
+        }
+
         BigDecimal calculatedTotal = totalSubtotal.add(totalServiceFee).add(totalVat);
         BigDecimal depositCredited = masterFolio.getDepositCredited() != null ? masterFolio.getDepositCredited() : BigDecimal.ZERO;
         BigDecimal totalPaid = masterFolio.getTotalPaid() != null ? masterFolio.getTotalPaid() : depositCredited;
@@ -663,6 +914,30 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         masterFolio.setTotalAmount(calculatedTotal);
         masterFolio.setBalance(balance);
         masterFolioRepository.save(masterFolio);
+
+        List<MasterFolioTransactionDto> transactionDtos = masterFolioTransactionRepository != null && masterFolio.getId() != null
+                ? masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(masterFolio.getId())
+                        .stream()
+                        .map(tx -> MasterFolioTransactionDto.builder()
+                                .id(tx.getId())
+                                .transactionType(tx.getTransactionType())
+                                .category(tx.getCategory())
+                                .sourceType(tx.getSourceType())
+                                .sourceId(tx.getSourceId())
+                                .description(tx.getDescription())
+                                .quantity(tx.getQuantity())
+                                .unitPrice(tx.getUnitPrice())
+                                .subtotal(tx.getSubtotal())
+                                .serviceFeeAmount(tx.getServiceFeeAmount())
+                                .vatAmount(tx.getVatAmount())
+                                .amount(tx.getAmount())
+                                .paymentMethod(tx.getPaymentMethod())
+                                .referenceCode(tx.getReferenceCode())
+                                .postedAt(tx.getPostedAt())
+                                .postedBy(tx.getPostedBy())
+                                .build())
+                        .toList()
+                : List.of();
 
         return MasterFolioResponse.builder()
                 .id(masterFolio.getId())
@@ -690,7 +965,57 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                 .routingRules(ruleResponses)
                 .debits(masterDebits)
                 .subFolios(subFolios)
+                .transactions(transactionDtos)
                 .build();
+    }
+
+    private void recordTransactionIdempotent(
+            MasterFolio masterFolio,
+            String transactionType,
+            String category,
+            String sourceType,
+            Long sourceId,
+            String description,
+            Integer quantity,
+            BigDecimal unitPrice,
+            BigDecimal subtotal,
+            BigDecimal serviceFeeRate,
+            BigDecimal serviceFeeAmount,
+            BigDecimal vatRate,
+            BigDecimal vatAmount,
+            BigDecimal amount,
+            String paymentMethod,
+            String referenceCode,
+            String postedBy
+    ) {
+        if (masterFolioTransactionRepository == null || masterFolio == null || masterFolio.getId() == null) {
+            return;
+        }
+        if (sourceId != null && masterFolioTransactionRepository
+                .findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(masterFolio.getId(), transactionType, sourceType, sourceId)
+                .isPresent()) {
+            return;
+        }
+        MasterFolioTransaction tx = MasterFolioTransaction.builder()
+                .masterFolio(masterFolio)
+                .transactionType(transactionType)
+                .category(category)
+                .sourceType(sourceType)
+                .sourceId(sourceId)
+                .description(description != null ? description : category)
+                .quantity(quantity != null ? quantity : 1)
+                .unitPrice(unitPrice != null ? unitPrice : BigDecimal.ZERO)
+                .subtotal(subtotal != null ? subtotal : BigDecimal.ZERO)
+                .serviceFeeRate(serviceFeeRate != null ? serviceFeeRate : BigDecimal.ZERO)
+                .serviceFeeAmount(serviceFeeAmount != null ? serviceFeeAmount : BigDecimal.ZERO)
+                .vatRate(vatRate != null ? vatRate : BigDecimal.ZERO)
+                .vatAmount(vatAmount != null ? vatAmount : BigDecimal.ZERO)
+                .amount(amount != null ? amount : BigDecimal.ZERO)
+                .paymentMethod(paymentMethod)
+                .referenceCode(referenceCode)
+                .postedBy(postedBy != null ? postedBy : "SYSTEM")
+                .build();
+        masterFolioTransactionRepository.save(tx);
     }
 
     private ChargeCategory resolveChargeCategory(String itemName, String itemType) {
