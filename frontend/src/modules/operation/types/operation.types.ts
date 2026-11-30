@@ -135,6 +135,7 @@ export interface ServiceOrderCreateRequest {
 }
 
 export interface ServiceOrderSearchDto {
+  hotelId?: number;
   referenceType?: 'BOOKING' | 'BOOKING_ROOM' | 'STAY_GUEST' | 'CONTRACT' | 'WALK_IN';
   referenceId?: number;
   bookingId?: number;

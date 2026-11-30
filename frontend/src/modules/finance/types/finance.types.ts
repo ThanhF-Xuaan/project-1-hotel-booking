@@ -164,3 +164,58 @@ export interface PaymentUrlResponse {
 /** Trạng thái hiển thị ở trang kết quả (poll PENDING → PAID/FAILED) */
 export type CallbackStatus = 'PENDING' | 'PAID' | 'FAILED';
 
+export interface FolioRoomSummary {
+  bookingRoomId: number;
+  roomInstanceId?: number;
+  roomNumber?: string;
+  roomTypeName?: string;
+  status?: string;
+  adultCount?: number;
+  childCount?: number;
+  guestNames: string[];
+}
+
+export interface FolioLineItem {
+  referenceId?: number;
+  lineType: string;
+  description: string;
+  itemDate?: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  serviceFeeRate: number;
+  serviceFeeAmount: number;
+  vatRate: number;
+  vatAmount: number;
+  totalAmount: number;
+  roomNumber?: string;
+  coveredByMasterFolio?: boolean;
+  routingTarget?: 'MASTER' | 'SUB_FOLIO' | string;
+}
+
+export interface FolioResponse {
+  bookingId: number;
+  bookingNumber: string;
+  bookingStatus?: string;
+  hotelId?: number;
+  hotelName?: string;
+  leadGuestName?: string;
+  leadGuestPhone?: string;
+  leadGuestEmail?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  rooms: FolioRoomSummary[];
+  debits: FolioLineItem[];
+  subTotal: number;
+  serviceFeeAmount: number;
+  vatAmount: number;
+  totalDebits: number;
+  totalCredits: number;
+  balance: number;
+  canCheckOut: boolean;
+  hasOverpayment: boolean;
+  overpaymentAmount: number;
+  coveredByMasterFolioAmount?: number;
+  personalBalance?: number;
+}
+

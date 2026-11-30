@@ -32,6 +32,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderDetai
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentMethod;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
+import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType;
 import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
 
@@ -619,6 +620,9 @@ public class MasterFolioServiceImpl implements MasterFolioService {
 
         List<MasterFolioLineItemDto> masterDebits = new ArrayList<>();
         List<SubFolioSummaryDto> subFolios = new ArrayList<>();
+        Map<Long, SubFolioSummaryDto.SubFolioSummaryDtoBuilder> subFolioBuilders = new LinkedHashMap<>();
+        Map<Long, BigDecimal> roomCoveredMap = new HashMap<>();
+        Map<Long, BigDecimal> roomPersonalDebitMap = new HashMap<>();
 
         BigDecimal totalSubtotal = BigDecimal.ZERO;
         BigDecimal totalServiceFee = BigDecimal.ZERO;
@@ -626,13 +630,16 @@ public class MasterFolioServiceImpl implements MasterFolioService {
 
         if (bookings != null && !bookings.isEmpty()) {
             for (Booking booking : bookings) {
-                BigDecimal bookingPersonalDebit = BigDecimal.ZERO;
+                Long firstBookingRoomIdForBooking = null;
 
                 if (booking.getBookingDetails() != null) {
                     for (BookingDetail detail : booking.getBookingDetails()) {
                         if (detail.getBookingRooms() == null) continue;
 
                         for (BookingRoom br : detail.getBookingRooms()) {
+                            if (firstBookingRoomIdForBooking == null && br.getId() != null) {
+                                firstBookingRoomIdForBooking = br.getId();
+                            }
                             BigDecimal roomCoveredByMaster = BigDecimal.ZERO;
                             BigDecimal roomPersonalDebit = BigDecimal.ZERO;
                             String roomNumber = br.getRoomInstance() != null ? br.getRoomInstance().getRoomNumber() : "Chưa gán";
@@ -753,24 +760,23 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                 }
                             }
 
-                            subFolios.add(SubFolioSummaryDto.builder()
-                                    .bookingId(booking.getId())
-                                    .bookingNumber(booking.getBookingNumber())
-                                    .bookingRoomId(br.getId())
-                                    .roomNumber(roomNumber)
-                                    .roomTypeName(detail.getRoomTypeName())
-                                    .guestName(guestName)
-                                    .roomStatus(br.getStatus() != null ? br.getStatus().name() : "EXPECTED")
-                                    .coveredByMasterAmount(roomCoveredByMaster)
-                                    .personalDebitAmount(roomPersonalDebit)
-                                    .personalPaidAmount(BigDecimal.ZERO)
-                                    .personalBalance(roomPersonalDebit)
-                                    .build());
+                            if (br.getId() != null) {
+                                subFolioBuilders.put(br.getId(), SubFolioSummaryDto.builder()
+                                        .bookingId(booking.getId())
+                                        .bookingNumber(booking.getBookingNumber())
+                                        .bookingRoomId(br.getId())
+                                        .roomNumber(roomNumber)
+                                        .roomTypeName(detail.getRoomTypeName())
+                                        .guestName(guestName)
+                                        .roomStatus(br.getStatus() != null ? br.getStatus().name() : "EXPECTED"));
+                                roomCoveredMap.put(br.getId(), roomCoveredByMaster);
+                                roomPersonalDebitMap.put(br.getId(), roomPersonalDebit);
+                            }
                         }
                     }
                 }
 
-                // 3. Đơn dịch vụ POS (ServiceOrder)
+                // 3. Đơn dịch vụ POS (ServiceOrder) — tổng hợp cả nhánh MASTER và SUB_FOLIO
                 List<ServiceOrderResponse> orders = serviceOrderService.getOrdersByBookingId(booking.getId());
                 if (orders != null) {
                     for (ServiceOrderResponse order : orders) {
@@ -780,6 +786,10 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                         if (order.getPaymentStatus() == ServiceOrderPaymentStatus.PAID) {
                             continue;
                         }
+
+                        Long targetRoomId = (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM && order.getReferenceId() != null)
+                                ? order.getReferenceId()
+                                : firstBookingRoomIdForBooking;
 
                         if (order.getDetails() != null) {
                             for (ServiceOrderDetailResponse item : order.getDetails()) {
@@ -807,6 +817,8 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                         ? order.getIssuedAt().toLocalDate()
                                         : (order.getCreatedAt() != null ? order.getCreatedAt().toLocalDate() : LocalDate.now());
 
+                                BigDecimal itemTotal = item.getTotalAmount() != null ? item.getTotalAmount() : BigDecimal.ZERO;
+
                                 if (finalTarget == RoutingTarget.MASTER) {
                                     masterDebits.add(MasterFolioLineItemDto.builder()
                                             .referenceId(item.getId())
@@ -823,15 +835,17 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                             .serviceFeeAmount(item.getServiceFeeAmount())
                                             .vatRate(item.getVatRate())
                                             .vatAmount(item.getVatAmount())
-                                            .totalAmount(item.getTotalAmount())
+                                            .totalAmount(itemTotal)
                                             .routingTarget(RoutingTarget.MASTER)
                                             .isManuallyAdjusted(isAdjusted)
                                             .adjustmentReason(adjReason)
                                             .build());
 
-                                    totalSubtotal = totalSubtotal.add(item.getSubtotal());
-                                    totalServiceFee = totalServiceFee.add(item.getServiceFeeAmount());
-                                    totalVat = totalVat.add(item.getVatAmount());
+                                    totalSubtotal = totalSubtotal.add(item.getSubtotal() != null ? item.getSubtotal() : BigDecimal.ZERO);
+                                    totalServiceFee = totalServiceFee.add(item.getServiceFeeAmount() != null ? item.getServiceFeeAmount() : BigDecimal.ZERO);
+                                    totalVat = totalVat.add(item.getVatAmount() != null ? item.getVatAmount() : BigDecimal.ZERO);
+                                } else if (targetRoomId != null && roomPersonalDebitMap.containsKey(targetRoomId)) {
+                                    roomPersonalDebitMap.merge(targetRoomId, itemTotal, BigDecimal::add);
                                 }
                             }
                         }
@@ -844,6 +858,29 @@ public class MasterFolioServiceImpl implements MasterFolioService {
             totalSubtotal = contract.getSubtotalAmount() != null ? contract.getSubtotalAmount() : BigDecimal.ZERO;
             totalServiceFee = contract.getServiceFeeAmount() != null ? contract.getServiceFeeAmount() : BigDecimal.ZERO;
             totalVat = contract.getVatAmount() != null ? contract.getVatAmount() : BigDecimal.ZERO;
+        }
+
+        for (Map.Entry<Long, SubFolioSummaryDto.SubFolioSummaryDtoBuilder> entry : subFolioBuilders.entrySet()) {
+            Long brId = entry.getKey();
+            BigDecimal coveredAmt = roomCoveredMap.getOrDefault(brId, BigDecimal.ZERO);
+            BigDecimal personalDebit = roomPersonalDebitMap.getOrDefault(brId, BigDecimal.ZERO);
+            BigDecimal personalPaid = BigDecimal.ZERO;
+            if (folioLedgerService != null) {
+                BigDecimal fetchedPaid = folioLedgerService.getPersonalPaidAmountByBookingRoomId(brId);
+                if (fetchedPaid != null) {
+                    personalPaid = fetchedPaid;
+                }
+            }
+            BigDecimal personalBal = personalDebit.subtract(personalPaid);
+            if (personalBal.compareTo(BigDecimal.ZERO) < 0) {
+                personalBal = BigDecimal.ZERO;
+            }
+            subFolios.add(entry.getValue()
+                    .coveredByMasterAmount(coveredAmt)
+                    .personalDebitAmount(personalDebit)
+                    .personalPaidAmount(personalPaid)
+                    .personalBalance(personalBal)
+                    .build());
         }
 
         // 4. Don tiec / hoi nghi doan cap Hop dong (referenceType = CONTRACT, paymentMethod = POST_TO_MASTER)

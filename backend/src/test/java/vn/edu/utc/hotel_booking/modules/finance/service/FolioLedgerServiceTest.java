@@ -272,5 +272,50 @@ class FolioLedgerServiceTest {
         assertThat(testFolio.getClosedAt()).isNotNull();
         verify(folioRepository).save(testFolio);
     }
+
+    @Test
+    @DisplayName("getPersonalPaidAmountByBookingRoomId: Loại trừ bút toán định tuyến nội bộ sang Master Folio, chỉ cộng tiền khách trả thực tế")
+    void getPersonalPaidAmountByBookingRoomId_ExcludesInternalRoutingTransfer() {
+        when(folioRepository.findByBookingRoomId(22L)).thenReturn(Optional.of(testFolio));
+
+        FolioTransaction masterRoutingCredit = FolioTransaction.builder()
+                .transactionType("CREDIT")
+                .category("ROUTING_TRANSFER")
+                .sourceType("MASTER_ROUTING_DEFAULT")
+                .description("Định tuyến tiền phòng sang Master Folio (2026-11-18)")
+                .amount(new BigDecimal("1000000.00"))
+                .paymentMethod("INTERNAL_TRANSFER")
+                .build();
+
+        FolioTransaction guestCashCredit = FolioTransaction.builder()
+                .transactionType("CREDIT")
+                .category("PAYMENT")
+                .sourceType("PAYMENT")
+                .description("Thanh toán CASH")
+                .amount(new BigDecimal("198000.00"))
+                .paymentMethod("CASH")
+                .build();
+
+        when(folioTransactionRepository.findByFolioIdOrderByPostedAtAsc(100L))
+                .thenReturn(List.of(masterRoutingCredit, guestCashCredit));
+
+        BigDecimal personalPaid = folioLedgerService.getPersonalPaidAmountByBookingRoomId(22L);
+        assertThat(personalPaid).isEqualByComparingTo("198000.00");
+    }
+
+    @Test
+    @DisplayName("getOrCreateFolio: Tự động gắn hậu tố bookingRoomId nếu folioNumber đã tồn tại để tránh trùng UNIQUE")
+    void getOrCreateFolio_DisambiguatesCollidingFolioNumber() {
+        when(folioRepository.findByBookingRoomId(22L)).thenReturn(Optional.empty());
+        when(bookingLookupService.getBookingEntityById(18L)).thenReturn(testBooking);
+        when(bookingLookupService.getBookingRoomEntityById(22L)).thenReturn(testBookingRoom);
+        when(folioRepository.findByFolioNumber("FOL-BK1794972398109239-101A")).thenReturn(Optional.of(testFolio));
+        when(folioRepository.findByFolioNumber("FOL-BK1794972398109239-101A-22")).thenReturn(Optional.empty());
+        when(folioRepository.save(any(Folio.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Folio created = folioLedgerService.getOrCreateFolio(18L, 22L);
+
+        assertThat(created.getFolioNumber()).isEqualTo("FOL-BK1794972398109239-101A-22");
+    }
 }
 

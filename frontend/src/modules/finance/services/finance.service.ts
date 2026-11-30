@@ -10,10 +10,12 @@ import type {
   InvoiceResponse,
   GatewayCreateRequest,
   PaymentUrlResponse,
+  FolioResponse,
 } from '../types/finance.types';
 
 const PAYMENT_URL = '/api/v1/payments';
 const INVOICE_URL = '/api/v1/invoices';
+const FOLIO_URL = '/api/v1/folios';
 
 export const financeService = {
   // Payments
@@ -72,6 +74,13 @@ export const financeService = {
 
   issueInvoice: (id: number) =>
     apiClient.put<InvoiceResponse>(`${INVOICE_URL}/${id}/issue`, {}),
+
+  // Folios (Running Ledger)
+  getFolioByBookingId: (bookingId: number) =>
+    apiClient.get<FolioResponse>(`${FOLIO_URL}/booking/${bookingId}`),
+
+  getFolioByBookingRoomId: (bookingRoomId: number) =>
+    apiClient.get<FolioResponse>(`${FOLIO_URL}/booking-room/${bookingRoomId}`),
 };
 
 export default financeService;

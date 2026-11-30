@@ -20,6 +20,8 @@ import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
 import Select from '../../../core/components/ui/Select';
 import { Modal, ConfirmModal } from '../../../core/components/ui/Modal';
+import { hasAnyRole } from '../../auth/utils/token.utils';
+import { loadLodgingHotels } from '../services/lodging.service';
 import { operationService } from '../services/operation.service';
 import bookingService from '../../booking/services/booking.service';
 import { groupBookingService } from '../../booking/services/groupBooking.service';
@@ -32,9 +34,11 @@ import type {
 } from '../types/operation.types';
 
 export interface BookedRoomOption {
-  id: number;
+  id: number; // bookingRoomId (unique per booking room)
   bookingRoomId: number;
+  roomInstanceId: number;
   roomNumber: string;
+  hotelId: number;
   hotelName: string;
   roomTypeName?: string;
   bookingId: number;
@@ -43,12 +47,22 @@ export interface BookedRoomOption {
   currentStatus: string;
 }
 
+type HotelOption = { id: number; name: string };
+
+const hotelSelectStyle =
+  'w-full sm:w-72 h-10 md:h-12 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-red-600';
+
 export const RoomServiceOrderPage: React.FC = () => {
+  const isChainAdmin = hasAnyRole(['CHAIN_ADMIN']);
+  const [hotels, setHotels] = useState<HotelOption[]>([]);
+  const [selectedHotelId, setSelectedHotelId] = useState<number | undefined>(undefined);
+  const [hotelLoadError, setHotelLoadError] = useState('');
+
   const [orderMode, setOrderMode] = useState<'ROOM' | 'CONTRACT'>('ROOM');
   const [paymentMethod, setPaymentMethod] = useState<ServiceOrderPaymentMethod>('POST_TO_ROOM');
 
-  // Destination: Chỉ các phòng đã được tạo đơn hàng (đang lưu trú / đã đặt)
-  const [roomInstanceId, setRoomInstanceId] = useState<number | ''>('');
+  // Destination: Chỉ các phòng đã được tạo đơn hàng thuộc khách sạn đang chọn
+  const [selectedBookingRoomId, setSelectedBookingRoomId] = useState<number | ''>('');
   const [roomList, setRoomList] = useState<BookedRoomOption[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState(false);
 
@@ -57,7 +71,7 @@ export const RoomServiceOrderPage: React.FC = () => {
   const [contractList, setContractList] = useState<GroupContractResponse[]>([]);
   const [isLoadingContracts, setIsLoadingContracts] = useState(false);
 
-  // Menu items list
+  // Menu items list (lọc đúng theo hotelId đang chọn để tránh trùng thực đơn giữa các chi nhánh)
   const [menuItems, setMenuItems] = useState<MenuResponse[]>([]);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'PRODUCT' | 'SERVICE'>('ALL');
@@ -78,14 +92,52 @@ export const RoomServiceOrderPage: React.FC = () => {
   const [recentOrders, setRecentOrders] = useState<ServiceOrderResponse[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
 
+  // Load hotel scope (CHAIN_ADMIN chọn theo chi nhánh; nhân sự cơ sở tự động khóa theo khách sạn được phân công)
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadLodgingHotels(isChainAdmin, controller.signal).then(
+      (list) => {
+        if (controller.signal.aborted) return;
+        setHotels(list);
+        if (list.length > 0) {
+          setHotelLoadError('');
+          setSelectedHotelId((prev) => (prev && list.some((h) => h.id === prev) ? prev : list[0].id));
+        } else {
+          setHotelLoadError(
+            isChainAdmin ? 'Chưa có khách sạn nào trong hệ thống.' : 'Tài khoản chưa được gán khách sạn làm việc.'
+          );
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setHotelLoadError('Không thể tải danh sách khách sạn được cấp quyền.');
+        }
+      }
+    );
+    return () => controller.abort();
+  }, [isChainAdmin]);
+
+  const activeHotel = hotels.find((h) => h.id === selectedHotelId);
+
+  const handleHotelChange = (nextHotelId: number) => {
+    setSelectedHotelId(nextHotelId);
+    setSelectedBookingRoomId('');
+    setContractId('');
+    setCart([]);
+    setOrderSuccessMessage('');
+    setOrderErrorMessage('');
+  };
+
   const fetchMenuItems = useCallback(async () => {
+    if (!selectedHotelId) return;
     setIsLoadingMenu(true);
     try {
       const res = await operationService.getMenus({
-        name: searchKeyword || undefined,
+        hotelId: selectedHotelId,
+        name: searchKeyword.trim() || undefined,
         menuType: categoryFilter === 'ALL' ? undefined : categoryFilter,
         status: 'ACTIVE',
-        pageSize: 50,
+        pageSize: 60,
       });
       setMenuItems(res.content || []);
     } catch (err) {
@@ -93,12 +145,14 @@ export const RoomServiceOrderPage: React.FC = () => {
     } finally {
       setIsLoadingMenu(false);
     }
-  }, [searchKeyword, categoryFilter]);
+  }, [selectedHotelId, searchKeyword, categoryFilter]);
 
   const fetchRecentOrders = useCallback(async () => {
+    if (!selectedHotelId) return;
     setIsLoadingOrders(true);
     try {
       const res = await operationService.getServiceOrders({
+        hotelId: selectedHotelId,
         pageSize: 10,
       });
       setRecentOrders(res.content || []);
@@ -107,66 +161,74 @@ export const RoomServiceOrderPage: React.FC = () => {
     } finally {
       setIsLoadingOrders(false);
     }
-  }, []);
+  }, [selectedHotelId]);
 
   const fetchRooms = useCallback(async () => {
+    if (!selectedHotelId) return;
     setIsLoadingRooms(true);
     try {
-      const res = await bookingService.filter({ size: 100 });
+      const res = await bookingService.filter({ hotelId: selectedHotelId, size: 100 });
       const bookings = res?.result?.content || [];
 
-      // Chỉ lấy các phòng vật lý đã được tạo đơn hàng (đang có booking hợp lệ và đã gán phòng)
       const bookedRoomsMap = new Map<number, BookedRoomOption>();
 
       for (const b of bookings) {
-        if (b.status === 'CANCELLED') continue;
+        if (b.status === 'CANCELLED' || b.hotelId !== selectedHotelId) continue;
 
         for (const detail of b.bookingDetails || []) {
           for (const room of detail.bookingRooms || []) {
             if (
+              room.id &&
               room.roomInstanceId &&
               room.status !== 'CANCELLED' &&
               room.status !== 'CHECKED_OUT'
             ) {
-              const existing = bookedRoomsMap.get(room.roomInstanceId);
-              if (!existing || room.status === 'CHECKED_IN') {
-                bookedRoomsMap.set(room.roomInstanceId, {
-                  id: room.roomInstanceId,
-                  bookingRoomId: room.id,
-                  roomNumber: room.roomNumber || String(room.roomInstanceId),
-                  hotelName: b.hotelName,
-                  roomTypeName: detail.roomTypeName,
-                  bookingId: b.id,
-                  bookingNumber: b.bookingNumber,
-                  guestName: b.guestName || b.guestPhone,
-                  currentStatus: room.status === 'CHECKED_IN' ? 'Đang ở' : 'Đã đặt phòng',
-                });
-              }
+              bookedRoomsMap.set(room.id, {
+                id: room.id,
+                bookingRoomId: room.id,
+                roomInstanceId: room.roomInstanceId,
+                roomNumber: room.roomNumber || String(room.roomInstanceId),
+                hotelId: b.hotelId,
+                hotelName: b.hotelName,
+                roomTypeName: detail.roomTypeName,
+                bookingId: b.id,
+                bookingNumber: b.bookingNumber,
+                guestName: b.guestName || b.guestPhone,
+                currentStatus: room.status === 'CHECKED_IN' ? 'Đang ở' : 'Đã đặt phòng',
+              });
             }
           }
         }
       }
 
-      const activeList = Array.from(bookedRoomsMap.values());
+      const activeList = Array.from(bookedRoomsMap.values()).sort((a, b) => {
+        if (a.currentStatus !== b.currentStatus) {
+          return a.currentStatus === 'Đang ở' ? -1 : 1;
+        }
+        return b.bookingId - a.bookingId;
+      });
       setRoomList(activeList);
       if (activeList.length > 0) {
-        setRoomInstanceId((prev) => (activeList.some((r) => r.id === prev) ? prev : activeList[0].id));
+        setSelectedBookingRoomId((prev) => (activeList.some((r) => r.bookingRoomId === prev) ? prev : activeList[0].bookingRoomId));
       } else {
-        setRoomInstanceId('');
+        setSelectedBookingRoomId('');
       }
     } catch (err) {
       console.error('Failed to load booked rooms:', err);
     } finally {
       setIsLoadingRooms(false);
     }
-  }, []);
+  }, [selectedHotelId]);
 
   const fetchContracts = useCallback(async () => {
+    if (!selectedHotelId) return;
     setIsLoadingContracts(true);
     try {
-      const res = await groupBookingService.filter({ page: 0, pageSize: 100 });
-      const eligible = (res?.result?.content || []).filter((c) =>
-        ['IN_HOUSE', 'ROOMING_LIST_ATTACHED', 'DEPOSIT_PAID'].includes(c.status)
+      const res = await groupBookingService.filter({ hotelId: selectedHotelId, page: 0, pageSize: 100 });
+      const eligible = (res?.result?.content || []).filter(
+        (c) =>
+          c.hotelId === selectedHotelId &&
+          ['IN_HOUSE', 'ROOMING_LIST_ATTACHED', 'DEPOSIT_PAID'].includes(c.status)
       );
       setContractList(eligible);
       if (eligible.length > 0) {
@@ -179,9 +241,10 @@ export const RoomServiceOrderPage: React.FC = () => {
     } finally {
       setIsLoadingContracts(false);
     }
-  }, []);
+  }, [selectedHotelId]);
 
   useEffect(() => {
+    if (!selectedHotelId) return;
     let isMounted = true;
     const init = async () => {
       if (isMounted) {
@@ -192,7 +255,7 @@ export const RoomServiceOrderPage: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [fetchRooms, fetchContracts, fetchMenuItems, fetchRecentOrders]);
+  }, [selectedHotelId, fetchRooms, fetchContracts, fetchMenuItems, fetchRecentOrders]);
 
   const addToCart = (item: MenuResponse) => {
     setCart((prev) => {
@@ -245,7 +308,7 @@ export const RoomServiceOrderPage: React.FC = () => {
       ? `Thuế GTGT (VAT ${vatRates.join('%, ')}%):`
       : 'Thuế GTGT (VAT):';
 
-  const selectedRoom = roomList.find((r) => r.id === roomInstanceId);
+  const selectedRoom = roomList.find((r) => r.bookingRoomId === selectedBookingRoomId);
   const selectedContract = contractList.find((c) => c.id === contractId);
 
   const handleModeChange = (mode: 'ROOM' | 'CONTRACT') => {
@@ -278,7 +341,7 @@ export const RoomServiceOrderPage: React.FC = () => {
           : {
               referenceType: 'BOOKING_ROOM' as const,
               referenceId: selectedRoom!.bookingRoomId,
-              roomInstanceId: Number(roomInstanceId),
+              roomInstanceId: selectedRoom!.roomInstanceId,
               bookingId: selectedRoom!.bookingId,
               paymentMethod,
               items: cart.map((c) => ({
@@ -343,18 +406,61 @@ export const RoomServiceOrderPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-neutral-900 tracking-tight flex items-center gap-2">
-            <BellRing className="w-7 h-7 text-red-600" />
-            Gọi Dịch Vụ Phòng & POS (Room Service Ordering)
-          </h1>
-          <p className="text-sm text-neutral-500 mt-1">
-            Đặt món ăn, đồ uống minibar và dịch vụ phòng — Tự động trừ kho & kết nối hóa đơn Folio
-          </p>
+      {/* Unified Enterprise Header + Bộ chọn Khách sạn */}
+      <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-xl bg-red-50 border border-red-100 flex items-center justify-center shrink-0">
+            <BellRing className="w-6 h-6 text-red-600" />
+          </div>
+          <div>
+            <h1 className="text-xl md:text-2xl font-bold text-neutral-900 tracking-tight">
+              Gọi Dịch Vụ Phòng & POS
+            </h1>
+            <p className="text-sm text-neutral-500 mt-0.5">
+              Đặt món ăn, minibar, dịch vụ phòng hoặc tiệc đoàn — tự động trừ kho & hạch toán Folio theo chi nhánh
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isChainAdmin ? (
+            <div>
+              <label htmlFor="pos-hotel-select" className="block text-[11px] font-bold uppercase tracking-wider text-neutral-500 mb-1">
+                Khách sạn phục vụ
+              </label>
+              <select
+                id="pos-hotel-select"
+                className={hotelSelectStyle}
+                value={selectedHotelId ?? ''}
+                disabled={hotels.length === 0}
+                onChange={(e) => handleHotelChange(Number(e.target.value))}
+              >
+                {hotels.length === 0 ? (
+                  <option value="">Đang tải khách sạn...</option>
+                ) : (
+                  hotels.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          ) : activeHotel ? (
+            <div className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-neutral-50 border border-neutral-200 text-sm">
+              <Building2 className="w-4 h-4 text-red-600 shrink-0" />
+              <span className="font-semibold text-neutral-900">{activeHotel.name}</span>
+            </div>
+          ) : null}
         </div>
       </div>
+
+      {hotelLoadError && (
+        <div role="alert" className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-sm flex items-center gap-2">
+          <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+          {hotelLoadError}
+        </div>
+      )}
 
       {/* Destination Selector: Room Service (Phòng) hoặc Tạo Đơn Tiệc Đoàn (Master Folio) */}
       <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs space-y-4">
@@ -444,36 +550,34 @@ export const RoomServiceOrderPage: React.FC = () => {
 
         {orderMode === 'ROOM' ? (
           <div className="flex flex-wrap items-center gap-4">
-            <div className="text-sm font-semibold text-neutral-800">Thông tin phòng nhận dịch vụ:</div>
-            <div className="w-80">
+            <div className="text-sm font-semibold text-neutral-800 shrink-0">Phòng nhận dịch vụ:</div>
+            <div className="w-full md:w-[28rem]">
               <Select<number | ''>
-                value={roomInstanceId}
-                onChange={(val) => setRoomInstanceId(val ? Number(val) : '')}
-                disabled={isLoadingRooms}
-                placeholder={roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng'}
+                value={selectedBookingRoomId}
+                onChange={(val) => setSelectedBookingRoomId(val ? Number(val) : '')}
+                disabled={isLoadingRooms || !selectedHotelId}
+                placeholder={roomList.length === 0 ? 'Chưa có phòng nào tại khách sạn này' : 'Chọn phòng đã tạo đơn hàng'}
                 options={[
                   {
                     value: '',
-                    label: roomList.length === 0 ? 'Chưa có phòng nào có đơn hàng' : 'Chọn phòng đã tạo đơn hàng',
+                    label: roomList.length === 0 ? 'Chưa có phòng nào tại khách sạn này' : 'Chọn phòng đã tạo đơn hàng',
                     disabled: true,
                   },
                   ...roomList.map((room) => ({
-                    value: room.id,
-                    label: `Phòng ${room.roomNumber} (${room.roomTypeName || 'Tiêu chuẩn'}) - ${room.currentStatus} [${room.bookingNumber}]`,
+                    value: room.bookingRoomId,
+                    label: `Phòng ${room.roomNumber} (${room.roomTypeName || 'Tiêu chuẩn'}) — ${room.currentStatus} [${room.bookingNumber}]`,
                   })),
                 ]}
                 size="lg"
               />
             </div>
             {selectedRoom ? (
-              <div className="text-xs text-neutral-600 bg-neutral-50 px-3.5 py-2 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-3">
+              <div className="text-xs text-neutral-600 bg-neutral-50 px-3.5 py-2.5 rounded-xl border border-neutral-200 flex flex-wrap items-center gap-3">
                 <span>Số phòng: <strong className="text-neutral-900 font-bold">Phòng {selectedRoom.roomNumber}</strong></span>
                 <span>•</span>
-                <span>Đơn hàng: <strong className="text-neutral-900 font-mono font-bold">{selectedRoom.bookingNumber}</strong></span>
+                <span>Booking: <strong className="text-neutral-900 font-mono font-bold">{selectedRoom.bookingNumber}</strong></span>
                 <span>•</span>
-                <span>Khách hàng: <strong className="text-neutral-900">{selectedRoom.guestName}</strong></span>
-                <span>•</span>
-                <span>Khách sạn: <strong className="text-neutral-900">{selectedRoom.hotelName}</strong></span>
+                <span>Khách: <strong className="text-neutral-900">{selectedRoom.guestName}</strong></span>
                 <span>•</span>
                 <span>
                   Trạng thái:{' '}
@@ -483,26 +587,26 @@ export const RoomServiceOrderPage: React.FC = () => {
                 </span>
               </div>
             ) : (
-              roomList.length === 0 && (
-                <span className="text-xs text-amber-600 italic">
-                  Hiện chưa có phòng nào có đơn đặt phòng hợp lệ đang lưu trú để gọi món.
+              roomList.length === 0 && selectedHotelId && (
+                <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                  Chưa có phòng đang ở / đã đặt tại {activeHotel?.name || 'khách sạn này'}.
                 </span>
               )
             )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-4">
-            <div className="text-sm font-semibold text-neutral-800">Hợp đồng đoàn áp dụng:</div>
-            <div className="w-96">
+            <div className="text-sm font-semibold text-neutral-800 shrink-0">Hợp đồng đoàn áp dụng:</div>
+            <div className="w-full md:w-[28rem]">
               <Select<number | ''>
                 value={contractId}
                 onChange={(val) => setContractId(val ? Number(val) : '')}
-                disabled={isLoadingContracts}
-                placeholder={contractList.length === 0 ? 'Chưa có hợp đồng đoàn hoạt động' : 'Chọn hợp đồng đoàn'}
+                disabled={isLoadingContracts || !selectedHotelId}
+                placeholder={contractList.length === 0 ? 'Chưa có hợp đồng đoàn tại khách sạn này' : 'Chọn hợp đồng đoàn'}
                 options={[
                   {
                     value: '',
-                    label: contractList.length === 0 ? 'Chưa có hợp đồng đoàn hoạt động' : 'Chọn hợp đồng đoàn',
+                    label: contractList.length === 0 ? 'Chưa có hợp đồng đoàn tại khách sạn này' : 'Chọn hợp đồng đoàn',
                     disabled: true,
                   },
                   ...contractList.map((c) => ({
@@ -514,7 +618,7 @@ export const RoomServiceOrderPage: React.FC = () => {
               />
             </div>
             {selectedContract ? (
-              <div className="text-xs text-neutral-600 bg-red-50/50 px-3.5 py-2 rounded-xl border border-red-200 flex flex-wrap items-center gap-3">
+              <div className="text-xs text-neutral-600 bg-red-50/50 px-3.5 py-2.5 rounded-xl border border-red-200 flex flex-wrap items-center gap-3">
                 <span>Hợp đồng: <strong className="text-neutral-900 font-mono font-bold">{selectedContract.contractNumber}</strong></span>
                 <span>•</span>
                 <span>Đoàn: <strong className="text-neutral-900">{selectedContract.groupName}</strong></span>
@@ -524,13 +628,11 @@ export const RoomServiceOrderPage: React.FC = () => {
                     <span>Master Folio: <strong className="text-red-700 font-mono font-bold">{selectedContract.masterFolioNumber}</strong></span>
                   </>
                 )}
-                <span>•</span>
-                <span>Khách sạn: <strong className="text-neutral-900">{selectedContract.hotelName || `#${selectedContract.hotelId}`}</strong></span>
               </div>
             ) : (
-              contractList.length === 0 && (
-                <span className="text-xs text-amber-600 italic">
-                  Chưa có hợp đồng đoàn ở trạng thái Đã cọc / Đã gắn danh sách / IN_HOUSE.
+              contractList.length === 0 && selectedHotelId && (
+                <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                  Chưa có hợp đồng đoàn (Đã cọc / Đã gắn danh sách / IN_HOUSE) tại {activeHotel?.name || 'khách sạn này'}.
                 </span>
               )
             )}
@@ -610,49 +712,89 @@ export const RoomServiceOrderPage: React.FC = () => {
                 Không có món hoặc dịch vụ nào trong danh mục này.
               </div>
             ) : (
-              menuItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-white p-4 rounded-2xl border border-neutral-200 hover:border-red-300 hover:shadow-sm transition-all flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex justify-between items-start mb-2">
-                      <span className="text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                        {item.menuType === 'PRODUCT' ? 'F&B / Minibar' : 'Dịch vụ'}
-                      </span>
-                      {item.menuType === 'PRODUCT' ? (
-                        <span
-                          className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${(item.stockQuantity ?? 0) > 0
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-rose-50 text-rose-700'
-                            }`}
-                        >
-                          Còn {(item.stockQuantity ?? 0)}
+              menuItems.map((item) => {
+                const inCartQty = cart.find((c) => c.item.id === item.id)?.quantity ?? 0;
+                const outOfStock = item.menuType === 'PRODUCT' && (item.stockQuantity ?? 0) <= 0;
+                const maxedStock = item.menuType === 'PRODUCT' && inCartQty >= (item.stockQuantity ?? 0);
+                return (
+                  <div
+                    key={item.id}
+                    className={`bg-white p-4 rounded-2xl border transition-all flex flex-col justify-between ${
+                      inCartQty > 0
+                        ? 'border-red-500 ring-1 ring-red-200 shadow-xs'
+                        : 'border-neutral-200 hover:border-red-300 hover:shadow-xs'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex justify-between items-start gap-2 mb-2">
+                        <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
+                          {item.menuType === 'PRODUCT' ? 'F&B / Minibar' : 'Dịch vụ'}
                         </span>
-                      ) : (
-                        <span className="text-[11px] font-medium text-neutral-500 bg-neutral-100 px-1.5 py-0.5 rounded">
-                          Lượt
-                        </span>
+                        <div className="flex items-center gap-1">
+                          {item.vatRate != null && (
+                            <span className="text-[10px] font-semibold text-neutral-500 bg-neutral-100 px-1.5 py-0.5 rounded">
+                              VAT {item.vatRate}%
+                            </span>
+                          )}
+                          {item.menuType === 'PRODUCT' ? (
+                            <span
+                              className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                                (item.stockQuantity ?? 0) > 0
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              Còn {item.stockQuantity ?? 0}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-neutral-600 bg-neutral-100 px-1.5 py-0.5 rounded">
+                              {item.unit || 'Lượt'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <h3 className="font-bold text-neutral-900 text-sm line-clamp-2 min-h-[2.5rem]">{item.name}</h3>
+                      {item.description && (
+                        <p className="text-xs text-neutral-500 mt-1 line-clamp-2">{item.description}</p>
                       )}
                     </div>
-                    <h3 className="font-bold text-neutral-900 text-sm line-clamp-1">{item.name}</h3>
-                    {item.description && (
-                      <p className="text-xs text-neutral-500 mt-1 line-clamp-2">{item.description}</p>
-                    )}
+                    <div className="mt-4 pt-3 border-t border-neutral-100 flex items-center justify-between gap-2">
+                      <span className="font-bold text-red-600 text-base">{formatVND(item.basePrice)}</span>
+                      {inCartQty > 0 ? (
+                        <div className="flex items-center border border-red-300 rounded-xl bg-red-50/60 overflow-hidden">
+                          <button
+                            type="button"
+                            aria-label={`Giảm số lượng ${item.name}`}
+                            onClick={() => updateQuantity(item.id, -1)}
+                            className="px-2.5 py-1.5 hover:bg-red-100 text-red-700 cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="px-2 text-xs font-extrabold text-red-700">{inCartQty}</span>
+                          <button
+                            type="button"
+                            aria-label={`Tăng số lượng ${item.name}`}
+                            onClick={() => updateQuantity(item.id, 1)}
+                            disabled={maxedStock}
+                            className="px-2.5 py-1.5 hover:bg-red-100 text-red-700 cursor-pointer disabled:opacity-30"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <Button
+                          onClick={() => addToCart(item)}
+                          disabled={outOfStock}
+                          className="text-xs py-1.5 px-3 flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Thêm
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-4 pt-3 border-t border-neutral-100 flex items-center justify-between">
-                    <span className="font-bold text-red-600 text-base">{formatVND(item.basePrice)}</span>
-                    <Button
-                      onClick={() => addToCart(item)}
-                      disabled={item.menuType === 'PRODUCT' && (item.stockQuantity ?? 0) <= 0}
-                      className="text-xs py-1.5 px-3 flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Thêm
-                    </Button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -660,15 +802,30 @@ export const RoomServiceOrderPage: React.FC = () => {
         {/* Right Column: Order Cart (1 col wide) */}
         <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-xs flex flex-col justify-between h-fit sticky top-6">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-200 mb-4">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-200 mb-3">
               <h2 className="font-bold text-neutral-900 text-lg flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5 text-red-600" />
-                Đơn dịch vụ phòng
+                {orderMode === 'CONTRACT' ? 'Đơn tiệc đoàn' : 'Đơn dịch vụ phòng'}
               </h2>
-              <span className="text-xs font-semibold px-2 py-0.5 bg-red-50 text-red-700 rounded-full">
-                {cart.length} món
+              <span className="text-xs font-semibold px-2.5 py-0.5 bg-red-50 text-red-700 rounded-full">
+                {cart.reduce((s, c) => s + c.quantity, 0)} phần ({cart.length} loại)
               </span>
             </div>
+
+            {(selectedRoom || selectedContract) && (
+              <div className="mb-3 px-3 py-2 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
+                <span className="truncate font-semibold">
+                  {orderMode === 'CONTRACT' && selectedContract
+                    ? `HĐ ${selectedContract.contractNumber} · ${selectedContract.groupName}`
+                    : selectedRoom
+                      ? `Phòng ${selectedRoom.roomNumber} · ${selectedRoom.bookingNumber}`
+                      : ''}
+                </span>
+                <span className="shrink-0 px-1.5 py-0.5 rounded bg-white border border-neutral-200 font-mono text-[10px] font-bold text-red-700">
+                  {paymentMethod}
+                </span>
+              </div>
+            )}
 
             {cart.length === 0 ? (
               <div className="py-12 text-center text-neutral-400 text-sm">
@@ -737,7 +894,7 @@ export const RoomServiceOrderPage: React.FC = () => {
 
               <Button
                 onClick={() => setIsConfirmOrderModalOpen(true)}
-                disabled={isPlacingOrder || cart.length === 0 || (orderMode === 'ROOM' ? !roomInstanceId : !contractId)}
+                disabled={isPlacingOrder || cart.length === 0 || (orderMode === 'ROOM' ? !selectedBookingRoomId : !contractId)}
                 className="w-full mt-4 flex items-center justify-center gap-2 h-12 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Send className="w-4 h-4" />
@@ -761,12 +918,12 @@ export const RoomServiceOrderPage: React.FC = () => {
           </Button>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto rounded-xl border border-neutral-200">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
-              <tr className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-semibold text-xs uppercase tracking-wider">
+              <tr className="bg-neutral-900 text-white font-bold text-xs uppercase tracking-wider">
                 <th className="py-3 px-4">Mã Đơn</th>
-                <th className="py-3 px-4">Booking / Phòng</th>
+                <th className="py-3 px-4">Hợp đồng / Phòng</th>
                 <th className="py-3 px-4">Các món gọi</th>
                 <th className="py-3 px-4">Tổng tiền (Folio)</th>
                 <th className="py-3 px-4">Trạng thái</th>

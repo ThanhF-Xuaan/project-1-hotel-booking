@@ -490,4 +490,92 @@ class ServiceOrderServiceTest {
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST_DATA);
     }
+
+    @Test
+    @DisplayName("TC_GIT_010: Đơn POST_TO_ROOM cấp BOOKING_ROOM phải đồng bộ DEBIT FOOD_AND_BEVERAGE vào đúng Sub-Folio phòng")
+    void createOrder_BookingRoomPostToRoom_SyncsSubFolioDebit() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        vn.edu.utc.hotel_booking.modules.finance.entity.Folio subFolio = vn.edu.utc.hotel_booking.modules.finance.entity.Folio.builder()
+                .id(77L)
+                .folioNumber("FOL-BK12345678-301")
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(new BigDecimal("10.00"));
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(555L);
+            return so;
+        });
+        when(folioLedgerService.getOrCreateFolio(100L, 20L)).thenReturn(subFolio);
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .orderNumber(so.getOrderNumber())
+                    .referenceType(so.getReferenceType())
+                    .referenceId(so.getReferenceId())
+                    .totalAmount(so.getTotalAmount())
+                    .build();
+        });
+
+        ServiceOrderResponse response = serviceOrderService.createOrder(request);
+
+        assertThat(response.getId()).isEqualTo(555L);
+        verify(folioLedgerService).getOrCreateFolio(100L, 20L);
+        verify(folioLedgerService).postDebit(
+                eq(77L),
+                eq("FOOD_AND_BEVERAGE"),
+                eq("SERVICE_ORDER"),
+                eq(555L),
+                contains("Snack khoai tây Lays"),
+                eq(1),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                eq(new BigDecimal("10.00")),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                eq("POST_TO_ROOM")
+        );
+    }
+
+    @Test
+    @DisplayName("TC_GIT_010: Fail-fast rollback nếu ghi nợ Folio cho đơn POST_TO_ROOM bị lỗi (không nuốt exception)")
+    void createOrder_PostToRoom_FolioFailure_ThrowsAndRollsBack() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        vn.edu.utc.hotel_booking.modules.finance.entity.Folio subFolio = vn.edu.utc.hotel_booking.modules.finance.entity.Folio.builder()
+                .id(77L)
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(BigDecimal.ZERO);
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(556L);
+            return so;
+        });
+        when(folioLedgerService.getOrCreateFolio(100L, 20L)).thenReturn(subFolio);
+        when(folioLedgerService.postDebit(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("DB constraint violation"));
+
+        assertThatThrownBy(() -> serviceOrderService.createOrder(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.FOLIO_SYNC_FAILED);
+    }
 }

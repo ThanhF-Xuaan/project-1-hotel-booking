@@ -1498,7 +1498,8 @@ public class BookingServiceImpl implements BookingService {
         try {
             if (detail != null && booking != null && folioLedgerService != null) {
                 Folio folio = folioLedgerService.getOrCreateFolio(booking.getId(), bookingRoom.getId());
-                if (bookingRoom.getDailyRates() != null) {
+                if (folio != null && bookingRoom.getDailyRates() != null) {
+                    boolean routeRoomRateToMaster = isGroupRoomRateRoutedToMaster(booking);
                     String roomLabel = roomInstance.getRoomNumber() != null
                             ? roomInstance.getRoomNumber()
                             : (detail.getRoomTypeName() != null ? detail.getRoomTypeName() : "");
@@ -1521,12 +1522,48 @@ public class BookingServiceImpl implements BookingService {
                                 vat,
                                 gross
                         );
+                        if (routeRoomRateToMaster && gross.compareTo(BigDecimal.ZERO) > 0) {
+                            folioLedgerService.postCredit(
+                                    folio.getId(),
+                                    "ROUTING_TRANSFER",
+                                    "MASTER_ROUTING_DEFAULT",
+                                    dr.getId(),
+                                    "Định tuyến tiền phòng sang Master Folio (" + dr.getStayDate() + ")",
+                                    gross,
+                                    "INTERNAL_TRANSFER"
+                            );
+                        }
                     }
                 }
             }
         } catch (Exception e) {
             log.error("Failed to initialize Folio ledger upon check-in for bookingRoomId {}: {}", bookingRoom.getId(), e.getMessage());
         }
+    }
+
+    private boolean isGroupRoomRateRoutedToMaster(Booking booking) {
+        if (booking == null || booking.getGroupContract() == null) {
+            return false;
+        }
+        if (masterFolioService == null) {
+            return true;
+        }
+        try {
+            Optional<MasterFolio> mfOpt = masterFolioService.getByContractId(booking.getGroupContract().getId());
+            if (mfOpt.isEmpty() || mfOpt.get().getStatus() == MasterFolioStatus.VOID) {
+                return true;
+            }
+            var rules = masterFolioService.getRoutingRules(mfOpt.get().getId());
+            if (rules != null) {
+                for (var r : rules) {
+                    if (r.getChargeCategory() == ChargeCategory.ROOM_RATE && Boolean.TRUE.equals(r.getIsActive())) {
+                        return r.getRouteTarget() == RoutingTarget.MASTER;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
     }
 
     private void validateBookingAndContractCheckInEligibility(Booking booking, RoomCheckInRequest request) {
@@ -2312,7 +2349,9 @@ public class BookingServiceImpl implements BookingService {
             BigDecimal sum = BigDecimal.ZERO;
             for (PaymentResponse p : settlement.getPaymentHistory()) {
                 String ref = p.getTransactionReference() != null ? p.getTransactionReference() : "";
-                if (!ref.startsWith("Điều chuyển sang Master Folio:") && p.getTotalAmount() != null) {
+                if (!ref.startsWith("Điều chuyển sang Master Folio:")
+                        && !ref.startsWith("Định tuyến tiền phòng sang Master Folio")
+                        && p.getTotalAmount() != null) {
                     sum = sum.add(p.getTotalAmount());
                 }
             }

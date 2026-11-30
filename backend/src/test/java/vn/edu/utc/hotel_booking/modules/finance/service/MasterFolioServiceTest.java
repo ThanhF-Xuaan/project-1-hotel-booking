@@ -511,4 +511,81 @@ class MasterFolioServiceTest {
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.MASTER_FOLIO_ALREADY_CLOSED);
     }
+
+    @Test
+    @DisplayName("TC_GIT_010: Room Service POST_TO_ROOM định tuyến SUB_FOLIO phải cộng 198.000đ vào subFolios.personalDebitAmount và personalBalance")
+    void getMasterFolioByContractId_AggregatesSubFolioServiceOrders() {
+        RoomInstance room301 = RoomInstance.builder().id(301).roomNumber("301").build();
+        BookingRoom br301 = BookingRoom.builder()
+                .id(3010L)
+                .roomInstance(room301)
+                .status(BookingRoomStatus.CHECKED_IN)
+                .dailyRates(List.of(BookingDailyRate.builder()
+                        .id(501L)
+                        .stayDate(LocalDate.of(2026, 12, 1))
+                        .netPrice(new BigDecimal("1000000.00"))
+                        .vatPercent(new BigDecimal("10.00"))
+                        .build()))
+                .charges(List.of())
+                .build();
+        BookingDetail detail = BookingDetail.builder()
+                .id(601L)
+                .roomTypeName("Deluxe Room")
+                .bookingRooms(List.of(br301))
+                .build();
+        Booking groupBooking = Booking.builder()
+                .id(701L)
+                .bookingNumber("BK-GROUP-301")
+                .serviceFeeRate(new BigDecimal("5.00"))
+                .bookingGuest(BookingGuest.builder().fullName("Lê Phương Thảo").build())
+                .bookingDetails(List.of(detail))
+                .build();
+
+        ServiceOrderResponse roomServiceOrder = ServiceOrderResponse.builder()
+                .id(801L)
+                .orderNumber("SO-301-198K")
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(3010L)
+                .roomNumber("301")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .issuedAt(OffsetDateTime.now())
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(901L)
+                        .itemType("PRODUCT")
+                        .itemName("Phở Bò + Nước cam")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("180000.00"))
+                        .subtotal(new BigDecimal("180000.00"))
+                        .serviceFeeRate(new BigDecimal("5.00"))
+                        .serviceFeeAmount(new BigDecimal("9000.00"))
+                        .vatRate(new BigDecimal("4.76"))
+                        .vatAmount(new BigDecimal("9000.00"))
+                        .totalAmount(new BigDecimal("198000.00"))
+                        .build()))
+                .build();
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(List.of(
+                BillingRoutingRule.builder().chargeCategory(ChargeCategory.ROOM_RATE).routeTarget(RoutingTarget.MASTER).isActive(true).build()
+        ));
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(List.of());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+        when(serviceOrderService.getOrdersByBookingId(701L)).thenReturn(List.of(roomServiceOrder));
+        when(folioLedgerService.getPersonalPaidAmountByBookingRoomId(3010L)).thenReturn(BigDecimal.ZERO);
+        when(masterFolioRepository.save(any(MasterFolio.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(1L)).thenReturn(List.of());
+
+        MasterFolioResponse response = masterFolioService.getMasterFolioByContractId(100L);
+
+        assertThat(response.getSubFolios()).hasSize(1);
+        var sub301 = response.getSubFolios().get(0);
+        assertThat(sub301.getRoomNumber()).isEqualTo("301");
+        assertThat(sub301.getCoveredByMasterAmount()).isEqualByComparingTo("1155000.00");
+        assertThat(sub301.getPersonalDebitAmount()).isEqualByComparingTo("198000.00");
+        assertThat(sub301.getPersonalPaidAmount()).isEqualByComparingTo("0.00");
+        assertThat(sub301.getPersonalBalance()).isEqualByComparingTo("198000.00");
+        // Master Folio KHÔNG cộng khoản cá nhân 198.000đ của phòng 301
+        assertThat(response.getTotalAmount()).isEqualByComparingTo("1155000.00");
+    }
 }

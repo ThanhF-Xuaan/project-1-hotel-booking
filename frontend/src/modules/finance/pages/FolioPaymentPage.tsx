@@ -39,6 +39,7 @@ import type {
   PaymentPurpose,
   GatewayMethod,
   PaymentUrlResponse,
+  FolioResponse,
 } from '../types/finance.types';
 import type { BookingResponse, BookingStatus } from '../../booking/types/booking.types';
 
@@ -66,6 +67,7 @@ export const FolioPaymentPage: React.FC = () => {
   const [currentBooking, setCurrentBooking] = useState<BookingResponse | null>(null);
   const [payments, setPayments] = useState<PaymentResponse[]>([]);
   const [invoice, setInvoice] = useState<InvoiceResponse | null>(null);
+  const [folioLedger, setFolioLedger] = useState<FolioResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -157,6 +159,7 @@ export const FolioPaymentPage: React.FC = () => {
       // Xóa hóa đơn/giao dịch cũ ngay khi chuyển phòng để tránh nhấp nháy dữ liệu lệch
       setInvoice(null);
       setPayments([]);
+      setFolioLedger(null);
     }
 
     try {
@@ -207,16 +210,18 @@ export const FolioPaymentPage: React.FC = () => {
         setBookingNumberInput(booking.bookingNumber);
         setCurrentBooking(booking);
 
-        // Load payments & invoice song song cho đúng booking đang chọn
-        const [pRes, invRes] = await Promise.all([
+        // Load payments, invoice & live Folio ledger song song cho đúng booking đang chọn
+        const [pRes, invRes, folioRes] = await Promise.all([
           financeService.getPaymentsByBookingId(booking.id).catch(() => null),
           financeService.getInvoiceByBookingId(booking.id).catch(() => null),
+          financeService.getFolioByBookingId(booking.id).catch(() => null),
         ]);
 
         if (activeFolioRequestIdRef.current !== requestId) return;
 
         setPayments(pRes?.result || []);
         setInvoice(invRes?.result || null);
+        setFolioLedger(folioRes?.result || null);
       } else {
         setErrorMessage(
           `Không tìm thấy đơn đặt phòng với mã booking "${cleanInput}". Vui lòng kiểm tra lại mã đơn.`
@@ -224,6 +229,7 @@ export const FolioPaymentPage: React.FC = () => {
         setCurrentBooking(null);
         setPayments([]);
         setInvoice(null);
+        setFolioLedger(null);
       }
     } catch (err: unknown) {
       if (activeFolioRequestIdRef.current !== requestId) return;
@@ -236,6 +242,7 @@ export const FolioPaymentPage: React.FC = () => {
       setCurrentBooking(null);
       setPayments([]);
       setInvoice(null);
+      setFolioLedger(null);
     } finally {
       if (activeFolioRequestIdRef.current === requestId) {
         setIsLoading(false);
@@ -560,15 +567,24 @@ export const FolioPaymentPage: React.FC = () => {
   };
 
   const totalCharges =
-    invoice && Number(invoice.grandTotal) > 0
-      ? Number(invoice.grandTotal)
-      : currentBooking
-        ? Number(currentBooking.totalAmount)
-        : 0;
-  const totalPaid = payments
-    .filter((p) => p.status === 'SUCCESS')
-    .reduce((sum, p) => sum + Number(p.totalAmount), 0);
-  const balanceDue = Math.max(0, totalCharges - totalPaid);
+    folioLedger && Number(folioLedger.totalDebits) > 0
+      ? Number(folioLedger.totalDebits)
+      : invoice && Number(invoice.grandTotal) > 0
+        ? Number(invoice.grandTotal)
+        : currentBooking
+          ? Number(currentBooking.totalAmount)
+          : 0;
+  const totalPaid =
+    folioLedger && Number(folioLedger.totalCredits) >= 0 && payments.length === 0
+      ? Number(folioLedger.totalCredits)
+      : payments
+          .filter((p) => p.status === 'SUCCESS')
+          .reduce((sum, p) => sum + Number(p.totalAmount), 0);
+  const coveredByMaster = Number(folioLedger?.coveredByMasterFolioAmount || 0);
+  const balanceDue =
+    coveredByMaster > 0 && folioLedger?.personalBalance !== undefined
+      ? Math.max(0, Number(folioLedger.personalBalance))
+      : Math.max(0, totalCharges - totalPaid);
 
   const handleOpenPaymentModal = () => {
     if (!currentBooking) return;
@@ -1213,20 +1229,78 @@ export const FolioPaymentPage: React.FC = () => {
 
             <div className="bg-white p-5 rounded-2xl border border-neutral-200 shadow-xs">
               <span className="text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                Còn lại cần thu (Balance Due)
+                {coveredByMaster > 0 ? 'Dư nợ khách lẻ (Sub-Folio)' : 'Còn lại cần thu (Balance Due)'}
               </span>
               <p className={`text-2xl font-bold mt-1 ${balanceDue > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
                 {formatCurrency(Math.max(0, balanceDue))}
               </p>
               <span className="text-xs text-neutral-400 mt-1 block">
-                {balanceDue < 0
-                  ? `Đã thanh toán đủ (dư thu ${formatCurrency(Math.abs(balanceDue))})`
-                  : balanceDue === 0
-                    ? 'Đã quyết toán toàn bộ'
-                    : 'Chưa tất toán'}
+                {coveredByMaster > 0
+                  ? `Công ty gánh (Master): ${formatCurrency(coveredByMaster)}`
+                  : balanceDue < 0
+                    ? `Đã thanh toán đủ (dư thu ${formatCurrency(Math.abs(balanceDue))})`
+                    : balanceDue === 0
+                      ? 'Đã quyết toán toàn bộ'
+                      : 'Chưa tất toán'}
               </span>
             </div>
           </div>
+
+          {folioLedger && folioLedger.debits && folioLedger.debits.length > 0 && (
+            <div className="bg-white rounded-2xl border border-neutral-200 shadow-xs overflow-hidden">
+              <div className="px-6 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2 bg-neutral-50/70">
+                <div>
+                  <h3 className="text-sm font-bold text-neutral-900">
+                    Sổ cái chi tiêu thời gian thực (Folio Running Ledger)
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    Bao gồm tiền phòng, phụ thu và các đơn Room Service ghi nợ phòng (POST_TO_ROOM)
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-neutral-700">
+                  Tổng ghi nợ: <strong className="text-red-600">{formatCurrency(Number(folioLedger.totalDebits))}</strong>
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
+                    <tr>
+                      <th className="py-2.5 px-4 font-semibold">Loại</th>
+                      <th className="py-2.5 px-4 font-semibold">Phòng</th>
+                      <th className="py-2.5 px-4 font-semibold">Mô tả chi phí</th>
+                      <th className="py-2.5 px-4 font-semibold text-center">SL</th>
+                      <th className="py-2.5 px-4 font-semibold text-center">Định tuyến</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Thành tiền</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {folioLedger.debits.map((item, idx) => (
+                      <tr key={`${item.lineType}-${item.referenceId ?? idx}`} className="hover:bg-neutral-50/70">
+                        <td className="py-2.5 px-4 font-mono font-semibold text-neutral-700">{item.lineType}</td>
+                        <td className="py-2.5 px-4 font-mono text-neutral-900">{item.roomNumber || '-'}</td>
+                        <td className="py-2.5 px-4 text-neutral-800">{item.description}</td>
+                        <td className="py-2.5 px-4 text-center text-neutral-600">{item.quantity}</td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              item.coveredByMasterFolio
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {item.coveredByMasterFolio ? 'MASTER FOLIO' : 'SUB-FOLIO'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-bold text-neutral-900">
+                          {formatCurrency(Number(item.totalAmount))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* ACTION BUTTONS */}
           <div className="flex flex-wrap gap-3">

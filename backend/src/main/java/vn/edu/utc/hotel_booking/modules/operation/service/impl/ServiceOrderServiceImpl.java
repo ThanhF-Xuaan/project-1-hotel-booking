@@ -457,7 +457,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
 
     private void syncServiceOrderToFolio(ServiceOrder order) {
-        if (order == null || order.getStatus() == ServiceOrderStatus.CANCELLED) {
+        if (order == null || order.getStatus() == ServiceOrderStatus.CANCELLED
+                || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN) {
             return;
         }
         if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT
@@ -488,61 +489,67 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         }
         // Chỉ ghi nợ (DEBIT) vào Folio nếu ghi nợ phòng (POST_TO_ROOM) hoặc đã thanh toán (PAID)
         // Không ghi nợ nếu là khách online chọn VNPay nhưng chưa thanh toán (UNPAID)
-        boolean shouldPostToFolio = order.getPaymentMethod() == ServiceOrderPaymentMethod.POST_TO_ROOM
+        boolean isPostToRoom = order.getPaymentMethod() == ServiceOrderPaymentMethod.POST_TO_ROOM;
+        boolean shouldPostToFolio = isPostToRoom
                 || order.getPaymentStatus() == ServiceOrderPaymentStatus.PAID;
         if (!shouldPostToFolio) {
             return;
         }
 
         try {
-            Long bookingId = null;
-            Long bookingRoomId = null;
+            long[] scope = resolveBookingAndRoomScope(order);
+            Long bookingId = scope[0] > 0 ? scope[0] : null;
+            Long bookingRoomId = scope[1] > 0 ? scope[1] : null;
 
-            if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM && order.getReferenceId() != null) {
-                bookingRoomId = order.getReferenceId();
-                try {
-                    BookingRoom br = bookingLookupService.getBookingRoomEntityById(bookingRoomId);
-                    if (br != null && br.getBookingDetail() != null && br.getBookingDetail().getBooking() != null) {
-                        bookingId = br.getBookingDetail().getBooking().getId();
-                    }
-                } catch (Exception ignored) {
+            if (bookingId == null) {
+                if (isPostToRoom) {
+                    throw new AppException(ErrorCode.FOLIO_SYNC_FAILED,
+                            "Không xác định được Booking/Phòng để ghi nợ Folio cho đơn " + order.getOrderNumber());
                 }
-            } else if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING && order.getReferenceId() != null) {
-                bookingId = order.getReferenceId();
+                return;
             }
 
-            if (bookingId != null) {
-                Folio folio = folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId);
-                if (folio != null) {
-                    String itemSummary = (order.getDetails() != null && !order.getDetails().isEmpty())
-                            ? order.getDetails().get(0).getItemName() + (order.getDetails().size() > 1 ? " (+" + (order.getDetails().size() - 1) + " món)" : "")
-                            : "Dịch vụ/Sản phẩm";
-                    String desc = order.getOrderNumber() + ": " + itemSummary;
+            Folio folio = folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId);
+            if (folio != null) {
+                String itemSummary = (order.getDetails() != null && !order.getDetails().isEmpty())
+                        ? order.getDetails().get(0).getItemName() + (order.getDetails().size() > 1 ? " (+" + (order.getDetails().size() - 1) + " món)" : "")
+                        : "Dịch vụ/Sản phẩm";
+                String rawDesc = order.getOrderNumber() + ": " + itemSummary;
+                String desc = rawDesc.length() > 255 ? rawDesc.substring(0, 252) + "..." : rawDesc;
 
-                    folioLedgerService.postDebit(
-                            folio.getId(),
-                            "SERVICE_ORDER",
-                            "SERVICE_ORDER",
-                            order.getId(),
-                            desc,
-                            1,
-                            order.getSubTotal(),
-                            order.getSubTotal(),
-                            order.getServiceFeeRate(),
-                            order.getServiceFeeAmount(),
-                            BigDecimal.ZERO,
-                            order.getVatAmount(),
-                            order.getTotalAmount()
-                    );
-                }
+                folioLedgerService.postDebit(
+                        folio.getId(),
+                        resolveFolioCategory(order),
+                        "SERVICE_ORDER",
+                        order.getId(),
+                        desc,
+                        1,
+                        order.getSubTotal(),
+                        order.getSubTotal(),
+                        order.getServiceFeeRate(),
+                        order.getServiceFeeAmount(),
+                        resolveEffectiveVatRate(order),
+                        order.getVatAmount(),
+                        order.getTotalAmount(),
+                        order.getPaymentMethod() != null ? order.getPaymentMethod().name() : null
+                );
             }
+        } catch (AppException ex) {
+            if (isPostToRoom) {
+                throw ex;
+            }
+            log.warn("Không thể đồng bộ ServiceOrder ID {} vào Folio Ledger: {}", order.getId(), ex.getMessage());
         } catch (Exception e) {
+            if (isPostToRoom) {
+                throw new AppException(ErrorCode.FOLIO_SYNC_FAILED,
+                        "Không thể ghi nợ đơn dịch vụ #" + order.getOrderNumber() + " vào Folio phòng: " + e.getMessage());
+            }
             log.warn("Không thể đồng bộ ServiceOrder ID {} vào Folio Ledger: {}", order.getId(), e.getMessage());
         }
     }
 
     private void voidServiceOrderOnFolio(ServiceOrder order) {
-        if (order == null) {
+        if (order == null || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN) {
             return;
         }
         if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT
@@ -569,21 +576,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             return;
         }
         try {
-            Long bookingId = null;
-            Long bookingRoomId = null;
-
-            if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM && order.getReferenceId() != null) {
-                bookingRoomId = order.getReferenceId();
-                try {
-                    BookingRoom br = bookingLookupService.getBookingRoomEntityById(bookingRoomId);
-                    if (br != null && br.getBookingDetail() != null && br.getBookingDetail().getBooking() != null) {
-                        bookingId = br.getBookingDetail().getBooking().getId();
-                    }
-                } catch (Exception ignored) {
-                }
-            } else if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING && order.getReferenceId() != null) {
-                bookingId = order.getReferenceId();
-            }
+            long[] scope = resolveBookingAndRoomScope(order);
+            Long bookingId = scope[0] > 0 ? scope[0] : null;
+            Long bookingRoomId = scope[1] > 0 ? scope[1] : null;
 
             if (bookingId != null) {
                 Folio folio = folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId);
@@ -601,6 +596,71 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         } catch (Exception e) {
             log.warn("Không thể hoàn trả ServiceOrder ID {} trên Folio Ledger: {}", order.getId(), e.getMessage());
         }
+    }
+
+    /**
+     * Trả về mảng [bookingId, bookingRoomId] (0L nếu không xác định).
+     */
+    private long[] resolveBookingAndRoomScope(ServiceOrder order) {
+        long bookingId = 0L;
+        long bookingRoomId = 0L;
+        if (order == null || order.getReferenceType() == null || order.getReferenceId() == null) {
+            return new long[]{0L, 0L};
+        }
+        if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM) {
+            bookingRoomId = order.getReferenceId();
+            try {
+                BookingRoom br = bookingLookupService.getBookingRoomEntityById(bookingRoomId);
+                if (br != null && br.getBookingDetail() != null && br.getBookingDetail().getBooking() != null) {
+                    bookingId = br.getBookingDetail().getBooking().getId();
+                }
+            } catch (Exception ignored) {
+            }
+        } else if (order.getReferenceType() == ServiceOrderReferenceType.BOOKING) {
+            bookingId = order.getReferenceId();
+        } else if (order.getReferenceType() == ServiceOrderReferenceType.STAY_GUEST) {
+            try {
+                StayGuest sg = stayGuestService.getEntityById(order.getReferenceId());
+                if (sg != null && sg.getBookingRoom() != null) {
+                    if (sg.getBookingRoom().getId() != null) {
+                        bookingRoomId = sg.getBookingRoom().getId();
+                    }
+                    if (sg.getBookingRoom().getBookingDetail() != null
+                            && sg.getBookingRoom().getBookingDetail().getBooking() != null) {
+                        bookingId = sg.getBookingRoom().getBookingDetail().getBooking().getId();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return new long[]{bookingId, bookingRoomId};
+    }
+
+    private String resolveFolioCategory(ServiceOrder order) {
+        if (order == null || order.getDetails() == null || order.getDetails().isEmpty()) {
+            return "FOOD_AND_BEVERAGE";
+        }
+        boolean hasProduct = order.getDetails().stream()
+                .anyMatch(d -> "PRODUCT".equalsIgnoreCase(d.getItemType()));
+        if (hasProduct) {
+            return "FOOD_AND_BEVERAGE";
+        }
+        return "SERVICE";
+    }
+
+    private BigDecimal resolveEffectiveVatRate(ServiceOrder order) {
+        if (order == null || order.getVatAmount() == null || order.getVatAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal sub = order.getSubTotal() != null ? order.getSubTotal() : BigDecimal.ZERO;
+        BigDecimal sf = order.getServiceFeeAmount() != null ? order.getServiceFeeAmount() : BigDecimal.ZERO;
+        BigDecimal taxable = sub.add(sf);
+        if (taxable.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return order.getVatAmount()
+                .multiply(BigDecimal.valueOf(100))
+                .divide(taxable, 2, RoundingMode.HALF_UP);
     }
 }
 

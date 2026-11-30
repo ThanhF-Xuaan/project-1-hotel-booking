@@ -66,6 +66,13 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
         }
 
         String folioNumber = "FOL-" + booking.getBookingNumber() + "-" + roomSuffix;
+        if (folioRepository.findByFolioNumber(folioNumber).isPresent()) {
+            String disambiguator = bookingRoomId != null ? String.valueOf(bookingRoomId) : String.valueOf(System.currentTimeMillis());
+            folioNumber = folioNumber + "-" + disambiguator;
+            if (folioRepository.findByFolioNumber(folioNumber).isPresent()) {
+                folioNumber = folioNumber + "-" + System.currentTimeMillis();
+            }
+        }
 
         Folio folio = Folio.builder()
                 .booking(booking)
@@ -108,7 +115,8 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
             BigDecimal serviceFeeAmount,
             BigDecimal vatRate,
             BigDecimal vatAmount,
-            BigDecimal totalAmount
+            BigDecimal totalAmount,
+            String paymentMethod
     ) {
         Folio folio = folioRepository.findById(folioId)
                 .orElseThrow(() -> new IllegalArgumentException("Folio không tồn tại với ID: " + folioId));
@@ -127,6 +135,9 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                 tx.setVatRate(vatRate != null ? vatRate : BigDecimal.ZERO);
                 tx.setVatAmount(vatAmount != null ? vatAmount : BigDecimal.ZERO);
                 tx.setAmount(totalAmount != null ? totalAmount : BigDecimal.ZERO);
+                if (paymentMethod != null) {
+                    tx.setPaymentMethod(paymentMethod);
+                }
                 tx = folioTransactionRepository.save(tx);
                 recalculateBalance(folioId);
                 return tx;
@@ -148,6 +159,7 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                 .vatRate(vatRate != null ? vatRate : BigDecimal.ZERO)
                 .vatAmount(vatAmount != null ? vatAmount : BigDecimal.ZERO)
                 .amount(totalAmount != null ? totalAmount : BigDecimal.ZERO)
+                .paymentMethod(paymentMethod)
                 .postedAt(OffsetDateTime.now())
                 .postedBy("SYSTEM")
                 .build();
@@ -218,6 +230,7 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
         Folio folio = folioRepository.findById(folioId)
                 .orElseThrow(() -> new IllegalArgumentException("Folio không tồn tại với ID: " + folioId));
 
+        folioTransactionRepository.flush();
         List<FolioTransaction> transactions = folioTransactionRepository.findByFolioIdOrderByPostedAtAsc(folioId);
 
         BigDecimal totalDebits = BigDecimal.ZERO;
@@ -299,6 +312,9 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                     totalServiceCharges = totalServiceCharges.add(tx.getAmount());
                 }
             } else if ("CREDIT".equalsIgnoreCase(tx.getTransactionType())) {
+                if (isInternalRoutingTransfer(tx)) {
+                    continue;
+                }
                 PaymentMethod pm = PaymentMethod.CASH;
                 if (tx.getPaymentMethod() != null) {
                     try {
@@ -397,6 +413,40 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                 .filter(java.util.Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return totalBalance.compareTo(BigDecimal.ZERO) > 0 ? totalBalance : BigDecimal.ZERO;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BigDecimal getPersonalPaidAmountByBookingRoomId(Long bookingRoomId) {
+        if (bookingRoomId == null) {
+            return BigDecimal.ZERO;
+        }
+        Optional<Folio> folioOpt = folioRepository.findByBookingRoomId(bookingRoomId);
+        if (folioOpt.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        List<FolioTransaction> transactions = folioTransactionRepository.findByFolioIdOrderByPostedAtAsc(folioOpt.get().getId());
+        BigDecimal totalPaid = BigDecimal.ZERO;
+        for (FolioTransaction tx : transactions) {
+            if ("CREDIT".equalsIgnoreCase(tx.getTransactionType()) && !isInternalRoutingTransfer(tx) && tx.getAmount() != null) {
+                totalPaid = totalPaid.add(tx.getAmount());
+            }
+        }
+        return totalPaid;
+    }
+
+    private boolean isInternalRoutingTransfer(FolioTransaction tx) {
+        if (tx == null) {
+            return false;
+        }
+        if ("INTERNAL_TRANSFER".equalsIgnoreCase(tx.getPaymentMethod())
+                || "ROUTING_TRANSFER".equalsIgnoreCase(tx.getCategory())
+                || "MASTER_ROUTING".equalsIgnoreCase(tx.getSourceType())
+                || "MASTER_ROUTING_DEFAULT".equalsIgnoreCase(tx.getSourceType())) {
+            return true;
+        }
+        String desc = tx.getDescription() != null ? tx.getDescription() : "";
+        return desc.startsWith("Điều chuyển sang Master Folio:") || desc.startsWith("Định tuyến tiền phòng sang Master Folio");
     }
 }
 
