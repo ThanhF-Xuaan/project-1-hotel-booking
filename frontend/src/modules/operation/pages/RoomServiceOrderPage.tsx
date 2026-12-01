@@ -49,6 +49,87 @@ export interface BookedRoomOption {
 
 type HotelOption = { id: number; name: string };
 
+interface QuantityStepperInputProps {
+  value: number;
+  max?: number;
+  ariaLabel: string;
+  onCommit: (nextQuantity: number) => void;
+  className?: string;
+}
+
+/**
+ * Allows direct integer entry alongside +/- stepper buttons without fighting backspace edits.
+ */
+const QuantityStepperInput: React.FC<QuantityStepperInputProps> = ({
+  value,
+  max,
+  ariaLabel,
+  onCommit,
+  className = '',
+}) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    setDraft(String(value));
+    setIsFocused(true);
+    e.currentTarget.select();
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const digitsOnly = e.target.value.replace(/\D/g, '');
+    if (digitsOnly === '') {
+      setDraft('');
+      return;
+    }
+    const parsed = Number.parseInt(digitsOnly, 10);
+    if (Number.isNaN(parsed)) {
+      return;
+    }
+    const clamped = max !== undefined ? Math.min(parsed, max) : parsed;
+    setDraft(clamped > 0 ? String(clamped) : '');
+    if (clamped >= 1) {
+      onCommit(clamped);
+    }
+  };
+
+  const handleBlur = () => {
+    const parsed = Number.parseInt(draft, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1) {
+      const clamped = max !== undefined ? Math.min(parsed, max) : parsed;
+      if (clamped >= 1) {
+        onCommit(clamped);
+      }
+    }
+    setIsFocused(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.currentTarget.blur();
+    } else if (e.key === 'Escape') {
+      setDraft(String(value));
+      setIsFocused(false);
+      e.currentTarget.blur();
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      aria-label={ariaLabel}
+      value={isFocused ? draft : String(value)}
+      onFocus={handleFocus}
+      onChange={handleChange}
+      onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
+      className={`w-10 text-center text-xs bg-transparent focus:outline-none focus:bg-white/90 ${className}`}
+    />
+  );
+};
+
 const hotelSelectStyle =
   'w-full sm:w-72 h-10 md:h-12 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-900 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-red-600';
 
@@ -280,6 +361,19 @@ export const RoomServiceOrderPage: React.FC = () => {
           return c;
         })
         .filter(Boolean) as { item: MenuResponse; quantity: number }[]
+    );
+  };
+
+  const setQuantity = (itemId: number, nextQuantity: number) => {
+    setCart((prev) =>
+      prev.map((c) => {
+        if (c.item.id !== itemId) return c;
+        const maxQty =
+          c.item.menuType === 'PRODUCT' ? Math.max(1, c.item.stockQuantity ?? 1) : undefined;
+        const normalized = Math.max(1, Math.floor(nextQuantity));
+        const clamped = maxQty !== undefined ? Math.min(normalized, maxQty) : normalized;
+        return { ...c, quantity: clamped };
+      })
     );
   };
 
@@ -770,7 +864,17 @@ export const RoomServiceOrderPage: React.FC = () => {
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="px-2 text-xs font-extrabold text-red-700">{inCartQty}</span>
+                          <QuantityStepperInput
+                            value={inCartQty}
+                            max={
+                              item.menuType === 'PRODUCT'
+                                ? Math.max(1, item.stockQuantity ?? 1)
+                                : undefined
+                            }
+                            ariaLabel={`Số lượng ${item.name}`}
+                            onCommit={(nextQty) => setQuantity(item.id, nextQty)}
+                            className="font-extrabold text-red-700 py-1"
+                          />
                           <button
                             type="button"
                             aria-label={`Tăng số lượng ${item.name}`}
@@ -845,23 +949,39 @@ export const RoomServiceOrderPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <div className="flex items-center border border-neutral-300 rounded-lg bg-white overflow-hidden">
                         <button
+                          type="button"
+                          aria-label={`Giảm số lượng ${c.item.name} trong giỏ`}
                           onClick={() => updateQuantity(c.item.id, -1)}
-                          className="p-1 hover:bg-neutral-100 text-neutral-600"
+                          className="p-1.5 hover:bg-neutral-100 text-neutral-600 cursor-pointer"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
-                        <span className="px-2 text-xs font-bold text-neutral-900">{c.quantity}</span>
+                        <QuantityStepperInput
+                          value={c.quantity}
+                          max={
+                            c.item.menuType === 'PRODUCT'
+                              ? Math.max(1, c.item.stockQuantity ?? 1)
+                              : undefined
+                          }
+                          ariaLabel={`Nhập số lượng ${c.item.name}`}
+                          onCommit={(nextQty) => setQuantity(c.item.id, nextQty)}
+                          className="font-bold text-neutral-900 py-1"
+                        />
                         <button
+                          type="button"
+                          aria-label={`Tăng số lượng ${c.item.name} trong giỏ`}
                           onClick={() => updateQuantity(c.item.id, 1)}
                           disabled={c.item.menuType === 'PRODUCT' && c.quantity >= (c.item.stockQuantity ?? 0)}
-                          className="p-1 hover:bg-neutral-100 text-neutral-600 disabled:opacity-30"
+                          className="p-1.5 hover:bg-neutral-100 text-neutral-600 cursor-pointer disabled:opacity-30"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
                       </div>
                       <button
+                        type="button"
+                        aria-label={`Xóa ${c.item.name} khỏi giỏ`}
                         onClick={() => removeFromCart(c.item.id)}
-                        className="text-neutral-400 hover:text-red-600 p-1"
+                        className="text-neutral-400 hover:text-red-600 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

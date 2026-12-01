@@ -29,6 +29,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderSearch
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.*;
 import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
+import vn.edu.utc.hotel_booking.modules.operation.event.RoomServiceOrderPostedEvent;
 import vn.edu.utc.hotel_booking.modules.operation.mapper.OperationMapper;
 import vn.edu.utc.hotel_booking.modules.operation.repository.ServiceOrderRepository;
 import vn.edu.utc.hotel_booking.modules.operation.service.MenuService;
@@ -534,6 +535,15 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         order.getPaymentMethod() != null ? order.getPaymentMethod().name() : null
                 );
             }
+            if (isPostToRoom && eventPublisher != null) {
+                eventPublisher.publishEvent(new RoomServiceOrderPostedEvent(
+                        RoomServiceOrderPostedEvent.Phase.CREATED,
+                        bookingId,
+                        bookingRoomId,
+                        order.getId(),
+                        order.getOrderNumber()
+                ));
+            }
         } catch (AppException ex) {
             if (isPostToRoom) {
                 throw ex;
@@ -591,6 +601,15 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                             "Hủy đơn dịch vụ: " + order.getOrderNumber(),
                             order.getTotalAmount()
                     );
+                }
+                if (order.getPaymentMethod() == ServiceOrderPaymentMethod.POST_TO_ROOM && eventPublisher != null) {
+                    eventPublisher.publishEvent(new RoomServiceOrderPostedEvent(
+                            RoomServiceOrderPostedEvent.Phase.CANCELLED,
+                            bookingId,
+                            bookingRoomId,
+                            order.getId(),
+                            order.getOrderNumber()
+                    ));
                 }
             }
         } catch (Exception e) {

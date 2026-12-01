@@ -57,6 +57,7 @@ export const RoutingAdjustmentModal: React.FC<RoutingAdjustmentModalProps> = ({
     try {
       setIsSubmitting(true);
       const res = await masterFolioService.adjustRouting(masterFolioId, {
+        bookingRoomId: item.bookingRoomId,
         referenceId: item.referenceId,
         itemType: item.itemType,
         chargeCategory,

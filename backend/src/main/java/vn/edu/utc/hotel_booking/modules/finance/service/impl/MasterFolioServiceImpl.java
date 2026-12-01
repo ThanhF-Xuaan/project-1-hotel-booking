@@ -34,6 +34,7 @@ import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentMeth
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType;
 import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
+import vn.edu.utc.hotel_booking.modules.operation.event.RoomServiceOrderPostedEvent;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
 
 import java.math.BigDecimal;
@@ -224,18 +225,19 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         Optional<BillingRoutingRule> existing = billingRoutingRuleRepository
                 .findByMasterFolioIdAndChargeCategoryAndIsActiveTrue(masterFolioId, request.getChargeCategory());
 
+        BigDecimal normalizedCap = request.getRouteTarget() == RoutingTarget.MASTER ? request.getMaxCoveredAmount() : null;
         BillingRoutingRule rule;
         if (existing.isPresent()) {
             rule = existing.get();
             rule.setRouteTarget(request.getRouteTarget());
-            rule.setMaxCoveredAmount(request.getMaxCoveredAmount());
+            rule.setMaxCoveredAmount(normalizedCap);
             rule.setIsActive(request.getIsActive() != null ? request.getIsActive() : true);
         } else {
             rule = BillingRoutingRule.builder()
                     .masterFolio(masterFolio)
                     .chargeCategory(request.getChargeCategory())
                     .routeTarget(request.getRouteTarget())
-                    .maxCoveredAmount(request.getMaxCoveredAmount())
+                    .maxCoveredAmount(normalizedCap)
                     .isActive(request.getIsActive() != null ? request.getIsActive() : true)
                     .build();
         }
@@ -271,7 +273,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         }
 
         rule.setRouteTarget(request.getRouteTarget());
-        rule.setMaxCoveredAmount(request.getMaxCoveredAmount());
+        rule.setMaxCoveredAmount(request.getRouteTarget() == RoutingTarget.MASTER ? request.getMaxCoveredAmount() : null);
         if (request.getIsActive() != null) {
             rule.setIsActive(request.getIsActive());
         }
@@ -570,6 +572,94 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         }
     }
 
+    @EventListener
+    @Transactional
+    public void onRoomServiceOrderPostedEvent(RoomServiceOrderPostedEvent event) {
+        if (event == null || event.bookingId() == null) {
+            return;
+        }
+        Booking booking;
+        try {
+            booking = bookingLookupService.getBookingEntityById(event.bookingId());
+        } catch (Exception e) {
+            return;
+        }
+        if (booking == null || booking.getGroupContract() == null) {
+            return;
+        }
+        Optional<MasterFolio> mfOpt = masterFolioRepository.findByContractId(booking.getGroupContract().getId());
+        if (mfOpt.isEmpty()) {
+            return;
+        }
+        MasterFolio masterFolio = mfOpt.get();
+        if (masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
+            return;
+        }
+
+        if (event.phase() == RoomServiceOrderPostedEvent.Phase.CANCELLED && event.serviceOrderId() != null) {
+            try {
+                ServiceOrderResponse cancelledOrder = serviceOrderService.getById(event.serviceOrderId());
+                if (cancelledOrder != null && cancelledOrder.getDetails() != null) {
+                    Folio subFolio = (folioLedgerService != null && event.bookingRoomId() != null)
+                            ? folioLedgerService.getOrCreateFolio(event.bookingId(), event.bookingRoomId())
+                            : null;
+                    for (ServiceOrderDetailResponse detail : cancelledOrder.getDetails()) {
+                        if (detail.getId() == null || masterFolioTransactionRepository == null) {
+                            continue;
+                        }
+                        Optional<MasterFolioTransaction> allocatedTxOpt = masterFolioTransactionRepository
+                                .findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(
+                                        masterFolio.getId(), "DEBIT", "MASTER_CAP_ROUTING", detail.getId());
+                        if (allocatedTxOpt.isPresent()) {
+                            MasterFolioTransaction allocTx = allocatedTxOpt.get();
+                            recordTransactionIdempotent(
+                                    masterFolio,
+                                    "CREDIT",
+                                    "VOID",
+                                    "MASTER_CAP_ROUTING_VOID",
+                                    detail.getId(),
+                                    "Hoàn hủy tài trợ hạn mức: " + detail.getItemName(),
+                                    1,
+                                    allocTx.getSubtotal(),
+                                    allocTx.getSubtotal(),
+                                    allocTx.getServiceFeeRate(),
+                                    allocTx.getServiceFeeAmount(),
+                                    allocTx.getVatRate(),
+                                    allocTx.getVatAmount(),
+                                    allocTx.getAmount(),
+                                    "INTERNAL_TRANSFER",
+                                    event.orderNumber(),
+                                    "POS_SYSTEM"
+                            );
+                            if (subFolio != null && folioLedgerService != null) {
+                                folioLedgerService.postDebit(
+                                        subFolio.getId(),
+                                        "ROUTING_TRANSFER_VOID",
+                                        "MASTER_CAP_ROUTING_VOID",
+                                        detail.getId(),
+                                        "Hoàn tác phần tài trợ đoàn khi hủy đơn: " + event.orderNumber(),
+                                        1,
+                                        allocTx.getSubtotal(),
+                                        allocTx.getSubtotal(),
+                                        allocTx.getServiceFeeRate(),
+                                        allocTx.getServiceFeeAmount(),
+                                        allocTx.getVatRate(),
+                                        allocTx.getVatAmount(),
+                                        allocTx.getAmount(),
+                                        "INTERNAL_TRANSFER"
+                                );
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Không thể hoàn hủy phân bổ hạn mức Master Folio cho đơn {}: {}", event.orderNumber(), e.getMessage());
+            }
+        }
+
+        buildMasterFolioResponse(masterFolio);
+    }
+
     @Override
     @Transactional
     public MasterFolioResponse updateMasterFolioStatus(Long masterFolioId, MasterFolioStatusUpdateRequest request) {
@@ -623,6 +713,8 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         Map<Long, SubFolioSummaryDto.SubFolioSummaryDtoBuilder> subFolioBuilders = new LinkedHashMap<>();
         Map<Long, BigDecimal> roomCoveredMap = new HashMap<>();
         Map<Long, BigDecimal> roomPersonalDebitMap = new HashMap<>();
+        Map<Long, List<MasterFolioLineItemDto>> roomPersonalItemsMap = new HashMap<>();
+        Map<String, BigDecimal> remainingAllowanceMap = new HashMap<>();
 
         BigDecimal totalSubtotal = BigDecimal.ZERO;
         BigDecimal totalServiceFee = BigDecimal.ZERO;
@@ -642,6 +734,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                             }
                             BigDecimal roomCoveredByMaster = BigDecimal.ZERO;
                             BigDecimal roomPersonalDebit = BigDecimal.ZERO;
+                            List<MasterFolioLineItemDto> personalItems = new ArrayList<>();
                             String roomNumber = br.getRoomInstance() != null ? br.getRoomInstance().getRoomNumber() : "Chưa gán";
 
                             String guestName = null;
@@ -662,27 +755,26 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                     BigDecimal lineVat = lineTaxable.multiply(vatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                                     BigDecimal lineTotal = lineTaxable.add(lineVat);
 
-                                    String adjKey = "ROOM_RATE:" + dr.getId();
-                                    MasterFolioItemAdjustment manualAdj = adjustmentMap.get(adjKey);
+                                    MasterFolioItemAdjustment manualAdj = adjustmentMap.get("ROOM_RATE:" + dr.getId());
+                                    var alloc = BillingAllowanceSupport.allocateItem(
+                                            remainingAllowanceMap,
+                                            br.getId(),
+                                            ChargeCategory.ROOM_RATE,
+                                            ruleMap,
+                                            manualAdj,
+                                            lineTotal,
+                                            RoutingTarget.MASTER
+                                    );
 
-                                    RoutingTarget finalTarget = RoutingTarget.MASTER;
-                                    boolean isAdjusted = false;
-                                    String adjReason = null;
+                                    if (alloc.masterAmount().compareTo(BigDecimal.ZERO) > 0) {
+                                        BigDecimal mTotal = alloc.masterAmount();
+                                        BigDecimal mFee = BillingAllowanceSupport.scaleAmount(mTotal, lineTotal, lineServiceFee);
+                                        BigDecimal mVat = BillingAllowanceSupport.scaleAmount(mTotal, lineTotal, lineVat);
+                                        BigDecimal mSub = mTotal.subtract(mFee).subtract(mVat);
 
-                                    if (manualAdj != null) {
-                                        finalTarget = manualAdj.getAdjustedTarget();
-                                        isAdjusted = true;
-                                        adjReason = manualAdj.getAdjustmentReason();
-                                    } else {
-                                        BillingRoutingRule rule = ruleMap.get(ChargeCategory.ROOM_RATE);
-                                        if (rule != null) {
-                                            finalTarget = rule.getRouteTarget();
-                                        }
-                                    }
-
-                                    if (finalTarget == RoutingTarget.MASTER) {
                                         masterDebits.add(MasterFolioLineItemDto.builder()
                                                 .referenceId(dr.getId())
+                                                .bookingRoomId(br.getId())
                                                 .itemType("ROOM_RATE")
                                                 .chargeCategory(ChargeCategory.ROOM_RATE)
                                                 .description(detail.getRoomTypeName() + " (" + dr.getStayDate() + ")")
@@ -691,23 +783,55 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                                 .guestName(guestName)
                                                 .quantity(1)
                                                 .unitPrice(dr.getNetPrice())
-                                                .subtotal(lineSubtotal)
+                                                .subtotal(mSub)
                                                 .serviceFeeRate(serviceFeeRate)
-                                                .serviceFeeAmount(lineServiceFee)
+                                                .serviceFeeAmount(mFee)
                                                 .vatRate(vatPercent)
-                                                .vatAmount(lineVat)
-                                                .totalAmount(lineTotal)
+                                                .vatAmount(mVat)
+                                                .totalAmount(mTotal)
+                                                .originalTotalAmount(lineTotal)
+                                                .isCapSplit(alloc.capSplitApplied())
                                                 .routingTarget(RoutingTarget.MASTER)
-                                                .isManuallyAdjusted(isAdjusted)
-                                                .adjustmentReason(adjReason)
+                                                .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                                .adjustmentReason(alloc.adjustmentReason())
                                                 .build());
 
-                                        totalSubtotal = totalSubtotal.add(lineSubtotal);
-                                        totalServiceFee = totalServiceFee.add(lineServiceFee);
-                                        totalVat = totalVat.add(lineVat);
-                                        roomCoveredByMaster = roomCoveredByMaster.add(lineTotal);
-                                    } else {
-                                        roomPersonalDebit = roomPersonalDebit.add(lineTotal);
+                                        totalSubtotal = totalSubtotal.add(mSub);
+                                        totalServiceFee = totalServiceFee.add(mFee);
+                                        totalVat = totalVat.add(mVat);
+                                        roomCoveredByMaster = roomCoveredByMaster.add(mTotal);
+                                    }
+                                    if (alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0) {
+                                        BigDecimal sTotal = alloc.subFolioAmount();
+                                        BigDecimal sFee = BillingAllowanceSupport.scaleAmount(sTotal, lineTotal, lineServiceFee);
+                                        BigDecimal sVat = BillingAllowanceSupport.scaleAmount(sTotal, lineTotal, lineVat);
+                                        BigDecimal sSub = sTotal.subtract(sFee).subtract(sVat);
+
+                                        roomPersonalDebit = roomPersonalDebit.add(sTotal);
+                                        personalItems.add(MasterFolioLineItemDto.builder()
+                                                .referenceId(dr.getId())
+                                                .bookingRoomId(br.getId())
+                                                .itemType("ROOM_RATE")
+                                                .chargeCategory(ChargeCategory.ROOM_RATE)
+                                                .description(detail.getRoomTypeName() + " (" + dr.getStayDate() + ")"
+                                                        + (alloc.capSplitApplied() ? " [Vượt hạn mức đoàn]" : ""))
+                                                .itemDate(dr.getStayDate())
+                                                .roomNumber(roomNumber)
+                                                .guestName(guestName)
+                                                .quantity(1)
+                                                .unitPrice(dr.getNetPrice())
+                                                .subtotal(sSub)
+                                                .serviceFeeRate(serviceFeeRate)
+                                                .serviceFeeAmount(sFee)
+                                                .vatRate(vatPercent)
+                                                .vatAmount(sVat)
+                                                .totalAmount(sTotal)
+                                                .originalTotalAmount(lineTotal)
+                                                .isCapSplit(alloc.capSplitApplied())
+                                                .routingTarget(RoutingTarget.SUB_FOLIO)
+                                                .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                                .adjustmentReason(alloc.adjustmentReason())
+                                                .build());
                                     }
                                 }
                             }
@@ -715,47 +839,85 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                             // 2. Phụ phí phòng (BookingCharge)
                             if (br.getCharges() != null) {
                                 for (BookingCharge charge : br.getCharges()) {
-                                    String adjKey = "BOOKING_CHARGE:" + charge.getId();
-                                    MasterFolioItemAdjustment manualAdj = adjustmentMap.get(adjKey);
+                                    BigDecimal cTotal = charge.getTotalAmount() != null ? charge.getTotalAmount() : BigDecimal.ZERO;
+                                    MasterFolioItemAdjustment manualAdj = adjustmentMap.get("BOOKING_CHARGE:" + charge.getId());
+                                    var alloc = BillingAllowanceSupport.allocateItem(
+                                            remainingAllowanceMap,
+                                            br.getId(),
+                                            ChargeCategory.CUSTOM,
+                                            ruleMap,
+                                            manualAdj,
+                                            cTotal,
+                                            RoutingTarget.SUB_FOLIO
+                                    );
+                                    LocalDate chargeDate = charge.getCreatedAt() != null ? charge.getCreatedAt().toLocalDate() : LocalDate.now();
+                                    String chargeDesc = charge.getItemName() != null ? charge.getItemName() : charge.getChargeType().name();
 
-                                    RoutingTarget finalTarget = RoutingTarget.SUB_FOLIO;
-                                    boolean isAdjusted = false;
-                                    String adjReason = null;
+                                    if (alloc.masterAmount().compareTo(BigDecimal.ZERO) > 0) {
+                                        BigDecimal mTotal = alloc.masterAmount();
+                                        BigDecimal mFee = BillingAllowanceSupport.scaleAmount(mTotal, cTotal, charge.getServiceFeeAmount());
+                                        BigDecimal mVat = BillingAllowanceSupport.scaleAmount(mTotal, cTotal, charge.getVatAmount());
+                                        BigDecimal mSub = mTotal.subtract(mFee).subtract(mVat);
 
-                                    if (manualAdj != null) {
-                                        finalTarget = manualAdj.getAdjustedTarget();
-                                        isAdjusted = true;
-                                        adjReason = manualAdj.getAdjustmentReason();
-                                    }
-
-                                    if (finalTarget == RoutingTarget.MASTER) {
                                         masterDebits.add(MasterFolioLineItemDto.builder()
                                                 .referenceId(charge.getId())
+                                                .bookingRoomId(br.getId())
                                                 .itemType("BOOKING_CHARGE")
                                                 .chargeCategory(ChargeCategory.CUSTOM)
-                                                .description(charge.getItemName() != null ? charge.getItemName() : charge.getChargeType().name())
-                                                .itemDate(charge.getCreatedAt() != null ? charge.getCreatedAt().toLocalDate() : LocalDate.now())
+                                                .description(chargeDesc)
+                                                .itemDate(chargeDate)
                                                 .roomNumber(roomNumber)
                                                 .guestName(guestName)
                                                 .quantity(charge.getQuantity())
                                                 .unitPrice(charge.getUnitPrice())
-                                                .subtotal(charge.getSubtotal())
+                                                .subtotal(mSub)
                                                 .serviceFeeRate(charge.getServiceFeeRate())
-                                                .serviceFeeAmount(charge.getServiceFeeAmount())
+                                                .serviceFeeAmount(mFee)
                                                 .vatRate(charge.getVatRate())
-                                                .vatAmount(charge.getVatAmount())
-                                                .totalAmount(charge.getTotalAmount())
+                                                .vatAmount(mVat)
+                                                .totalAmount(mTotal)
+                                                .originalTotalAmount(cTotal)
+                                                .isCapSplit(alloc.capSplitApplied())
                                                 .routingTarget(RoutingTarget.MASTER)
-                                                .isManuallyAdjusted(isAdjusted)
-                                                .adjustmentReason(adjReason)
+                                                .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                                .adjustmentReason(alloc.adjustmentReason())
                                                 .build());
 
-                                        totalSubtotal = totalSubtotal.add(charge.getSubtotal());
-                                        totalServiceFee = totalServiceFee.add(charge.getServiceFeeAmount());
-                                        totalVat = totalVat.add(charge.getVatAmount());
-                                        roomCoveredByMaster = roomCoveredByMaster.add(charge.getTotalAmount());
-                                    } else {
-                                        roomPersonalDebit = roomPersonalDebit.add(charge.getTotalAmount());
+                                        totalSubtotal = totalSubtotal.add(mSub);
+                                        totalServiceFee = totalServiceFee.add(mFee);
+                                        totalVat = totalVat.add(mVat);
+                                        roomCoveredByMaster = roomCoveredByMaster.add(mTotal);
+                                    }
+                                    if (alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0) {
+                                        BigDecimal sTotal = alloc.subFolioAmount();
+                                        BigDecimal sFee = BillingAllowanceSupport.scaleAmount(sTotal, cTotal, charge.getServiceFeeAmount());
+                                        BigDecimal sVat = BillingAllowanceSupport.scaleAmount(sTotal, cTotal, charge.getVatAmount());
+                                        BigDecimal sSub = sTotal.subtract(sFee).subtract(sVat);
+
+                                        roomPersonalDebit = roomPersonalDebit.add(sTotal);
+                                        personalItems.add(MasterFolioLineItemDto.builder()
+                                                .referenceId(charge.getId())
+                                                .bookingRoomId(br.getId())
+                                                .itemType("BOOKING_CHARGE")
+                                                .chargeCategory(ChargeCategory.CUSTOM)
+                                                .description(chargeDesc + (alloc.capSplitApplied() ? " [Vượt hạn mức đoàn]" : ""))
+                                                .itemDate(chargeDate)
+                                                .roomNumber(roomNumber)
+                                                .guestName(guestName)
+                                                .quantity(charge.getQuantity())
+                                                .unitPrice(charge.getUnitPrice())
+                                                .subtotal(sSub)
+                                                .serviceFeeRate(charge.getServiceFeeRate())
+                                                .serviceFeeAmount(sFee)
+                                                .vatRate(charge.getVatRate())
+                                                .vatAmount(sVat)
+                                                .totalAmount(sTotal)
+                                                .originalTotalAmount(cTotal)
+                                                .isCapSplit(alloc.capSplitApplied())
+                                                .routingTarget(RoutingTarget.SUB_FOLIO)
+                                                .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                                .adjustmentReason(alloc.adjustmentReason())
+                                                .build());
                                     }
                                 }
                             }
@@ -771,12 +933,13 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                         .roomStatus(br.getStatus() != null ? br.getStatus().name() : "EXPECTED"));
                                 roomCoveredMap.put(br.getId(), roomCoveredByMaster);
                                 roomPersonalDebitMap.put(br.getId(), roomPersonalDebit);
+                                roomPersonalItemsMap.put(br.getId(), personalItems);
                             }
                         }
                     }
                 }
 
-                // 3. Đơn dịch vụ POS (ServiceOrder) — tổng hợp cả nhánh MASTER và SUB_FOLIO
+                // 3. Đơn dịch vụ POS (ServiceOrder) — tổng hợp cả nhánh MASTER, SUB_FOLIO và tách theo hạn mức maxCoveredAmount
                 List<ServiceOrderResponse> orders = serviceOrderService.getOrdersByBookingId(booking.getId());
                 if (orders != null) {
                     for (ServiceOrderResponse order : orders) {
@@ -787,65 +950,120 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                             continue;
                         }
 
-                        Long targetRoomId = (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM && order.getReferenceId() != null)
+                        boolean isRoomBoundOrder = order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM
+                                && order.getReferenceId() != null;
+                        Long targetRoomId = isRoomBoundOrder
                                 ? order.getReferenceId()
                                 : firstBookingRoomIdForBooking;
 
                         if (order.getDetails() != null) {
                             for (ServiceOrderDetailResponse item : order.getDetails()) {
-                                ChargeCategory category = resolveChargeCategory(item.getItemName(), item.getItemType());
+                                ChargeCategory category = BillingAllowanceSupport.resolveChargeCategory(item.getItemName(), item.getItemType());
+                                MasterFolioItemAdjustment manualAdj = adjustmentMap.get("SERVICE_ORDER_DETAIL:" + item.getId());
 
-                                String adjKey = "SERVICE_ORDER_DETAIL:" + item.getId();
-                                MasterFolioItemAdjustment manualAdj = adjustmentMap.get(adjKey);
-
-                                RoutingTarget finalTarget = RoutingTarget.SUB_FOLIO;
-                                boolean isAdjusted = false;
-                                String adjReason = null;
-
-                                if (manualAdj != null) {
-                                    finalTarget = manualAdj.getAdjustedTarget();
-                                    isAdjusted = true;
-                                    adjReason = manualAdj.getAdjustmentReason();
-                                } else {
-                                    BillingRoutingRule rule = ruleMap.get(category);
-                                    if (rule != null) {
-                                        finalTarget = rule.getRouteTarget();
-                                    }
-                                }
+                                BigDecimal itemTotal = item.getTotalAmount() != null ? item.getTotalAmount() : BigDecimal.ZERO;
+                                var alloc = BillingAllowanceSupport.allocateItem(
+                                        remainingAllowanceMap,
+                                        targetRoomId,
+                                        category,
+                                        ruleMap,
+                                        manualAdj,
+                                        itemTotal,
+                                        RoutingTarget.SUB_FOLIO
+                                );
 
                                 LocalDate orderDate = order.getIssuedAt() != null
                                         ? order.getIssuedAt().toLocalDate()
                                         : (order.getCreatedAt() != null ? order.getCreatedAt().toLocalDate() : LocalDate.now());
+                                String itemDesc = item.getItemName() != null ? item.getItemName() : "Dịch vụ/Sản phẩm POS";
 
-                                BigDecimal itemTotal = item.getTotalAmount() != null ? item.getTotalAmount() : BigDecimal.ZERO;
+                                if (alloc.masterAmount().compareTo(BigDecimal.ZERO) > 0) {
+                                    BigDecimal mTotal = alloc.masterAmount();
+                                    BigDecimal mFee = BillingAllowanceSupport.scaleAmount(mTotal, itemTotal, item.getServiceFeeAmount());
+                                    BigDecimal mVat = BillingAllowanceSupport.scaleAmount(mTotal, itemTotal, item.getVatAmount());
+                                    BigDecimal mSub = mTotal.subtract(mFee).subtract(mVat);
 
-                                if (finalTarget == RoutingTarget.MASTER) {
                                     masterDebits.add(MasterFolioLineItemDto.builder()
                                             .referenceId(item.getId())
+                                            .bookingRoomId(targetRoomId)
                                             .itemType("SERVICE_ORDER_DETAIL")
                                             .chargeCategory(category)
-                                            .description(item.getItemName() != null ? item.getItemName() : "Dịch vụ/Sản phẩm POS")
+                                            .description(itemDesc + (alloc.capSplitApplied() ? " [Tài trợ hạn mức đoàn]" : ""))
                                             .itemDate(orderDate)
                                             .roomNumber(order.getRoomNumber())
                                             .guestName("Khách đoàn")
                                             .quantity(item.getQuantity())
                                             .unitPrice(item.getUnitPrice())
-                                            .subtotal(item.getSubtotal())
+                                            .subtotal(mSub)
                                             .serviceFeeRate(item.getServiceFeeRate())
-                                            .serviceFeeAmount(item.getServiceFeeAmount())
+                                            .serviceFeeAmount(mFee)
                                             .vatRate(item.getVatRate())
-                                            .vatAmount(item.getVatAmount())
-                                            .totalAmount(itemTotal)
+                                            .vatAmount(mVat)
+                                            .totalAmount(mTotal)
+                                            .originalTotalAmount(itemTotal)
+                                            .isCapSplit(alloc.capSplitApplied())
                                             .routingTarget(RoutingTarget.MASTER)
-                                            .isManuallyAdjusted(isAdjusted)
-                                            .adjustmentReason(adjReason)
+                                            .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                            .adjustmentReason(alloc.adjustmentReason())
                                             .build());
 
-                                    totalSubtotal = totalSubtotal.add(item.getSubtotal() != null ? item.getSubtotal() : BigDecimal.ZERO);
-                                    totalServiceFee = totalServiceFee.add(item.getServiceFeeAmount() != null ? item.getServiceFeeAmount() : BigDecimal.ZERO);
-                                    totalVat = totalVat.add(item.getVatAmount() != null ? item.getVatAmount() : BigDecimal.ZERO);
-                                } else if (targetRoomId != null && roomPersonalDebitMap.containsKey(targetRoomId)) {
-                                    roomPersonalDebitMap.merge(targetRoomId, itemTotal, BigDecimal::add);
+                                    totalSubtotal = totalSubtotal.add(mSub);
+                                    totalServiceFee = totalServiceFee.add(mFee);
+                                    totalVat = totalVat.add(mVat);
+
+                                    if (isRoomBoundOrder && alloc.capSplitApplied() && roomCoveredMap.containsKey(targetRoomId)) {
+                                        roomCoveredMap.merge(targetRoomId, mTotal, BigDecimal::add);
+                                    }
+
+                                    // Đồng bộ bút toán tách hạn mức vào sổ cái Master Folio & Sub-Folio phòng khi chưa điều chuyển thủ công
+                                    if (isRoomBoundOrder && !alloc.isManuallyAdjusted() && item.getId() != null) {
+                                        syncMasterCapAllocationToLedgers(
+                                                masterFolio,
+                                                booking.getId(),
+                                                targetRoomId,
+                                                category,
+                                                item,
+                                                mSub,
+                                                mFee,
+                                                mVat,
+                                                mTotal,
+                                                order.getOrderNumber()
+                                        );
+                                    }
+                                }
+
+                                if (alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0 && targetRoomId != null && roomPersonalDebitMap.containsKey(targetRoomId)) {
+                                    BigDecimal sTotal = alloc.subFolioAmount();
+                                    BigDecimal sFee = BillingAllowanceSupport.scaleAmount(sTotal, itemTotal, item.getServiceFeeAmount());
+                                    BigDecimal sVat = BillingAllowanceSupport.scaleAmount(sTotal, itemTotal, item.getVatAmount());
+                                    BigDecimal sSub = sTotal.subtract(sFee).subtract(sVat);
+
+                                    roomPersonalDebitMap.merge(targetRoomId, sTotal, BigDecimal::add);
+                                    roomPersonalItemsMap.computeIfAbsent(targetRoomId, k -> new ArrayList<>()).add(
+                                            MasterFolioLineItemDto.builder()
+                                                    .referenceId(item.getId())
+                                                    .bookingRoomId(targetRoomId)
+                                                    .itemType("SERVICE_ORDER_DETAIL")
+                                                    .chargeCategory(category)
+                                                    .description(itemDesc + (alloc.capSplitApplied() ? " [Vượt hạn mức đoàn]" : ""))
+                                                    .itemDate(orderDate)
+                                                    .roomNumber(order.getRoomNumber())
+                                                    .guestName("Khách phòng " + (order.getRoomNumber() != null ? order.getRoomNumber() : ""))
+                                                    .quantity(item.getQuantity())
+                                                    .unitPrice(item.getUnitPrice())
+                                                    .subtotal(sSub)
+                                                    .serviceFeeRate(item.getServiceFeeRate())
+                                                    .serviceFeeAmount(sFee)
+                                                    .vatRate(item.getVatRate())
+                                                    .vatAmount(sVat)
+                                                    .totalAmount(sTotal)
+                                                    .originalTotalAmount(itemTotal)
+                                                    .isCapSplit(alloc.capSplitApplied())
+                                                    .routingTarget(RoutingTarget.SUB_FOLIO)
+                                                    .isManuallyAdjusted(alloc.isManuallyAdjusted())
+                                                    .adjustmentReason(alloc.adjustmentReason())
+                                                    .build()
+                                    );
                                 }
                             }
                         }
@@ -864,6 +1082,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
             Long brId = entry.getKey();
             BigDecimal coveredAmt = roomCoveredMap.getOrDefault(brId, BigDecimal.ZERO);
             BigDecimal personalDebit = roomPersonalDebitMap.getOrDefault(brId, BigDecimal.ZERO);
+            List<MasterFolioLineItemDto> personalItems = roomPersonalItemsMap.getOrDefault(brId, List.of());
             BigDecimal personalPaid = BigDecimal.ZERO;
             if (folioLedgerService != null) {
                 BigDecimal fetchedPaid = folioLedgerService.getPersonalPaidAmountByBookingRoomId(brId);
@@ -880,6 +1099,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                     .personalDebitAmount(personalDebit)
                     .personalPaidAmount(personalPaid)
                     .personalBalance(personalBal)
+                    .personalItems(personalItems)
                     .build());
         }
 
@@ -1055,24 +1275,63 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         masterFolioTransactionRepository.save(tx);
     }
 
+    private void syncMasterCapAllocationToLedgers(
+            MasterFolio masterFolio,
+            Long bookingId,
+            Long bookingRoomId,
+            ChargeCategory category,
+            ServiceOrderDetailResponse item,
+            BigDecimal masterSub,
+            BigDecimal masterFee,
+            BigDecimal masterVat,
+            BigDecimal masterTotal,
+            String orderNumber
+    ) {
+        if (masterFolio == null || masterFolio.getId() == null || masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
+            return;
+        }
+        try {
+            recordTransactionIdempotent(
+                    masterFolio,
+                    "DEBIT",
+                    category != null ? category.name() : "SERVICE_ORDER",
+                    "MASTER_CAP_ROUTING",
+                    item.getId(),
+                    "Tài trợ dịch vụ phòng " + (item.getItemName() != null ? item.getItemName() : "") + " (" + (orderNumber != null ? orderNumber : "") + ")",
+                    item.getQuantity(),
+                    item.getUnitPrice(),
+                    masterSub,
+                    item.getServiceFeeRate(),
+                    masterFee,
+                    item.getVatRate(),
+                    masterVat,
+                    masterTotal,
+                    "INTERNAL_TRANSFER",
+                    orderNumber,
+                    "SYSTEM"
+            );
+            if (folioLedgerService != null && bookingId != null && bookingRoomId != null) {
+                Folio subFolio = folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId);
+                if (subFolio != null) {
+                    folioLedgerService.postCredit(
+                            subFolio.getId(),
+                            "ROUTING_TRANSFER",
+                            "MASTER_CAP_ROUTING",
+                            item.getId(),
+                            "Công ty tài trợ theo quy tắc/hạn mức (" + (category != null ? category.name() : "SERVICE") + "): "
+                                    + (item.getItemName() != null ? item.getItemName() : ""),
+                            masterTotal,
+                            "INTERNAL_TRANSFER"
+                    );
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Không thể đồng bộ phân bổ hạn mức Master Folio cho detail {}: {}", item.getId(), e.getMessage());
+        }
+    }
+
     private ChargeCategory resolveChargeCategory(String itemName, String itemType) {
-        if (itemName == null) {
-            return ChargeCategory.CUSTOM;
-        }
-        String lower = itemName.toLowerCase();
-        if (lower.contains("minibar") || lower.contains("nước suối") || lower.contains("snack")) {
-            return ChargeCategory.MINIBAR;
-        }
-        if (lower.contains("giặt") || lower.contains("laundry")) {
-            return ChargeCategory.LAUNDRY;
-        }
-        if (lower.contains("ăn sáng") || lower.contains("breakfast") || lower.contains("buffet")) {
-            return ChargeCategory.BREAKFAST;
-        }
-        if (lower.contains("tiệc") || lower.contains("hội nghị") || lower.contains("banquet") || lower.contains("gala")) {
-            return ChargeCategory.BANQUET;
-        }
-        return ChargeCategory.CUSTOM;
+        return BillingAllowanceSupport.resolveChargeCategory(itemName, itemType);
     }
 
     private BillingRoutingRuleResponse mapToRuleResponse(BillingRoutingRule rule) {

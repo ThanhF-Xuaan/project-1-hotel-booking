@@ -63,6 +63,7 @@ import vn.edu.utc.hotel_booking.modules.booking.dto.request.WalkInQuoteRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.WalkInQuoteResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.WalkInBookingRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.BookingNoShowRequest;
+import vn.edu.utc.hotel_booking.modules.finance.entity.Folio;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Payment;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus;
@@ -3124,6 +3125,8 @@ class BookingServiceTest {
             when(bookingRepository.findById(100L)).thenReturn(Optional.of(testBooking));
             when(mfService.getMasterFolioByContractId(79L)).thenReturn(mfResp);
             when(bookingRoomService.save(any(BookingRoom.class))).thenAnswer(inv -> inv.getArgument(0));
+            Folio subFolio98 = Folio.builder().id(980L).folioNumber("FOL-BK12345678-301").status(vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.OPEN).build();
+            when(folioLedgerService.findFolioByBookingRoomId(98L)).thenReturn(Optional.of(subFolio98));
 
             var req = vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest.builder()
                     .allowPartial(true)
@@ -3141,6 +3144,8 @@ class BookingServiceTest {
             verify(roomSlotService).markSlotsDirty(eq(10), any(), any());
             verify(stayGuestService).syncLodgingQueueForBookingRoom(98L);
             verify(stayGuestService, never()).syncLodgingQueueForBookingRoom(99L);
+            verify(folioLedgerService).updateFolioStatus(980L, vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.CLOSED);
+            verify(folioLedgerService, never()).findFolioByBookingRoomId(99L);
         } finally {
             org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", null);
         }

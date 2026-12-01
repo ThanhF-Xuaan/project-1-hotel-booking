@@ -84,6 +84,8 @@ public class FolioServiceImpl implements FolioService {
         boolean isGroupBooking = (booking.getGroupContract() != null);
         Map<ChargeCategory, BillingRoutingRule> ruleMap = new EnumMap<>(ChargeCategory.class);
         Map<String, MasterFolioItemAdjustment> adjustmentMap = new HashMap<>();
+        Map<String, BigDecimal> remainingAllowanceMap = new HashMap<>();
+        Long firstBookingRoomId = null;
 
         if (isGroupBooking && masterFolioRepository != null) {
             Optional<MasterFolio> mfOpt = masterFolioRepository.findByContractId(booking.getGroupContract().getId());
@@ -120,6 +122,9 @@ public class FolioServiceImpl implements FolioService {
                 if (detail.getBookingRooms() == null) continue;
 
                 for (BookingRoom br : detail.getBookingRooms()) {
+                    if (firstBookingRoomId == null && br.getId() != null) {
+                        firstBookingRoomId = br.getId();
+                    }
                     boolean isTargetRoom = (targetBookingRoomId == null || br.getId().equals(targetBookingRoomId));
 
                     List<String> guestNames = new ArrayList<>();
@@ -164,21 +169,26 @@ public class FolioServiceImpl implements FolioService {
                                     .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                             BigDecimal lineTotal = lineTaxable.add(lineVat);
 
+                            BigDecimal masterCoveredLine = BigDecimal.ZERO;
                             boolean isCoveredByMaster = false;
                             String routingTarget = "SUB_FOLIO";
 
                             if (isGroupBooking) {
                                 MasterFolioItemAdjustment adj = adjustmentMap.get("ROOM_RATE:" + dr.getId());
-                                if (adj != null) {
-                                    isCoveredByMaster = (adj.getAdjustedTarget() == RoutingTarget.MASTER);
-                                    routingTarget = adj.getAdjustedTarget().name();
-                                } else {
-                                    BillingRoutingRule rule = ruleMap.get(ChargeCategory.ROOM_RATE);
-                                    if (rule != null && rule.getRouteTarget() == RoutingTarget.MASTER) {
-                                        isCoveredByMaster = true;
-                                        routingTarget = "MASTER";
-                                    }
-                                }
+                                var alloc = BillingAllowanceSupport.allocateItem(
+                                        remainingAllowanceMap,
+                                        br.getId(),
+                                        ChargeCategory.ROOM_RATE,
+                                        ruleMap,
+                                        adj,
+                                        lineTotal,
+                                        RoutingTarget.SUB_FOLIO
+                                );
+                                masterCoveredLine = alloc.masterAmount();
+                                isCoveredByMaster = masterCoveredLine.compareTo(BigDecimal.ZERO) > 0;
+                                routingTarget = alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0 && isCoveredByMaster
+                                        ? "SPLIT_CAP"
+                                        : (isCoveredByMaster ? "MASTER" : "SUB_FOLIO");
                             }
 
                             FolioLineItemDto lineItem = FolioLineItemDto.builder()
@@ -204,8 +214,8 @@ public class FolioServiceImpl implements FolioService {
                             serviceFeeAmount = serviceFeeAmount.add(lineServiceFee);
                             vatAmount = vatAmount.add(lineVat);
 
-                            if (isCoveredByMaster) {
-                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(lineTotal);
+                            if (masterCoveredLine.compareTo(BigDecimal.ZERO) > 0) {
+                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(masterCoveredLine);
                             }
                         }
                     }
@@ -224,15 +234,26 @@ public class FolioServiceImpl implements FolioService {
                                     ? charge.getCreatedAt().toLocalDate()
                                     : LocalDate.now();
 
+                            BigDecimal masterCoveredLine = BigDecimal.ZERO;
                             boolean isCoveredByMaster = false;
                             String routingTarget = "SUB_FOLIO";
 
                             if (isGroupBooking) {
                                 MasterFolioItemAdjustment adj = adjustmentMap.get("BOOKING_CHARGE:" + charge.getId());
-                                if (adj != null) {
-                                    isCoveredByMaster = (adj.getAdjustedTarget() == RoutingTarget.MASTER);
-                                    routingTarget = adj.getAdjustedTarget().name();
-                                }
+                                var alloc = BillingAllowanceSupport.allocateItem(
+                                        remainingAllowanceMap,
+                                        br.getId(),
+                                        ChargeCategory.CUSTOM,
+                                        ruleMap,
+                                        adj,
+                                        charge.getTotalAmount(),
+                                        RoutingTarget.SUB_FOLIO
+                                );
+                                masterCoveredLine = alloc.masterAmount();
+                                isCoveredByMaster = masterCoveredLine.compareTo(BigDecimal.ZERO) > 0;
+                                routingTarget = alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0 && isCoveredByMaster
+                                        ? "SPLIT_CAP"
+                                        : (isCoveredByMaster ? "MASTER" : "SUB_FOLIO");
                             }
 
                             FolioLineItemDto lineItem = FolioLineItemDto.builder()
@@ -258,8 +279,8 @@ public class FolioServiceImpl implements FolioService {
                             serviceFeeAmount = serviceFeeAmount.add(charge.getServiceFeeAmount());
                             vatAmount = vatAmount.add(charge.getVatAmount());
 
-                            if (isCoveredByMaster) {
-                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(charge.getTotalAmount());
+                            if (masterCoveredLine.compareTo(BigDecimal.ZERO) > 0) {
+                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(masterCoveredLine);
                             }
                         }
                     }
@@ -297,28 +318,37 @@ public class FolioServiceImpl implements FolioService {
                         ? order.getIssuedAt().toLocalDate()
                         : (order.getCreatedAt() != null ? order.getCreatedAt().toLocalDate() : LocalDate.now());
 
+                Long orderRoomId = (order.getReferenceType() == ServiceOrderReferenceType.BOOKING_ROOM && order.getReferenceId() != null)
+                        ? order.getReferenceId()
+                        : (targetBookingRoomId != null ? targetBookingRoomId : firstBookingRoomId);
+
                 if (order.getDetails() != null) {
                     for (ServiceOrderDetailResponse item : order.getDetails()) {
                             String itemLineType = "PRODUCT".equalsIgnoreCase(item.getItemType())
                                     ? "PRODUCT"
                                     : "SERVICE";
 
+                            BigDecimal masterCoveredLine = BigDecimal.ZERO;
                             boolean isCoveredByMaster = false;
                             String routingTarget = "SUB_FOLIO";
 
                             if (isGroupBooking) {
                                 MasterFolioItemAdjustment adj = adjustmentMap.get("SERVICE_ORDER_DETAIL:" + item.getId());
-                                if (adj != null) {
-                                    isCoveredByMaster = (adj.getAdjustedTarget() == RoutingTarget.MASTER);
-                                    routingTarget = adj.getAdjustedTarget().name();
-                                } else {
-                                    ChargeCategory cat = resolveCategory(item.getItemName());
-                                    BillingRoutingRule rule = ruleMap.get(cat);
-                                    if (rule != null && rule.getRouteTarget() == RoutingTarget.MASTER) {
-                                        isCoveredByMaster = true;
-                                        routingTarget = "MASTER";
-                                    }
-                                }
+                                ChargeCategory cat = BillingAllowanceSupport.resolveChargeCategory(item.getItemName(), item.getItemType());
+                                var alloc = BillingAllowanceSupport.allocateItem(
+                                        remainingAllowanceMap,
+                                        orderRoomId,
+                                        cat,
+                                        ruleMap,
+                                        adj,
+                                        item.getTotalAmount(),
+                                        RoutingTarget.SUB_FOLIO
+                                );
+                                masterCoveredLine = alloc.masterAmount();
+                                isCoveredByMaster = masterCoveredLine.compareTo(BigDecimal.ZERO) > 0;
+                                routingTarget = alloc.subFolioAmount().compareTo(BigDecimal.ZERO) > 0 && isCoveredByMaster
+                                        ? "SPLIT_CAP"
+                                        : (isCoveredByMaster ? "MASTER" : "SUB_FOLIO");
                             }
 
                             FolioLineItemDto lineItem = FolioLineItemDto.builder()
@@ -344,8 +374,8 @@ public class FolioServiceImpl implements FolioService {
                             serviceFeeAmount = serviceFeeAmount.add(item.getServiceFeeAmount());
                             vatAmount = vatAmount.add(item.getVatAmount());
 
-                            if (isCoveredByMaster) {
-                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(item.getTotalAmount());
+                            if (masterCoveredLine.compareTo(BigDecimal.ZERO) > 0) {
+                                coveredByMasterFolioAmount = coveredByMasterFolioAmount.add(masterCoveredLine);
                             }
                         }
                     }
@@ -425,15 +455,5 @@ public class FolioServiceImpl implements FolioService {
                 .coveredByMasterFolioAmount(coveredByMasterFolioAmount)
                 .personalBalance(personalBalance)
                 .build();
-    }
-
-    private ChargeCategory resolveCategory(String itemName) {
-        if (itemName == null) return ChargeCategory.CUSTOM;
-        String l = itemName.toLowerCase();
-        if (l.contains("minibar") || l.contains("nước suối") || l.contains("snack")) return ChargeCategory.MINIBAR;
-        if (l.contains("giặt") || l.contains("laundry")) return ChargeCategory.LAUNDRY;
-        if (l.contains("ăn sáng") || l.contains("breakfast")) return ChargeCategory.BREAKFAST;
-        if (l.contains("tiệc") || l.contains("hội nghị") || l.contains("banquet")) return ChargeCategory.BANQUET;
-        return ChargeCategory.CUSTOM;
     }
 }

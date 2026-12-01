@@ -588,4 +588,133 @@ class MasterFolioServiceTest {
         // Master Folio KHÔNG cộng khoản cá nhân 198.000đ của phòng 301
         assertThat(response.getTotalAmount()).isEqualByComparingTo("1155000.00");
     }
+
+    @Test
+    @DisplayName("TC_GIT_011: Tách tự động đơn Giặt là 350.000đ + 100.000đ theo maxCoveredAmount=200.000đ/phòng (200k Master / 250k Sub-Folio)")
+    void getMasterFolioByContractId_SplitsServiceOrderByMaxCoveredAmountAndSyncsLedgers() {
+        RoomInstance room302 = RoomInstance.builder().id(302).roomNumber("302").build();
+        BookingRoom br302 = BookingRoom.builder()
+                .id(3020L)
+                .roomInstance(room302)
+                .status(BookingRoomStatus.CHECKED_IN)
+                .dailyRates(List.of())
+                .charges(List.of())
+                .build();
+        BookingDetail detail = BookingDetail.builder()
+                .id(602L)
+                .roomTypeName("Deluxe Room")
+                .bookingRooms(List.of(br302))
+                .build();
+        Booking groupBooking = Booking.builder()
+                .id(702L)
+                .bookingNumber("BK-GROUP-302")
+                .serviceFeeRate(new BigDecimal("5.00"))
+                .bookingGuest(BookingGuest.builder().fullName("Trần Thị B").build())
+                .bookingDetails(List.of(detail))
+                .build();
+
+        ServiceOrderResponse laundry1 = ServiceOrderResponse.builder()
+                .id(811L)
+                .orderNumber("SO-302-LAUNDRY-1")
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(3020L)
+                .roomNumber("302")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .issuedAt(OffsetDateTime.now())
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(911L)
+                        .itemType("SERVICE")
+                        .itemName("Giặt là cao cấp")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("300000.00"))
+                        .subtotal(new BigDecimal("300000.00"))
+                        .serviceFeeRate(new BigDecimal("5.00"))
+                        .serviceFeeAmount(new BigDecimal("15000.00"))
+                        .vatRate(new BigDecimal("10.00"))
+                        .vatAmount(new BigDecimal("35000.00"))
+                        .totalAmount(new BigDecimal("350000.00"))
+                        .build()))
+                .build();
+
+        ServiceOrderResponse laundry2 = ServiceOrderResponse.builder()
+                .id(812L)
+                .orderNumber("SO-302-LAUNDRY-2")
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(3020L)
+                .roomNumber("302")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .issuedAt(OffsetDateTime.now())
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(912L)
+                        .itemType("SERVICE")
+                        .itemName("Giặt ủi nhanh")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("100000.00"))
+                        .subtotal(new BigDecimal("100000.00"))
+                        .serviceFeeRate(BigDecimal.ZERO)
+                        .serviceFeeAmount(BigDecimal.ZERO)
+                        .vatRate(BigDecimal.ZERO)
+                        .vatAmount(BigDecimal.ZERO)
+                        .totalAmount(new BigDecimal("100000.00"))
+                        .build()))
+                .build();
+
+        Folio subFolio302 = Folio.builder().id(3029L).folioNumber("FOL-BK-GROUP-302-302").build();
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(List.of(
+                BillingRoutingRule.builder()
+                        .chargeCategory(ChargeCategory.LAUNDRY)
+                        .routeTarget(RoutingTarget.MASTER)
+                        .maxCoveredAmount(new BigDecimal("200000.00"))
+                        .isActive(true)
+                        .build()
+        ));
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(List.of());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+        when(serviceOrderService.getOrdersByBookingId(702L)).thenReturn(List.of(laundry1, laundry2));
+        when(folioLedgerService.getOrCreateFolio(702L, 3020L)).thenReturn(subFolio302);
+        when(folioLedgerService.getPersonalPaidAmountByBookingRoomId(3020L)).thenReturn(BigDecimal.ZERO);
+        when(masterFolioRepository.save(any(MasterFolio.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(1L)).thenReturn(List.of());
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+        when(masterFolioTransactionRepository.save(any(MasterFolioTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        MasterFolioResponse response = masterFolioService.getMasterFolioByContractId(100L);
+
+        // Master chỉ gánh đúng hạn mức 200.000đ của phòng 302
+        assertThat(response.getDebits()).hasSize(1);
+        assertThat(response.getDebits().get(0).getTotalAmount()).isEqualByComparingTo("200000.00");
+        assertThat(response.getDebits().get(0).getIsCapSplit()).isTrue();
+        assertThat(response.getDebits().get(0).getOriginalTotalAmount()).isEqualByComparingTo("350000.00");
+        assertThat(response.getTotalAmount()).isEqualByComparingTo("200000.00");
+
+        // Sub-Folio phòng 302 chịu phần vượt 150.000đ của đơn 1 + toàn bộ 100.000đ của đơn 2 = 250.000đ
+        var sub302 = response.getSubFolios().get(0);
+        assertThat(sub302.getCoveredByMasterAmount()).isEqualByComparingTo("200000.00");
+        assertThat(sub302.getPersonalDebitAmount()).isEqualByComparingTo("250000.00");
+        assertThat(sub302.getPersonalBalance()).isEqualByComparingTo("250000.00");
+        assertThat(sub302.getPersonalItems()).hasSize(2);
+
+        // Đồng bộ sổ cái kép: CREDIT 200.000đ lên Sub-Folio 302 & DEBIT 200.000đ lên master_folio_transactions
+        verify(folioLedgerService).postCredit(
+                eq(3029L),
+                eq("ROUTING_TRANSFER"),
+                eq("MASTER_CAP_ROUTING"),
+                eq(911L),
+                contains("Giặt là cao cấp"),
+                eq(new BigDecimal("200000.00")),
+                eq("INTERNAL_TRANSFER")
+        );
+        verify(masterFolioTransactionRepository).save(argThat(tx ->
+                "DEBIT".equals(tx.getTransactionType())
+                        && "LAUNDRY".equals(tx.getCategory())
+                        && "MASTER_CAP_ROUTING".equals(tx.getSourceType())
+                        && Long.valueOf(911L).equals(tx.getSourceId())
+                        && tx.getAmount().compareTo(new BigDecimal("200000.00")) == 0
+        ));
+    }
 }

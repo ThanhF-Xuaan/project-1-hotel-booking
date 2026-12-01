@@ -104,6 +104,7 @@ import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus;
 import vn.edu.utc.hotel_booking.modules.finance.entity.RoutingTarget;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomSlotRepository;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Folio;
+import vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.InvoiceCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.InvoiceResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.InvoiceDetailResponse;
@@ -1550,7 +1551,7 @@ public class BookingServiceImpl implements BookingService {
         }
         try {
             Optional<MasterFolio> mfOpt = masterFolioService.getByContractId(booking.getGroupContract().getId());
-            if (mfOpt.isEmpty() || mfOpt.get().getStatus() == MasterFolioStatus.VOID) {
+            if (mfOpt.isEmpty() || mfOpt.get().getStatus() == MasterFolioStatus.CLOSED) {
                 return true;
             }
             var rules = masterFolioService.getRoutingRules(mfOpt.get().getId());
@@ -2287,6 +2288,15 @@ public class BookingServiceImpl implements BookingService {
             stayGuestRepository.save(g);
         }
         stayGuestService.syncLodgingQueueForBookingRoom(br.getId());
+
+        if (folioLedgerService != null && br.getId() != null) {
+            try {
+                folioLedgerService.findFolioByBookingRoomId(br.getId())
+                        .ifPresent(subFolio -> folioLedgerService.updateFolioStatus(subFolio.getId(), FolioStatus.CLOSED));
+            } catch (Exception e) {
+                log.warn("Không thể đóng Sub-Folio cho phòng {}: {}", br.getId(), e.getMessage());
+            }
+        }
     }
 
     private Map<Long, BigDecimal> resolvePersonalBalancesByRoom(Booking booking, GroupContract contract) {

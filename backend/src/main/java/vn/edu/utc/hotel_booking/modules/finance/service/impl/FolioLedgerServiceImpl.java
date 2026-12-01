@@ -373,6 +373,9 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
     public void updateFolioStatus(Long folioId, FolioStatus status) {
         folioRepository.findById(folioId).ifPresent(folio -> {
             folio.setStatus(status);
+            if (status == FolioStatus.CLOSED && folio.getClosedAt() == null) {
+                folio.setClosedAt(OffsetDateTime.now());
+            }
             folioRepository.save(folio);
         });
     }

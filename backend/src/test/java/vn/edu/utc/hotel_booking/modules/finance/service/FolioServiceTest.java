@@ -11,6 +11,7 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.*;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.FolioResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus;
@@ -27,6 +28,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -250,5 +252,58 @@ class FolioServiceTest {
         assertThat(response.getHasOverpayment()).isTrue();
         assertThat(response.getOverpaymentAmount()).isEqualByComparingTo(new BigDecimal("845000.00"));
         assertThat(response.getCanCheckOut()).isFalse();
+    }
+
+    @Test
+    @DisplayName("TC_GIT_011: FolioService áp dụng maxCoveredAmount=200.000đ cho LAUNDRY -> Master gánh 200.000đ, khách tự trả 150.000đ")
+    void getFolioByBookingRoomId_WithAllowanceCap_SplitsCoveredAndPersonalBalance() {
+        GroupContract contract = GroupContract.builder().id(55L).build();
+        MasterFolio mf = MasterFolio.builder().id(77L).contract(contract).build();
+        testRoom.setDailyRates(List.of());
+        testBooking.setGroupContract(contract);
+
+        ServiceOrderResponse laundryOrder = ServiceOrderResponse.builder()
+                .id(502L)
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(11L)
+                .issuedAt(OffsetDateTime.now())
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .roomNumber("P101")
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(202L)
+                        .itemType("SERVICE")
+                        .itemName("Giặt là cao cấp")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("350000.00"))
+                        .subtotal(new BigDecimal("350000.00"))
+                        .serviceFeeRate(BigDecimal.ZERO)
+                        .serviceFeeAmount(BigDecimal.ZERO)
+                        .vatRate(BigDecimal.ZERO)
+                        .vatAmount(BigDecimal.ZERO)
+                        .totalAmount(new BigDecimal("350000.00"))
+                        .build()))
+                .build();
+
+        when(bookingLookupService.getBookingByRoomId(11L)).thenReturn(testBooking);
+        when(masterFolioRepository.findByContractId(55L)).thenReturn(Optional.of(mf));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(77L)).thenReturn(List.of(
+                vn.edu.utc.hotel_booking.modules.finance.entity.BillingRoutingRule.builder()
+                        .chargeCategory(vn.edu.utc.hotel_booking.modules.finance.entity.ChargeCategory.LAUNDRY)
+                        .routeTarget(vn.edu.utc.hotel_booking.modules.finance.entity.RoutingTarget.MASTER)
+                        .maxCoveredAmount(new BigDecimal("200000.00"))
+                        .isActive(true)
+                        .build()
+        ));
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(77L)).thenReturn(List.of());
+        when(serviceOrderService.getOrdersByBookingId(100L)).thenReturn(List.of(laundryOrder));
+        when(paymentService.getByBookingId(100L)).thenReturn(List.of());
+
+        FolioResponse response = folioService.getFolioByBookingRoomId(11L);
+
+        assertThat(response.getTotalDebits()).isEqualByComparingTo("350000.00");
+        assertThat(response.getCoveredByMasterFolioAmount()).isEqualByComparingTo("200000.00");
+        assertThat(response.getPersonalBalance()).isEqualByComparingTo("150000.00");
+        assertThat(response.getDebits().get(0).getRoutingTarget()).isEqualTo("SPLIT_CAP");
     }
 }

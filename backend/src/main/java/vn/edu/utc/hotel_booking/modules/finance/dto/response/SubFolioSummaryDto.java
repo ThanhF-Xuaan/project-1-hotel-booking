@@ -4,6 +4,8 @@ import lombok.*;
 import lombok.experimental.FieldDefaults;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 
 @Getter
 @Setter
@@ -24,4 +26,7 @@ public class SubFolioSummaryDto {
     BigDecimal personalDebitAmount;
     BigDecimal personalPaidAmount;
     BigDecimal personalBalance;
+
+    @Builder.Default
+    List<MasterFolioLineItemDto> personalItems = new ArrayList<>();
 }

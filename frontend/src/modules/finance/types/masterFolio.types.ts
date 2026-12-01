@@ -30,6 +30,7 @@ export interface BillingRoutingRuleRequest {
 
 export interface MasterFolioLineItemDto {
   referenceId: number;
+  bookingRoomId?: number;
   itemType: string;
   chargeCategory: ChargeCategory;
   description: string;
@@ -44,6 +45,8 @@ export interface MasterFolioLineItemDto {
   vatRate?: number;
   vatAmount?: number;
   totalAmount: number;
+  originalTotalAmount?: number;
+  isCapSplit?: boolean;
   routingTarget: RoutingTarget;
   isManuallyAdjusted?: boolean;
   adjustmentReason?: string;
@@ -61,6 +64,7 @@ export interface SubFolioSummaryDto {
   personalDebitAmount: number;
   personalPaidAmount: number;
   personalBalance: number;
+  personalItems?: MasterFolioLineItemDto[];
 }
 
 export interface MasterFolioTransactionDto {

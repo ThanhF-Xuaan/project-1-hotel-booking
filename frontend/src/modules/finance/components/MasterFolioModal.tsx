@@ -171,7 +171,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       const payload: BillingRoutingRuleRequest = {
         chargeCategory: newCategory,
         routeTarget: newTarget,
-        maxCoveredAmount: newMaxAmount,
+        maxCoveredAmount: newTarget === 'MASTER' ? newMaxAmount : undefined,
         isActive: true,
       };
       await masterFolioService.addRoutingRule(folio.id, payload);
@@ -218,7 +218,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       await masterFolioService.updateRoutingRule(folio.id, rule.id, {
         chargeCategory: rule.chargeCategory,
         routeTarget: editTarget,
-        maxCoveredAmount: parsedMax,
+        maxCoveredAmount: editTarget === 'MASTER' ? parsedMax : undefined,
         isActive: rule.isActive,
       });
       setEditingRuleId(null);
@@ -468,9 +468,16 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                             <tr key={`${item.referenceId}-${idx}`} className="hover:bg-neutral-50/60 transition-colors">
                               <td className="p-3 font-semibold text-neutral-900">
                                 <div>{item.description}</div>
-                                <span className="text-[10px] text-neutral-400 font-mono">
-                                  Loại: {item.chargeCategory}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                  <span className="text-[10px] text-neutral-400 font-mono">
+                                    Loại: {item.chargeCategory}
+                                  </span>
+                                  {item.isCapSplit && item.originalTotalAmount != null && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                      Hạn mức (Tổng gốc: {formatVND(item.originalTotalAmount)})
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-3 text-neutral-600 whitespace-nowrap">
                                 {item.itemDate || 'Trong kỳ lưu trú'}
@@ -548,48 +555,95 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                           </tr>
                         ) : (
                           folio.subFolios.map((sub, idx) => (
-                            <tr key={`${sub.bookingId}-${idx}`} className="hover:bg-neutral-50/60 transition-colors">
-                              <td className="p-3 font-black text-neutral-900 font-mono">
-                                {sub.roomNumber || 'Chưa gán'}
-                              </td>
-                              <td className="p-3 font-semibold text-neutral-900">
-                                {sub.guestName || 'Chưa nhập tên khách'}
-                              </td>
-                              <td className="p-3 text-neutral-600">
-                                {sub.roomTypeName || 'Hạng phòng đoàn'}
-                              </td>
-                              <td className="p-3 text-right font-mono text-emerald-700 font-bold">
-                                {formatVND(sub.coveredByMasterAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono text-amber-700 font-bold">
-                                {formatVND(sub.personalDebitAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono text-blue-700">
-                                {formatVND(sub.personalPaidAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono font-black">
-                                <span
-                                  className={
-                                    sub.personalBalance > 0
-                                      ? 'text-red-600'
-                                      : 'text-neutral-500'
-                                  }
-                                >
-                                  {formatVND(sub.personalBalance)}
-                                </span>
-                              </td>
-                              <td className="p-3 text-center whitespace-nowrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    sub.personalBalance <= 0
-                                      ? 'bg-green-100 text-green-700'
-                                      : 'bg-red-100 text-red-700'
-                                  }`}
-                                >
-                                  {sub.personalBalance <= 0 ? 'Đã Thanh Toán' : 'Chưa Quyết Toán'}
-                                </span>
-                              </td>
-                            </tr>
+                            <React.Fragment key={`${sub.bookingId}-${sub.bookingRoomId ?? idx}`}>
+                              <tr className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 font-black text-neutral-900 font-mono">
+                                  {sub.roomNumber || 'Chưa gán'}
+                                </td>
+                                <td className="p-3 font-semibold text-neutral-900">
+                                  {sub.guestName || 'Chưa nhập tên khách'}
+                                </td>
+                                <td className="p-3 text-neutral-600">
+                                  {sub.roomTypeName || 'Hạng phòng đoàn'}
+                                </td>
+                                <td className="p-3 text-right font-mono text-emerald-700 font-bold">
+                                  {formatVND(sub.coveredByMasterAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono text-amber-700 font-bold">
+                                  {formatVND(sub.personalDebitAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono text-blue-700">
+                                  {formatVND(sub.personalPaidAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono font-black">
+                                  <span
+                                    className={
+                                      sub.personalBalance > 0
+                                        ? 'text-red-600'
+                                        : 'text-neutral-500'
+                                    }
+                                  >
+                                    {formatVND(sub.personalBalance)}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      sub.personalBalance <= 0
+                                        ? 'bg-green-100 text-green-700'
+                                        : 'bg-red-100 text-red-700'
+                                    }`}
+                                  >
+                                    {sub.personalBalance <= 0 ? 'Đã Thanh Toán' : 'Chưa Quyết Toán'}
+                                  </span>
+                                </td>
+                              </tr>
+                              {sub.personalItems && sub.personalItems.length > 0 && (
+                                <tr className="bg-amber-50/30">
+                                  <td colSpan={8} className="px-4 py-2.5">
+                                    <div className="space-y-1.5">
+                                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                                        Chi tiết phát sinh cá nhân phòng {sub.roomNumber || 'N/A'} ({sub.personalItems.length} mục)
+                                      </div>
+                                      <div className="divide-y divide-amber-200/60 border border-amber-200/70 rounded-xl bg-white">
+                                        {sub.personalItems.map((pItem, pIdx) => (
+                                          <div
+                                            key={`${pItem.itemType}-${pItem.referenceId}-${pIdx}`}
+                                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                          >
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="font-semibold text-neutral-900">{pItem.description}</span>
+                                              <span className="text-[10px] font-mono text-neutral-500">[{pItem.chargeCategory}]</span>
+                                              {pItem.isCapSplit && pItem.originalTotalAmount != null && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                                  Vượt hạn mức (Tổng gốc: {formatVND(pItem.originalTotalAmount)})
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                              <span className="font-mono font-bold text-red-700">
+                                                {formatVND(pItem.totalAmount)}
+                                              </span>
+                                              {folio.status !== 'SETTLED' && folio.status !== 'CLOSED' && (
+                                                <Button
+                                                  variant="outline"
+                                                  size="sm"
+                                                  onClick={() => handleOpenAdjustment(pItem)}
+                                                  leftIcon={<ArrowRightLeft className="w-3 h-3" />}
+                                                  className="text-[10px] py-0.5 px-2"
+                                                >
+                                                  Điều chuyển sang Master
+                                                </Button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           ))
                         )}
                       </tbody>
@@ -635,7 +689,12 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                         </label>
                         <Select<RoutingTarget>
                           value={newTarget}
-                          onChange={(val) => setNewTarget(val)}
+                          onChange={(val) => {
+                            setNewTarget(val);
+                            if (val === 'SUB_FOLIO') {
+                              setNewMaxAmount(undefined);
+                            }
+                          }}
                           options={[
                             { value: 'MASTER', label: 'MASTER (Doanh nghiệp chịu)' },
                             { value: 'SUB_FOLIO', label: 'SUB_FOLIO (Khách tự trả)' },
@@ -645,12 +704,13 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
 
                       <div>
                         <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                          Hạn mức tối đa (Để trống = Vô hạn)
+                          Hạn mức tối đa / phòng {newTarget === 'SUB_FOLIO' ? '(Khóa)' : '(Trống = Vô hạn)'}
                         </label>
                         <Input
                           type="number"
-                          placeholder="Không giới hạn"
-                          value={newMaxAmount ?? ''}
+                          placeholder={newTarget === 'SUB_FOLIO' ? 'Không áp dụng (Khách tự trả)' : 'Không giới hạn'}
+                          disabled={newTarget === 'SUB_FOLIO'}
+                          value={newTarget === 'SUB_FOLIO' ? '' : (newMaxAmount ?? '')}
                           onChange={(e) =>
                             setNewMaxAmount(e.target.value ? Number(e.target.value) : undefined)
                           }
@@ -700,7 +760,13 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                                   {isEditing ? (
                                     <select
                                       value={editTarget}
-                                      onChange={(e) => setEditTarget(e.target.value as RoutingTarget)}
+                                      onChange={(e) => {
+                                        const next = e.target.value as RoutingTarget;
+                                        setEditTarget(next);
+                                        if (next === 'SUB_FOLIO') {
+                                          setEditMaxAmount('');
+                                        }
+                                      }}
                                       className="h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-800 focus:ring-2 focus:ring-red-600 focus:outline-none"
                                     >
                                       <option value="MASTER">MASTER (Doanh nghiệp chịu)</option>
@@ -726,11 +792,14 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                                       type="number"
                                       min="0"
                                       step="100000"
-                                      placeholder="Không giới hạn"
-                                      value={editMaxAmount}
+                                      disabled={editTarget === 'SUB_FOLIO'}
+                                      placeholder={editTarget === 'SUB_FOLIO' ? 'Không áp dụng' : 'Không giới hạn'}
+                                      value={editTarget === 'SUB_FOLIO' ? '' : editMaxAmount}
                                       onChange={(e) => setEditMaxAmount(e.target.value)}
-                                      className="w-36 h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-900 focus:ring-2 focus:ring-red-600 focus:outline-none"
+                                      className="w-36 h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-900 focus:ring-2 focus:ring-red-600 focus:outline-none disabled:bg-neutral-100 disabled:text-neutral-400"
                                     />
+                                  ) : rule.routeTarget === 'SUB_FOLIO' ? (
+                                    'Không tài trợ (Khách tự trả)'
                                   ) : rule.maxCoveredAmount ? (
                                     formatVND(rule.maxCoveredAmount)
                                   ) : (
@@ -937,6 +1006,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       {/* Routing Adjustment Modal */}
       {folio && (
         <RoutingAdjustmentModal
+          key={`${adjustingItem?.itemType ?? 'none'}-${adjustingItem?.referenceId ?? 'none'}-${adjustingItem?.routingTarget ?? 'none'}`}
           isOpen={isAdjustmentOpen}
           onClose={() => setIsAdjustmentOpen(false)}
           masterFolioId={folio.id}
