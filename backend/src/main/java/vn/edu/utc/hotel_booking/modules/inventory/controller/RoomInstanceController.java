@@ -18,8 +18,10 @@ import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceSearch
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAssignmentCandidateResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomInstanceResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotTimelineResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInstanceService;
 
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -84,6 +86,16 @@ public class RoomInstanceController {
             @Valid @RequestBody RoomAssignmentCandidateSearchDto request) {
         List<RoomAssignmentCandidateResponse> response = roomInstanceService.findAvailableRoomsForAssignment(request);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/timeline-slots")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Lấy lịch RoomSlot (lịch sử lưu trú, giữ chỗ, bảo trì, chờ dọn) theo cơ sở và dải ngày cho Rack View")
+    public ResponseEntity<ApiResponse<List<RoomSlotTimelineResponse>>> getTimelineSlots(
+            @RequestParam Short hotelId,
+            @RequestParam LocalDate fromDate,
+            @RequestParam LocalDate toDate) {
+        return ResponseEntity.ok(ApiResponse.success(roomInstanceService.getTimelineSlots(hotelId, fromDate, toDate)));
     }
 
     @DeleteMapping("/delete")

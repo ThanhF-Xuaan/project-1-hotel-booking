@@ -14,11 +14,14 @@ import {
   RefreshCw,
   Printer,
   BedDouble,
+  FileCode2,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
 import Select from '../../../core/components/ui/Select';
 import { ConfirmModal } from '../../../core/components/ui/Modal';
+import { downloadFile } from '../../../core/utils/downloadFile';
+import { financeService } from '../services/finance.service';
 import { masterFolioService } from '../services/masterFolio.service';
 import type {
   MasterFolioResponse,
@@ -53,6 +56,8 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   const [isLockConfirmOpen, setIsLockConfirmOpen] = useState<boolean>(false);
   const [isSettleConfirmOpen, setIsSettleConfirmOpen] = useState<boolean>(false);
   const [isActionLoading, setIsActionLoading] = useState<boolean>(false);
+  const [isExportingXml, setIsExportingXml] = useState<boolean>(false);
+  const [xmlNotice, setXmlNotice] = useState<string | null>(null);
 
   // Add Routing Rule form state
   const [newCategory, setNewCategory] = useState<ChargeCategory>('ROOM_RATE');
@@ -114,6 +119,32 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
 
   const handleAdjustmentSuccess = (updatedFolio: MasterFolioResponse) => {
     setFolio(updatedFolio);
+  };
+
+  const handleExportMasterInvoiceXml = async () => {
+    if (!folio) return;
+    try {
+      setIsExportingXml(true);
+      setXmlNotice(null);
+      const invRes = await financeService.createMasterFolioInvoice(folio.id);
+      const invoice = invRes.result;
+      if (!invoice) {
+        setXmlNotice('Không thể tạo dữ liệu Hóa đơn GTGT B2B từ Master Folio.');
+        return;
+      }
+      const xmlBlob = await financeService.exportInvoiceXml(invoice.id);
+      downloadFile(xmlBlob, `${invoice.invoiceNumber}_${folio.folioNumber}_DRAFT_ND123.xml`);
+      setXmlNotice(
+        `Đã xuất hóa đơn #${invoice.invoiceNumber} (MST: ${invoice.buyerTaxCode || 'N/A'}) ra tệp XML dữ liệu chuẩn NĐ 123/2020 & NĐ 70/2025 (Bản nháp chờ ký số CQT).`
+      );
+    } catch (err: unknown) {
+      setXmlNotice(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Lỗi khi tạo Hóa đơn GTGT B2B & tải tệp XML.'
+      );
+    } finally {
+      setIsExportingXml(false);
+    }
   };
 
   const handleConfirmLock = async () => {
@@ -715,7 +746,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                             setNewMaxAmount(e.target.value ? Number(e.target.value) : undefined)
                           }
                           min="0"
-                          step="100000"
+                          step="any"
                         />
                       </div>
 
@@ -791,7 +822,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                                     <input
                                       type="number"
                                       min="0"
-                                      step="100000"
+                                      step="any"
                                       disabled={editTarget === 'SUB_FOLIO'}
                                       placeholder={editTarget === 'SUB_FOLIO' ? 'Không áp dụng' : 'Không giới hạn'}
                                       value={editTarget === 'SUB_FOLIO' ? '' : editMaxAmount}
@@ -943,17 +974,39 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
 
         {/* Footer Actions */}
         {folio && (
-          <div className="bg-neutral-50 px-6 py-4 border-t border-neutral-200 flex items-center justify-between gap-4 shrink-0">
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="md"
-                onClick={() => window.print()}
-                leftIcon={<Printer className="w-4 h-4" />}
-              >
-                In Sổ Cái Master Folio
-              </Button>
-            </div>
+          <div className="bg-neutral-50 px-6 py-4 border-t border-neutral-200 space-y-2.5 shrink-0">
+            {xmlNotice && (
+              <div className="px-3 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-center justify-between gap-2">
+                <span>{xmlNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setXmlNotice(null)}
+                  className="text-blue-600 hover:text-blue-900 font-bold cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={() => window.print()}
+                  leftIcon={<Printer className="w-4 h-4" />}
+                >
+                  In Sổ Cái Master Folio
+                </Button>
+                <Button
+                  variant="outline"
+                  size="md"
+                  isLoading={isExportingXml}
+                  onClick={handleExportMasterInvoiceXml}
+                  leftIcon={<FileCode2 className="w-4 h-4 text-red-600" />}
+                >
+                  Xuất HĐ GTGT B2B & XML (NĐ 123/70)
+                </Button>
+              </div>
 
             <div className="flex items-center gap-3">
               {folio.status === 'OPEN' && (
@@ -998,6 +1051,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
               <Button variant="secondary" size="md" onClick={onClose}>
                 Đóng
               </Button>
+            </div>
             </div>
           </div>
         )}

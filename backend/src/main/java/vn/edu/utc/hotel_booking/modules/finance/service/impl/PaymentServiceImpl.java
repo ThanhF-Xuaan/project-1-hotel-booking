@@ -27,7 +27,10 @@ import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.ProcessRefundRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.TransactionSearchDto;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.CashFlowSummaryResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.TransactionResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.PaymentGateway;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.CallbackResult;
@@ -145,6 +148,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         OffsetDateTime paidAt = isImmediateSuccess ? OffsetDateTime.now() : null;
 
         Payment payment = Payment.builder()
+                .hotel(booking.getHotel())
                 .booking(booking)
                 .totalAmount(request.getTotalAmount())
                 .paymentPurpose(request.getPaymentPurpose() != null ? request.getPaymentPurpose() : PaymentPurpose.FULL_PAYMENT)
@@ -160,6 +164,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         if (isImmediateSuccess) {
             Transaction transaction = Transaction.builder()
                     .payment(savedPayment)
+                    .hotel(booking.getHotel())
                     .booking(booking)
                     .transactionType(TransactionType.PAYMENT)
                     .amount(request.getTotalAmount())
@@ -242,6 +247,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
             try {
                 Payment payment = Payment.builder()
+                        .hotel(contract.getHotel())
                         .groupContract(contract)
                         .totalAmount(depositAmount)
                         .paymentPurpose(PaymentPurpose.DEPOSIT)
@@ -326,6 +332,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
                 BigDecimal paymentAmount = serviceOrder.getTotalAmount();
                 payment = Payment.builder()
+                        .hotel(serviceOrder.getHotel() != null ? serviceOrder.getHotel() : booking.getHotel())
                         .booking(booking)
                         .serviceOrder(serviceOrder)
                         .totalAmount(paymentAmount)
@@ -360,6 +367,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 }
 
                 payment = Payment.builder()
+                        .hotel(booking.getHotel())
                         .booking(booking)
                         .totalAmount(paymentAmount)
                         .paymentPurpose(PaymentPurpose.FULL_PAYMENT)
@@ -441,6 +449,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
                 Transaction transaction = Transaction.builder()
                         .payment(saved)
+                        .hotel(contract.getHotel())
                         .groupContract(contract)
                         .transactionType(TransactionType.PAYMENT)
                         .amount(saved.getTotalAmount())
@@ -481,7 +490,9 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
             Transaction transaction = Transaction.builder()
                     .payment(saved)
+                    .hotel(resolveHotel(saved))
                     .booking(saved.getBooking())
+                    .serviceOrder(saved.getServiceOrder())
                     .transactionType(TransactionType.PAYMENT)
                     .amount(saved.getTotalAmount())
                     .referenceCode(buildReferenceCode(result.getTransactionReference()))
@@ -496,11 +507,14 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 so.setPaymentStatus(ServiceOrderPaymentStatus.PAID);
                 serviceOrderRepository.save(so);
                 log.info("Cập nhật đơn dịch vụ POS #{} sang PAID qua gateway {}", so.getOrderNumber(), method);
+                if (so.getReferenceType() != ServiceOrderReferenceType.WALK_IN) {
+                    syncPaymentToFolio(saved);
+                }
             } else {
                 updateInvoiceStatusIfSettled(saved.getBooking());
                 publishPaymentReceiptEmail(saved);
+                syncPaymentToFolio(saved);
             }
-            syncPaymentToFolio(saved);
         } else {
             // Gateway báo thất bại (hủy/đủ hạn mức...) → FAILED để FE hiển thị thử lại
             payment.setStatus(PaymentStatus.FAILED);
@@ -557,8 +571,17 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         Specification<Payment> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
+            if (searchDto.getHotelId() != null) {
+                predicates.add(cb.equal(root.get("hotel").get("id"), searchDto.getHotelId()));
+            }
             if (searchDto.getBookingId() != null) {
                 predicates.add(cb.equal(root.get("booking").get("id"), searchDto.getBookingId()));
+            }
+            if (searchDto.getGroupContractId() != null) {
+                predicates.add(cb.equal(root.get("groupContract").get("id"), searchDto.getGroupContractId()));
+            }
+            if (searchDto.getServiceOrderId() != null) {
+                predicates.add(cb.equal(root.get("serviceOrder").get("id"), searchDto.getServiceOrderId()));
             }
             if (searchDto.getPaymentMethod() != null) {
                 predicates.add(cb.equal(root.get("paymentMethod"), searchDto.getPaymentMethod()));
@@ -568,6 +591,12 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
             }
             if (searchDto.getStatus() != null) {
                 predicates.add(cb.equal(root.get("status"), searchDto.getStatus()));
+            }
+            if (searchDto.getFromDate() != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), searchDto.getFromDate()));
+            }
+            if (searchDto.getToDate() != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), searchDto.getToDate()));
             }
 
             return cb.and(predicates.toArray(new Predicate[0]));
@@ -611,7 +640,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
         Transaction transaction = Transaction.builder()
                 .payment(saved)
+                .hotel(resolveHotel(saved))
                 .booking(saved.getBooking())
+                .groupContract(saved.getGroupContract())
+                .serviceOrder(saved.getServiceOrder())
                 .transactionType(TransactionType.PAYMENT)
                 .amount(saved.getTotalAmount())
                 // B3: dùng mã tham chiếu thật của payment (VD: FT26... khi lễ tân xác nhận bank transfer)
@@ -870,7 +902,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
         Transaction transaction = Transaction.builder()
                 .payment(saved)
+                .hotel(resolveHotel(saved))
                 .booking(saved.getBooking())
+                .groupContract(saved.getGroupContract())
+                .serviceOrder(saved.getServiceOrder())
                 .transactionType(TransactionType.REFUND)
                 .amount(refundAmount)
                 .referenceCode(reason != null ? reason : "REFUND-" + System.currentTimeMillis())
@@ -923,7 +958,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
             Transaction transaction = Transaction.builder()
                     .payment(saved)
+                    .hotel(resolveHotel(saved))
                     .booking(saved.getBooking())
+                    .groupContract(saved.getGroupContract())
+                    .serviceOrder(saved.getServiceOrder())
                     .transactionType(TransactionType.REFUND)
                     .amount(saved.getTotalAmount())
                     .referenceCode(reference)
@@ -984,7 +1022,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
         List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
         BigDecimal totalPaid = existingPayments.stream()
-                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                 .map(Payment::getTotalAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return grandTotal.subtract(totalPaid);
@@ -998,7 +1036,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 if (inv.getStatus() != InvoiceStatus.PAID && inv.getStatus() != InvoiceStatus.CANCELLED) {
                     List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
                     BigDecimal totalPaid = existingPayments.stream()
-                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                             .map(Payment::getTotalAmount)
                             .reduce(BigDecimal.ZERO, BigDecimal::add);
                     if (totalPaid.compareTo(inv.getGrandTotal()) >= 0) {
@@ -1024,7 +1062,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 if (inv.getStatus() == InvoiceStatus.PAID) {
                     List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
                     BigDecimal totalPaid = existingPayments.stream()
-                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                             .map(Payment::getTotalAmount)
                             .reduce(BigDecimal.ZERO, BigDecimal::add);
                     if (totalPaid.compareTo(inv.getGrandTotal()) < 0) {
@@ -1038,6 +1076,193 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         } catch (Exception e) {
             log.warn("Không thể đồng bộ trạng thái hóa đơn sau hoàn tiền cho booking {}: {}", booking.getId(), e.getMessage());
         }
+    }
+
+    @Override
+    public PageResponse<TransactionResponse> filterTransactions(TransactionSearchDto searchDto) {
+        int page = searchDto.getPage() != null && searchDto.getPage() > 0 ? searchDto.getPage() - 1 : 0;
+        int size = searchDto.getPageSize() != null && searchDto.getPageSize() > 0 ? searchDto.getPageSize() : 20;
+
+        Specification<Transaction> spec = buildTransactionSpec(searchDto);
+        Page<Transaction> pageResult = transactionRepository.findAll(
+                spec,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "issuedAt", "id"))
+        );
+        return PageResponse.from(pageResult.map(financeMapper::toResponse));
+    }
+
+    @Override
+    public CashFlowSummaryResponse getCashFlowSummary(Short hotelId, LocalDate fromDate, LocalDate toDate, PaymentMethod paymentMethod) {
+        LocalDate effectiveTo = toDate != null ? toDate : LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        LocalDate effectiveFrom = fromDate != null ? fromDate : effectiveTo.minusDays(30);
+
+        TransactionSearchDto searchDto = TransactionSearchDto.builder()
+                .hotelId(hotelId)
+                .paymentMethod(paymentMethod)
+                .fromDate(effectiveFrom)
+                .toDate(effectiveTo)
+                .build();
+
+        List<Transaction> txs = transactionRepository.findAll(buildTransactionSpec(searchDto));
+        BigDecimal totalCollected = BigDecimal.ZERO;
+        BigDecimal totalRefunded = BigDecimal.ZERO;
+        long txCount = 0;
+
+        Map<PaymentMethod, BigDecimal[]> byMethodAcc = new java.util.EnumMap<>(PaymentMethod.class);
+        Map<String, BigDecimal[]> bySourceAcc = new java.util.LinkedHashMap<>();
+        Map<PaymentMethod, Long> byMethodCount = new java.util.EnumMap<>(PaymentMethod.class);
+        Map<String, Long> bySourceCount = new java.util.LinkedHashMap<>();
+
+        if (txs != null) {
+            for (Transaction tx : txs) {
+                if (!"COMPLETED".equalsIgnoreCase(tx.getStatus())) {
+                    continue;
+                }
+                BigDecimal amount = tx.getAmount() != null ? tx.getAmount() : BigDecimal.ZERO;
+                boolean isRefund = tx.getTransactionType() == TransactionType.REFUND;
+                if (isRefund) {
+                    totalRefunded = totalRefunded.add(amount);
+                } else {
+                    totalCollected = totalCollected.add(amount);
+                }
+                txCount++;
+
+                PaymentMethod method = (tx.getPayment() != null && tx.getPayment().getPaymentMethod() != null)
+                        ? tx.getPayment().getPaymentMethod()
+                        : PaymentMethod.OTHER;
+                BigDecimal[] mAcc = byMethodAcc.computeIfAbsent(method, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+                mAcc[isRefund ? 1 : 0] = mAcc[isRefund ? 1 : 0].add(amount);
+                byMethodCount.merge(method, 1L, Long::sum);
+
+                String source = resolveTransactionSourceType(tx);
+                BigDecimal[] sAcc = bySourceAcc.computeIfAbsent(source, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+                sAcc[isRefund ? 1 : 0] = sAcc[isRefund ? 1 : 0].add(amount);
+                bySourceCount.merge(source, 1L, Long::sum);
+            }
+        }
+
+        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+        OffsetDateTime startDt = effectiveFrom.atStartOfDay(vnZone).toOffsetDateTime();
+        OffsetDateTime endDt = effectiveTo.plusDays(1).atStartOfDay(vnZone).toOffsetDateTime().minusNanos(1);
+        Specification<Payment> pendingRefundSpec = (root, query, cb) -> {
+            List<Predicate> p = new ArrayList<>();
+            p.add(cb.equal(root.get("paymentPurpose"), PaymentPurpose.REFUND));
+            p.add(cb.equal(root.get("status"), PaymentStatus.PENDING));
+            p.add(cb.between(root.get("createdAt"), startDt, endDt));
+            if (hotelId != null) {
+                p.add(cb.equal(root.get("hotel").get("id"), hotelId));
+            }
+            if (paymentMethod != null) {
+                p.add(cb.equal(root.get("paymentMethod"), paymentMethod));
+            }
+            return cb.and(p.toArray(new Predicate[0]));
+        };
+        List<Payment> pendingRefunds = paymentRepository.findAll(pendingRefundSpec);
+        BigDecimal pendingRefundAmount = pendingRefunds == null ? BigDecimal.ZERO : pendingRefunds.stream()
+                .map(p -> p.getTotalAmount() != null ? p.getTotalAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<CashFlowSummaryResponse.MethodBreakdown> methodBreakdowns = byMethodAcc.entrySet().stream()
+                .map(e -> CashFlowSummaryResponse.MethodBreakdown.builder()
+                        .paymentMethod(e.getKey())
+                        .collectedAmount(e.getValue()[0])
+                        .refundedAmount(e.getValue()[1])
+                        .netAmount(e.getValue()[0].subtract(e.getValue()[1]))
+                        .transactionCount(byMethodCount.getOrDefault(e.getKey(), 0L))
+                        .build())
+                .toList();
+
+        List<CashFlowSummaryResponse.SourceBreakdown> sourceBreakdowns = bySourceAcc.entrySet().stream()
+                .map(e -> CashFlowSummaryResponse.SourceBreakdown.builder()
+                        .sourceType(e.getKey())
+                        .collectedAmount(e.getValue()[0])
+                        .refundedAmount(e.getValue()[1])
+                        .netAmount(e.getValue()[0].subtract(e.getValue()[1]))
+                        .transactionCount(bySourceCount.getOrDefault(e.getKey(), 0L))
+                        .build())
+                .toList();
+
+        return CashFlowSummaryResponse.builder()
+                .hotelId(hotelId)
+                .fromDate(effectiveFrom)
+                .toDate(effectiveTo)
+                .totalCollected(totalCollected)
+                .totalRefunded(totalRefunded)
+                .netCashFlow(totalCollected.subtract(totalRefunded))
+                .pendingRefundAmount(pendingRefundAmount)
+                .transactionCount(txCount)
+                .byMethod(methodBreakdowns)
+                .bySource(sourceBreakdowns)
+                .build();
+    }
+
+    private Specification<Transaction> buildTransactionSpec(TransactionSearchDto searchDto) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (searchDto.getHotelId() != null) {
+                predicates.add(cb.equal(root.get("hotel").get("id"), searchDto.getHotelId()));
+            }
+            if (searchDto.getBookingId() != null) {
+                predicates.add(cb.equal(root.get("booking").get("id"), searchDto.getBookingId()));
+            }
+            if (searchDto.getGroupContractId() != null) {
+                predicates.add(cb.equal(root.get("groupContract").get("id"), searchDto.getGroupContractId()));
+            }
+            if (searchDto.getServiceOrderId() != null) {
+                predicates.add(cb.equal(root.get("serviceOrder").get("id"), searchDto.getServiceOrderId()));
+            }
+            if (searchDto.getTransactionType() != null) {
+                predicates.add(cb.equal(root.get("transactionType"), searchDto.getTransactionType()));
+            }
+            if (searchDto.getPaymentMethod() != null) {
+                predicates.add(cb.equal(root.get("payment").get("paymentMethod"), searchDto.getPaymentMethod()));
+            }
+            if (searchDto.getSourceType() != null && !searchDto.getSourceType().isBlank()) {
+                switch (searchDto.getSourceType().trim().toUpperCase()) {
+                    case "SERVICE_ORDER" -> predicates.add(cb.isNotNull(root.get("serviceOrder")));
+                    case "GROUP_CONTRACT" -> predicates.add(cb.isNotNull(root.get("groupContract")));
+                    case "BOOKING" -> predicates.add(cb.isNotNull(root.get("booking")));
+                    default -> { }
+                }
+            }
+            ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+            if (searchDto.getFromDate() != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.get("issuedAt"), searchDto.getFromDate().atStartOfDay(vnZone).toOffsetDateTime()));
+            }
+            if (searchDto.getToDate() != null) {
+                predicates.add(cb.lessThanOrEqualTo(
+                        root.get("issuedAt"), searchDto.getToDate().plusDays(1).atStartOfDay(vnZone).toOffsetDateTime().minusNanos(1)));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+    }
+
+    private String resolveTransactionSourceType(Transaction tx) {
+        if (tx.getServiceOrder() != null) return "SERVICE_ORDER";
+        if (tx.getGroupContract() != null) return "GROUP_CONTRACT";
+        if (tx.getBooking() != null) return "BOOKING";
+        if (tx.getPayment() != null) {
+            if (tx.getPayment().getServiceOrder() != null) return "SERVICE_ORDER";
+            if (tx.getPayment().getGroupContract() != null) return "GROUP_CONTRACT";
+            if (tx.getPayment().getBooking() != null) return "BOOKING";
+        }
+        return "OTHER";
+    }
+
+    private vn.edu.utc.hotel_booking.modules.organization.entity.Hotel resolveHotel(Payment payment) {
+        if (payment == null) return null;
+        if (payment.getHotel() != null) return payment.getHotel();
+        if (payment.getBooking() != null && payment.getBooking().getHotel() != null) return payment.getBooking().getHotel();
+        if (payment.getGroupContract() != null && payment.getGroupContract().getHotel() != null) return payment.getGroupContract().getHotel();
+        if (payment.getServiceOrder() != null && payment.getServiceOrder().getHotel() != null) return payment.getServiceOrder().getHotel();
+        return null;
+    }
+
+    private boolean isDirectPosCash(Payment payment) {
+        return payment != null
+                && payment.getServiceOrder() != null
+                && payment.getPaymentMethod() == PaymentMethod.CASH;
     }
 
     private String maskPayload(String payload) {

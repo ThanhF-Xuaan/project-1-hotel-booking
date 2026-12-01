@@ -36,6 +36,13 @@ public interface GroupContractService {
 
     vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber);
 
+    default vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewPublicCancelContract(
+            String contractNumber,
+            String taxCodeOrPhone
+    ) {
+        return previewPublicCancelContract(contractNumber);
+    }
+
     GroupContractResponse cancelPublicContract(String contractNumber, GroupContractCancelRequest request);
 
     GroupContractResponse markNoShow(Long id, String reason, String executedBy);

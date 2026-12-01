@@ -272,4 +272,15 @@ export interface RoomAssignmentCandidateSearchDto {
   excludeBookingRoomId?: number
 }
 
+// ==================== ROOM SLOT TIMELINE HISTORY ====================
+export interface RoomSlotTimelineDto {
+  roomInstanceId: number
+  roomNumber: string
+  slotDate: string
+  status: string
+  bookingRoomId?: number | null
+  maintenanceBlockId?: number | null
+}
+
+
 

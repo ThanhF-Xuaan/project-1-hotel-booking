@@ -6,9 +6,14 @@ import jakarta.validation.Valid;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+
+import java.nio.charset.StandardCharsets;
 import vn.edu.utc.hotel_booking.common.annotation.Auditable;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
@@ -72,5 +77,42 @@ public class InvoiceController {
     @Operation(summary = "Phát hành hóa đơn chính thức (Chuyển trạng thái sang ISSUED)")
     public ApiResponse<InvoiceResponse> issueInvoice(@PathVariable Long id) {
         return ApiResponse.success("Phát hành hóa đơn thành công", invoiceService.issueInvoice(id));
+    }
+
+    @Auditable(
+            actionType = "INVOICE_CREATE_B2B",
+            entityName = "Invoice",
+            entityId = "#masterFolioId.toString()",
+            description = "'Tạo hóa đơn GTGT B2B gộp từ Master Folio ID ' + #masterFolioId",
+            captureResponse = true
+    )
+    @PostMapping("/create-from-master-folio/{masterFolioId}")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @Operation(summary = "Tạo hoặc lấy hóa đơn GTGT B2B gộp từ Master Folio đoàn (NĐ 123/2020 & NĐ 70/2025)")
+    public ApiResponse<InvoiceResponse> createFromMasterFolio(@PathVariable Long masterFolioId) {
+        return ApiResponse.success(
+                "Tạo hóa đơn GTGT B2B thành công",
+                invoiceService.createOrGetMasterFolioInvoice(masterFolioId)
+        );
+    }
+
+    @Auditable(
+            actionType = "INVOICE_EXPORT_XML",
+            entityName = "Invoice",
+            entityId = "#id.toString()",
+            description = "'Xuất tệp XML dữ liệu hóa đơn nháp ID ' + #id"
+    )
+    @GetMapping("/{id}/export-xml")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @Operation(summary = "Xuất tệp XML dữ liệu hóa đơn chuẩn NĐ 123/2020 & NĐ 70/2025 (Bản dữ liệu nháp chờ ký số CQT)")
+    public ResponseEntity<byte[]> exportXml(@PathVariable Long id) {
+        String xml = invoiceService.exportInvoiceXml(id);
+        byte[] bytes = xml.getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"Invoice_" + id + "_DRAFT_ND123.xml\"")
+                .contentType(MediaType.APPLICATION_XML)
+                .contentLength(bytes.length)
+                .body(bytes);
     }
 }

@@ -6,6 +6,8 @@ import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import vn.edu.utc.hotel_booking.common.exception.AppException;
+import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.CheckoutSettlementResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.SettlementLineItemDto;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
@@ -16,9 +18,12 @@ import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioTransactionRepository;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
+import vn.edu.utc.hotel_booking.modules.operation.repository.NightAuditRepository;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +37,9 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
     FolioRepository folioRepository;
     FolioTransactionRepository folioTransactionRepository;
     BookingLookupService bookingLookupService;
+    NightAuditRepository nightAuditRepository;
+
+    private static final java.time.ZoneOffset VN_OFFSET = java.time.ZoneOffset.ofHours(7);
 
     @Override
     @Transactional
@@ -120,11 +128,13 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
     ) {
         Folio folio = folioRepository.findById(folioId)
                 .orElseThrow(() -> new IllegalArgumentException("Folio không tồn tại với ID: " + folioId));
+        assertFolioMutable(folio, null);
 
         if (sourceType != null && sourceId != null) {
             Optional<FolioTransaction> existing = folioTransactionRepository.findBySourceTypeAndSourceId(sourceType, sourceId);
             if (existing.isPresent()) {
                 FolioTransaction tx = existing.get();
+                assertFolioMutable(folio, tx.getPostedAt());
                 tx.setCategory(category);
                 tx.setDescription(description);
                 tx.setQuantity(quantity != null ? quantity : 1);
@@ -182,11 +192,13 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
     ) {
         Folio folio = folioRepository.findById(folioId)
                 .orElseThrow(() -> new IllegalArgumentException("Folio không tồn tại với ID: " + folioId));
+        assertFolioMutable(folio, null);
 
         if (sourceType != null && sourceId != null) {
             Optional<FolioTransaction> existing = folioTransactionRepository.findBySourceTypeAndSourceId(sourceType, sourceId);
             if (existing.isPresent()) {
                 FolioTransaction tx = existing.get();
+                assertFolioMutable(folio, tx.getPostedAt());
                 tx.setCategory(category);
                 tx.setDescription(description);
                 tx.setUnitPrice(amount != null ? amount : BigDecimal.ZERO);
@@ -450,6 +462,25 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
         }
         String desc = tx.getDescription() != null ? tx.getDescription() : "";
         return desc.startsWith("Điều chuyển sang Master Folio:") || desc.startsWith("Định tuyến tiền phòng sang Master Folio");
+    }
+
+    private void assertFolioMutable(Folio folio, OffsetDateTime existingPostedAt) {
+        if (folio == null) {
+            return;
+        }
+        if (folio.getStatus() == FolioStatus.CLOSED) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Sổ cái Folio " + folio.getFolioNumber() + " đã đóng (CLOSED), không thể chỉnh sửa hoặc ghi thêm bút toán");
+        }
+        if (nightAuditRepository != null && folio.getHotel() != null && folio.getHotel().getId() != null) {
+            LocalDate businessDate = (existingPostedAt != null ? existingPostedAt : OffsetDateTime.now(VN_OFFSET))
+                    .withOffsetSameInstant(VN_OFFSET)
+                    .toLocalDate();
+            if (nightAuditRepository.existsByHotelIdAndAuditDate(folio.getHotel().getId(), businessDate)) {
+                throw new AppException(ErrorCode.NIGHT_AUDIT_ALREADY_EXECUTED,
+                        "Ngày kinh doanh " + businessDate + " đã chốt sổ Night Audit (Read-only), không thể ghi hoặc sửa bút toán");
+            }
+        }
     }
 }
 

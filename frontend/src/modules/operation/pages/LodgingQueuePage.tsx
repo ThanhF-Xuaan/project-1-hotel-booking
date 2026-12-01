@@ -68,10 +68,11 @@ function displayTime(value?: string) {
   return value && Number.isFinite(Date.parse(value)) ? vietnamTime.format(new Date(value)) : '—'
 }
 
-function computeDeclarationDeadlineText(row: LodgingQueueItem): string | null {
+function computeDeclarationDeadlineStatus(row: LodgingQueueItem, nowMs: number): { text: string; overdue: boolean } | null {
   const arrivalRaw = row.stayGuest?.checkInTime
   if (!arrivalRaw || !Number.isFinite(Date.parse(arrivalRaw))) return null
   const arrivalMs = Date.parse(arrivalRaw)
+  const vnDateStr = vietnamDate.format(new Date(arrivalMs))
   const vnParts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Ho_Chi_Minh',
     hour: '2-digit',
@@ -79,9 +80,18 @@ function computeDeclarationDeadlineText(row: LodgingQueueItem): string | null {
   }).format(new Date(arrivalMs))
   const hour = Number(vnParts)
   if (Number.isFinite(hour) && hour >= 23) {
-    return 'VN: Trước 08:00 hôm sau · NN: 12h'
+    const nextDayBase = Date.parse(`${vnDateStr}T00:00:00+07:00`) + 24 * 60 * 60 * 1000
+    const deadlineMs = nextDayBase + 8 * 60 * 60 * 1000
+    return {
+      text: 'VN: Trước 08:00 hôm sau · NN: 12h',
+      overdue: Number.isFinite(deadlineMs) && nowMs > deadlineMs,
+    }
   }
-  return 'VN: Trước 23:00 cùng ngày · NN: 12h'
+  const deadlineMs = Date.parse(`${vnDateStr}T23:00:00+07:00`)
+  return {
+    text: 'VN: Trước 23:00 cùng ngày · NN: 12h',
+    overdue: Number.isFinite(deadlineMs) && nowMs > deadlineMs,
+  }
 }
 
 function ExportDialog({ hotel, hotels, activeFilters, selectHotel, busy, close, confirm }: {
@@ -248,6 +258,7 @@ function Queue({ hotel, hotels, exportOpen, setExportOpen, selectHotel }: {
   const [filters, setFilters] = useState<Filters>(() => uncertainExport ? reconcileFilters : emptyFilters)
   const [page, setPage] = useState(0)
   const [version, setVersion] = useState(0)
+  const [clockTickMs] = useState(() => Date.now())
   const [loaded, setLoaded] = useState<LoadedPage>()
   const [dateError, setDateError] = useState('')
   const [message, setMessage] = useState<{ text: string; error?: boolean }>()
@@ -572,7 +583,7 @@ function Queue({ hotel, hotels, exportOpen, setExportOpen, selectHotel }: {
               const needsCorrection = row.status === 'ERROR' || row.status === 'FAILED'
               const hasGuest = Boolean(guest && row.stayGuestId > 0 && row.hotelId === hotel.id)
               const locked = isExportLocked(row)
-              const deadline = computeDeclarationDeadlineText(row)
+              const deadline = computeDeclarationDeadlineStatus(row, clockTickMs)
               const badgeCls = STATUS_BADGE_MAP[row.status] || 'bg-neutral-100 text-neutral-800 border-neutral-200'
               return <tr key={row.id} className="hover:bg-neutral-50/80 transition-colors">
                 <th scope="row" className={cell}>
@@ -591,8 +602,8 @@ function Queue({ hotel, hotels, exportOpen, setExportOpen, selectHotel }: {
                 <td className={cell}>
                   <div className="font-medium text-neutral-800">{displayTime(guest?.checkInTime)}</div>
                   {deadline && row.status !== 'EXPORTED' && row.status !== 'CANCELLED' && (
-                    <div className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-0.5 ${needsCorrection ? 'text-red-600' : 'text-amber-700'}`}>
-                      <Clock className="w-3 h-3 shrink-0" /> {deadline}
+                    <div className={`inline-flex items-center gap-1 text-[10px] font-semibold mt-0.5 ${needsCorrection || deadline.overdue ? 'text-red-600 font-bold' : 'text-amber-700'}`}>
+                      <Clock className="w-3 h-3 shrink-0" /> {deadline.text}{deadline.overdue ? ' (Quá hạn BCA)' : ''}
                     </div>
                   )}
                 </td>
@@ -603,7 +614,9 @@ function Queue({ hotel, hotels, exportOpen, setExportOpen, selectHotel }: {
                 </td>
                 <td className={cell}>
                   {row.errorMessage?.trim() ? (
-                    <span className="text-red-700 font-medium">{row.errorMessage.trim()}</span>
+                    <span className={row.status === 'PENDING' ? 'text-amber-700 font-medium' : 'text-red-700 font-medium'}>
+                      {row.errorMessage.trim()}
+                    </span>
                   ) : needsCorrection ? (
                     <span className="text-amber-800">Chưa ghi lý do lỗi.</span>
                   ) : (

@@ -102,16 +102,17 @@ class RoomSlotServiceImplTest {
     }
 
     @Test
-    @DisplayName("markSlotsDirty - Chuyển trạng thái sang DIRTY khi check-out")
+    @DisplayName("markSlotsDirty - Chuyển trạng thái slot hôm nay sang DIRTY khi check-out")
     void markSlotsDirty_Success() {
-        LocalDate checkIn = LocalDate.of(2026, 6, 1);
-        LocalDate checkOut = LocalDate.of(2026, 6, 2);
+        LocalDate checkIn = LocalDate.now();
+        LocalDate checkOut = checkIn.plusDays(1);
 
         RoomSlot existingSlot = RoomSlot.builder()
                 .id(1L)
                 .roomInstance(sampleRoom)
                 .slotDate(checkIn)
                 .status("OCCUPIED")
+                .bookingRoomId(55L)
                 .build();
 
         when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, checkIn))
@@ -120,7 +121,44 @@ class RoomSlotServiceImplTest {
         roomSlotService.markSlotsDirty(101, checkIn, checkOut);
 
         assertThat(existingSlot.getStatus()).isEqualTo("DIRTY");
+        assertThat(existingSlot.getBookingRoomId()).isNull();
         verify(roomSlotRepository, times(1)).save(existingSlot);
+    }
+
+    @Test
+    @DisplayName("markSlotsDirty - Giữ nguyên lịch sử ngày đã qua, đặt hôm nay DIRTY và giải phóng ngày tương lai (early checkout)")
+    void markSlotsDirty_PreservesPastOccupiedAndReleasesFuture() {
+        LocalDate today = LocalDate.now();
+        LocalDate yesterday = today.minusDays(1);
+        LocalDate tomorrow = today.plusDays(1);
+        LocalDate checkOut = today.plusDays(2);
+
+        RoomSlot pastSlot = RoomSlot.builder()
+                .id(1L).roomInstance(sampleRoom).slotDate(yesterday)
+                .status("OCCUPIED").bookingRoomId(55L).build();
+        RoomSlot todaySlot = RoomSlot.builder()
+                .id(2L).roomInstance(sampleRoom).slotDate(today)
+                .status("OCCUPIED").bookingRoomId(55L).build();
+        RoomSlot futureSlot = RoomSlot.builder()
+                .id(3L).roomInstance(sampleRoom).slotDate(tomorrow)
+                .status("OCCUPIED").bookingRoomId(55L).build();
+
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today))
+                .thenReturn(Optional.of(todaySlot));
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, tomorrow))
+                .thenReturn(Optional.of(futureSlot));
+
+        roomSlotService.markSlotsDirty(101, yesterday, checkOut);
+
+        assertThat(pastSlot.getStatus()).isEqualTo("OCCUPIED");
+        assertThat(pastSlot.getBookingRoomId()).isEqualTo(55L);
+        assertThat(todaySlot.getStatus()).isEqualTo("DIRTY");
+        assertThat(todaySlot.getBookingRoomId()).isNull();
+        assertThat(futureSlot.getStatus()).isEqualTo("READY");
+        assertThat(futureSlot.getBookingRoomId()).isNull();
+        verify(roomSlotRepository, never()).findByRoomInstanceIdAndSlotDate(101, yesterday);
+        verify(roomSlotRepository).save(todaySlot);
+        verify(roomSlotRepository).save(futureSlot);
     }
 
     @Test
@@ -171,6 +209,28 @@ class RoomSlotServiceImplTest {
         assertThat(slot.getStatus()).isEqualTo("READY");
         assertThat(slot.getBookingRoomId()).isNull();
         verify(roomSlotRepository, times(1)).save(slot);
+    }
+
+    @Test
+    @DisplayName("updateTodaySlotStatus - Khi chuyển sang READY, KHÔNG ghi đè slot OCCUPIED hoặc RESERVED")
+    void updateTodaySlotStatus_WhenReady_DoesNotOverwriteOccupiedOrReserved() {
+        LocalDate today = LocalDate.now();
+        RoomSlot occupiedSlot = RoomSlot.builder()
+                .id(1L)
+                .roomInstance(sampleRoom)
+                .slotDate(today)
+                .status("OCCUPIED")
+                .bookingRoomId(88L)
+                .build();
+
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today))
+                .thenReturn(Optional.of(occupiedSlot));
+
+        roomSlotService.updateTodaySlotStatus(101, "READY");
+
+        assertThat(occupiedSlot.getStatus()).isEqualTo("OCCUPIED");
+        assertThat(occupiedSlot.getBookingRoomId()).isEqualTo(88L);
+        verify(roomSlotRepository, never()).save(any(RoomSlot.class));
     }
 
     @Test

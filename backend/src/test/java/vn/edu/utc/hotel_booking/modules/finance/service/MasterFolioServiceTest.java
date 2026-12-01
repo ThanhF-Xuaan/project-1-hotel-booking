@@ -73,6 +73,9 @@ class MasterFolioServiceTest {
     private AuditLogService auditLogService;
 
     @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService financeCashLedgerService;
+
+    @Mock
     private FolioLedgerService folioLedgerService;
 
     @InjectMocks
@@ -500,6 +503,15 @@ class MasterFolioServiceTest {
         assertThat(settled.getTotalPaid()).isEqualByComparingTo("23100000.00");
         assertThat(settled.getBalance()).isEqualByComparingTo("0.00");
         assertThat(settled.getStatus()).isEqualTo(MasterFolioStatus.SETTLED);
+        verify(financeCashLedgerService, times(1)).recordGroupContractCashFlow(
+                eq(testMasterFolio.getContract()),
+                eq(PaymentPurpose.FULL_PAYMENT),
+                eq(PaymentMethod.BANK_TRANSFER),
+                argThat(a -> a.compareTo(new BigDecimal("11550000.00")) == 0),
+                eq("UNC-261213-999"),
+                any(),
+                eq(false)
+        );
 
         // 4. Khi Master Folio đã SETTLED (khác OPEN) -> chặn ghi nợ POST_TO_MASTER mới
         ContractServiceOrderEvent blockedEvent = new ContractServiceOrderEvent(

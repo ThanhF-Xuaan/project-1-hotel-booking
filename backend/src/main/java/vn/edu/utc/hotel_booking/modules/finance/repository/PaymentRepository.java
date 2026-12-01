@@ -8,6 +8,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Payment;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus;
 
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +20,16 @@ public interface PaymentRepository extends JpaRepository<Payment, Long>, JpaSpec
     List<Payment> findByBookingId(Long bookingId);
 
     List<Payment> findByGroupContractId(Long groupContractId);
+
+    List<Payment> findByServiceOrderId(Long serviceOrderId);
+
+    boolean existsByGroupContractIdAndPaymentPurposeAndStatus(
+            Long groupContractId, PaymentPurpose paymentPurpose, PaymentStatus status);
+
+    boolean existsByServiceOrderIdAndPaymentPurpose(Long serviceOrderId, PaymentPurpose paymentPurpose);
+
+    boolean existsByServiceOrderIdAndPaymentPurposeAndStatus(
+            Long serviceOrderId, PaymentPurpose paymentPurpose, PaymentStatus status);
 
     Optional<Payment> findFirstByGroupContractIdOrderByCreatedAtDesc(Long groupContractId);
 

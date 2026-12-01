@@ -95,7 +95,7 @@ public class MasterFolioController {
             actionType = "FOLIO_ADJUSTMENT",
             entityName = "MasterFolio",
             entityId = "#id.toString()",
-            description = "'Điều chuyển chi phí Master Folio ID ' + #id + '. Lý do: ' + #request.reason"
+            description = "'Điều chuyển chi phí Master Folio ID ' + #id + '. Lý do: ' + #request.adjustmentReason"
     )
     @PostMapping("/{id}/adjust-routing")
     @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")

@@ -23,6 +23,7 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Folio;
+import vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
 import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderCreateRequest;
 import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderSearchDto;
@@ -61,6 +62,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     VatRuleService vatRuleService;
     OperationMapper operationMapper;
     FolioLedgerService folioLedgerService;
+    FinanceCashLedgerService financeCashLedgerService;
     ApplicationEventPublisher eventPublisher;
 
     @Override
@@ -80,6 +82,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             refId = request.getBookingId();
         }
 
+        BookingRoom bookingRoomScope = null;
         Hotel hotel = null;
 
         switch (refType) {
@@ -101,6 +104,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 if (bookingRoom.getStatus() == BookingRoomStatus.CANCELLED || bookingRoom.getStatus() == BookingRoomStatus.CHECKED_OUT) {
                     throw new AppException(ErrorCode.ROOM_NOT_OCCUPIED, "Phòng này không ở trạng thái lưu trú khả dụng");
                 }
+                bookingRoomScope = bookingRoom;
                 hotel = bookingRoom.getBookingDetail().getBooking().getHotel();
                 break;
 
@@ -159,6 +163,13 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         ? ServiceOrderPaymentMethod.POST_TO_MASTER
                         : (refType == ServiceOrderReferenceType.WALK_IN ? ServiceOrderPaymentMethod.CASH : ServiceOrderPaymentMethod.POST_TO_ROOM));
 
+        if (refType == ServiceOrderReferenceType.BOOKING_ROOM
+                && paymentMethod == ServiceOrderPaymentMethod.POST_TO_ROOM
+                && bookingRoomScope != null
+                && bookingRoomScope.getStatus() != BookingRoomStatus.CHECKED_IN) {
+            throw new AppException(ErrorCode.ROOM_NOT_OCCUPIED,
+                    "Chỉ phòng đang lưu trú (CHECKED_IN) mới được ghi nợ vào phòng (POST_TO_ROOM); vui lòng chọn Tiền mặt (CASH)");
+        }
         if (refType == ServiceOrderReferenceType.CONTRACT && paymentMethod == ServiceOrderPaymentMethod.POST_TO_ROOM) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
                     "Đơn tiệc theo hợp đồng đoàn (CONTRACT) không hỗ trợ ghi nợ phòng lẻ (POST_TO_ROOM); vui lòng chọn POST_TO_MASTER, CASH hoặc VNPAY");
@@ -263,6 +274,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
         ServiceOrder saved = serviceOrderRepository.save(order);
         syncServiceOrderToFolio(saved);
+        if (financeCashLedgerService != null
+                && saved.getPaymentMethod() == ServiceOrderPaymentMethod.CASH
+                && saved.getPaymentStatus() == ServiceOrderPaymentStatus.PAID) {
+            financeCashLedgerService.recordDirectServiceOrderCashPayment(saved);
+        }
         return toEnrichedOrderResponse(saved);
     }
 
@@ -361,6 +377,15 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 menuService.restoreStock(detail.getMenu().getId(), detail.getQuantity());
             }
             voidServiceOrderOnFolio(saved);
+            if (financeCashLedgerService != null
+                    && saved.getPaymentStatus() == ServiceOrderPaymentStatus.PAID
+                    && (saved.getPaymentMethod() == ServiceOrderPaymentMethod.CASH
+                            || saved.getPaymentMethod() == ServiceOrderPaymentMethod.VNPAY)) {
+                financeCashLedgerService.recordServiceOrderRefundPending(
+                        saved,
+                        "Hủy đơn dịch vụ POS " + saved.getOrderNumber()
+                );
+            }
         } else {
             syncServiceOrderToFolio(saved);
         }
@@ -459,7 +484,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
     private void syncServiceOrderToFolio(ServiceOrder order) {
         if (order == null || order.getStatus() == ServiceOrderStatus.CANCELLED
-                || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN) {
+                || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN
+                || order.getPaymentMethod() == ServiceOrderPaymentMethod.CASH) {
             return;
         }
         if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT
@@ -559,7 +585,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
 
     private void voidServiceOrderOnFolio(ServiceOrder order) {
-        if (order == null || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN) {
+        if (order == null || order.getReferenceType() == ServiceOrderReferenceType.WALK_IN
+                || order.getPaymentMethod() == ServiceOrderPaymentMethod.CASH) {
             return;
         }
         if (order.getReferenceType() == ServiceOrderReferenceType.CONTRACT

@@ -117,4 +117,16 @@ public interface MasterFolioService {
     default MasterFolioResponse recordMasterFolioPayment(Long masterFolioId, MasterFolioPaymentRequest request, String staffUsername) {
         throw new UnsupportedOperationException("recordMasterFolioPayment chưa được triển khai");
     }
+
+    /**
+     * Kết chuyển phạt cọc / hoàn cọc và đóng Master Folio khi hợp đồng đoàn bị hủy hoặc No-Show.
+     */
+    default void settleAndCloseOnContractTermination(
+            Long contractId,
+            BigDecimal penaltyAmount,
+            BigDecimal refundAmount,
+            String reason,
+            String actor
+    ) {
+    }
 }

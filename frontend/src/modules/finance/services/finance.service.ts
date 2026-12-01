@@ -63,6 +63,12 @@ export const financeService = {
   createInvoice: (data: InvoiceCreateRequest) =>
     apiClient.post<InvoiceResponse>(`${INVOICE_URL}/create`, data),
 
+  createMasterFolioInvoice: (masterFolioId: number) =>
+    apiClient.post<InvoiceResponse>(`${INVOICE_URL}/create-from-master-folio/${masterFolioId}`, {}),
+
+  exportInvoiceXml: (id: number) =>
+    apiClient.getBlob(`${INVOICE_URL}/${id}/export-xml`),
+
   filterInvoices: (params: InvoiceSearchDto) =>
     apiClient.post<PageResponse<InvoiceResponse>>(`${INVOICE_URL}/filter`, params),
 

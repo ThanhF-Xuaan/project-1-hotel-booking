@@ -483,7 +483,8 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                         </label>
                         <input
                           type="number"
-                          step="100000"
+                          min="1"
+                          step="any"
                           value={depositAmount}
                           onChange={(e) => setDepositAmount(e.target.value)}
                           required

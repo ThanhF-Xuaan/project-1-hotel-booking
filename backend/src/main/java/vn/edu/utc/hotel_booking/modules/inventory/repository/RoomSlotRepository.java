@@ -62,4 +62,14 @@ public interface RoomSlotRepository extends JpaRepository<RoomSlot, Long> {
             @Param("roomInstanceIds") Collection<Integer> roomInstanceIds,
             @Param("slotDate") LocalDate slotDate
     );
+
+    @Query("SELECT rs FROM RoomSlot rs " +
+            "JOIN FETCH rs.roomInstance ri " +
+            "WHERE ri.hotel.id = :hotelId " +
+            "AND rs.slotDate >= :fromDate AND rs.slotDate <= :toDate")
+    List<RoomSlot> findTimelineSlotsByHotelAndDateRange(
+            @Param("hotelId") Short hotelId,
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate
+    );
 }

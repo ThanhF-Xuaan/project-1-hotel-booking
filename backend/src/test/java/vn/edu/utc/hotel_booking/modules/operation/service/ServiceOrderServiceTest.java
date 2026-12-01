@@ -53,6 +53,7 @@ class ServiceOrderServiceTest {
     @Mock VatRuleService vatRuleService;
     @Mock OperationMapper operationMapper;
     @Mock vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService folioLedgerService;
+    @Mock vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService financeCashLedgerService;
     @Mock org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
@@ -577,5 +578,93 @@ class ServiceOrderServiceTest {
         assertThatThrownBy(() -> serviceOrderService.createOrder(request))
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.FOLIO_SYNC_FAILED);
+    }
+
+    @Test
+    @DisplayName("TC_GIT_012: Đơn BOOKING_ROOM thanh toán CASH trả tại quầy KHÔNG ghi DEBIT vào Folio Ledger")
+    void createOrder_BookingRoomCash_DoesNotPostToFolio() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.CASH)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(2).build()))
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(BigDecimal.ZERO);
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(557L);
+            return so;
+        });
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .paymentMethod(so.getPaymentMethod())
+                    .paymentStatus(so.getPaymentStatus())
+                    .build();
+        });
+
+        ServiceOrderResponse resp = serviceOrderService.createOrder(request);
+
+        assertThat(resp.getPaymentMethod()).isEqualTo(ServiceOrderPaymentMethod.CASH);
+        assertThat(resp.getPaymentStatus()).isEqualTo(ServiceOrderPaymentStatus.PAID);
+        verify(folioLedgerService, never()).postDebit(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(financeCashLedgerService, times(1)).recordDirectServiceOrderCashPayment(any(ServiceOrder.class));
+    }
+
+    @Test
+    @DisplayName("TC_GIT_012: Hủy đơn POS CASH đã PAID không hoàn tự động mà tạo Payment(REFUND, PENDING) chờ kế toán duyệt")
+    void updateStatus_CancelPaidCashOrder_CreatesPendingRefundForApproval() {
+        ServiceOrder existingOrder = ServiceOrder.builder()
+                .id(558L)
+                .hotel(testHotel)
+                .orderNumber("SO-558")
+                .referenceType(ServiceOrderReferenceType.WALK_IN)
+                .status(ServiceOrderStatus.PENDING)
+                .paymentMethod(ServiceOrderPaymentMethod.CASH)
+                .paymentStatus(ServiceOrderPaymentStatus.PAID)
+                .totalAmount(new BigDecimal("400000.00"))
+                .details(List.of(ServiceOrderDetail.builder().id(1L).menu(testMenu).quantity(2).build()))
+                .build();
+
+        when(serviceOrderRepository.findById(558L)).thenReturn(Optional.of(existingOrder));
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .status(so.getStatus())
+                    .paymentMethod(so.getPaymentMethod())
+                    .paymentStatus(so.getPaymentStatus())
+                    .build();
+        });
+
+        ServiceOrderResponse resp = serviceOrderService.updateStatus(558L, ServiceOrderStatus.CANCELLED);
+
+        assertThat(resp.getStatus()).isEqualTo(ServiceOrderStatus.CANCELLED);
+        verify(menuService).restoreStock(10, 2);
+        verify(folioLedgerService, never()).postCredit(any(), any(), any(), any(), any(), any());
+        verify(financeCashLedgerService, times(1)).recordServiceOrderRefundPending(eq(existingOrder), contains("SO-558"));
+    }
+
+    @Test
+    @DisplayName("SQ-12: Chặn POST_TO_ROOM khi phòng chưa Check-in (EXPECTED)")
+    void createOrder_PostToRoomWhenExpected_ThrowsRoomNotOccupied() {
+        testBookingRoom.setStatus(BookingRoomStatus.EXPECTED);
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+
+        assertThatThrownBy(() -> serviceOrderService.createOrder(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ROOM_NOT_OCCUPIED);
     }
 }

@@ -7,6 +7,7 @@ import type {
   RoomInstanceSearchDto,
   RoomAssignmentCandidateDto,
   RoomAssignmentCandidateSearchDto,
+  RoomSlotTimelineDto,
 } from '../types/inventory.types'
 
 const BASE_URL = '/api/v1/inventory/rooms'
@@ -33,6 +34,11 @@ export const roomInstanceService = {
   },
 
   getById: (id: number) => apiClient.get<RoomInstanceDto>(`${BASE_URL}/${id}`),
+
+  getTimelineSlots: (hotelId: number, fromDate: string, toDate: string) =>
+    apiClient.get<RoomSlotTimelineDto[]>(`${BASE_URL}/timeline-slots`, {
+      params: { hotelId, fromDate, toDate },
+    }),
 
   create: (data: RoomInstanceCreateRequest) => apiClient.post<RoomInstanceDto>(BASE_URL, data),
 

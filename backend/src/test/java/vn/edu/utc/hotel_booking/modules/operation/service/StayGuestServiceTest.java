@@ -741,4 +741,67 @@ public class StayGuestServiceTest {
         assertFalse(matcher.find(), "Query must not contain raw uncast :keyword references to avoid lower(bytea) JDBC errors: " + jpql);
         assertTrue(jpql.contains("CAST(:keyword AS string)"), "Query must cast :keyword to string");
     }
+
+    @Test
+    void syncLodgingQueueOnRoomSwap_requeuesExportedGuestToPendingForBcaCompliance() {
+        StayGuest guest = StayGuest.builder()
+                .id(12L)
+                .hotel(sampleHotel)
+                .fullName("NGUYỄN VĂN A")
+                .dateOfBirth(LocalDate.of(1992, 5, 10))
+                .gender(Gender.MALE)
+                .nationality("Việt Nam")
+                .documentType(DocumentType.CCCD)
+                .documentNumber("001200001234")
+                .permanentAddress("Hà Nội")
+                .currentAddress("Sapa")
+                .reasonForStay("Công tác")
+                .roomNumber("306")
+                .checkInTime(OffsetDateTime.now().minusHours(2))
+                .expectedCheckOutTime(OffsetDateTime.now().plusDays(2))
+                .build();
+        LodgingQueue exportedQueue = LodgingQueue.builder()
+                .id(55L)
+                .stayGuest(guest)
+                .hotel(sampleHotel)
+                .status(LodgingQueueStatus.EXPORTED)
+                .batchReference("BATCH-20261201-01")
+                .exportedAt(OffsetDateTime.now().minusHours(1))
+                .build();
+
+        when(stayGuestRepository.findByBookingRoomId(305L)).thenReturn(List.of(guest));
+        when(lodgingQueueRepository.findByStayGuestIdAndIsDeletedFalse(12L)).thenReturn(Optional.of(exportedQueue));
+
+        stayGuestService.syncLodgingQueueOnRoomSwap(305L, "305", "306");
+
+        assertEquals(LodgingQueueStatus.PENDING, exportedQueue.getStatus());
+        assertNull(exportedQueue.getBatchReference());
+        assertNull(exportedQueue.getExportedAt());
+        assertNotNull(exportedQueue.getErrorMessage());
+        assertTrue(exportedQueue.getErrorMessage().contains("305 → 306"));
+        verify(lodgingQueueRepository).save(exportedQueue);
+    }
+
+    @Test
+    void syncLodgingQueueOnRoomSwap_throwsConflictWhenQueueIsProcessing() {
+        StayGuest guest = StayGuest.builder()
+                .id(13L)
+                .hotel(sampleHotel)
+                .fullName("NGUYỄN VĂN B")
+                .build();
+        LodgingQueue processingQueue = LodgingQueue.builder()
+                .id(56L)
+                .stayGuest(guest)
+                .hotel(sampleHotel)
+                .status(LodgingQueueStatus.PROCESSING)
+                .build();
+
+        when(stayGuestRepository.findByBookingRoomId(305L)).thenReturn(List.of(guest));
+        when(lodgingQueueRepository.findByStayGuestIdAndIsDeletedFalse(13L)).thenReturn(Optional.of(processingQueue));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> stayGuestService.syncLodgingQueueOnRoomSwap(305L, "305", "306"));
+        assertEquals(ErrorCode.LODGING_QUEUE_STATE_CONFLICT, ex.getErrorCode());
+        verify(lodgingQueueRepository, never()).save(any());
+    }
 }

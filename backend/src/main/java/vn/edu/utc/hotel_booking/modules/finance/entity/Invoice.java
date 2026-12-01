@@ -4,7 +4,9 @@ import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
 
 import java.math.BigDecimal;
@@ -27,11 +29,31 @@ public class Invoice {
     Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "booking_id", nullable = false)
+    @JoinColumn(name = "booking_id")
     Booking booking;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "master_folio_id")
+    MasterFolio masterFolio;
 
     @Column(name = "invoice_number", nullable = false, unique = true, length = 50)
     String invoiceNumber;
+
+    @Column(name = "buyer_name", length = 255)
+    String buyerName;
+
+    @Column(name = "buyer_tax_code", length = 50)
+    String buyerTaxCode;
+
+    @Column(name = "buyer_address", columnDefinition = "TEXT")
+    String buyerAddress;
+
+    @Column(name = "payment_method_summary", length = 150)
+    String paymentMethodSummary;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "vat_breakdown_json", columnDefinition = "jsonb")
+    String vatBreakdownJson;
 
     @Column(name = "sub_total", nullable = false, precision = 15, scale = 2)
     @Builder.Default

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261201-144500-enhance-invoices-b2b-master-folio-and-snapshot" author="utc-hotel-team">
+        <comment>Bo sung master_folio_id va snapshot nguoi mua B2B / phan tach thue suat VAT tren invoices theo ND 123/2020 va ND 70/2025</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261201-144500-enhance-invoices-b2b-master-folio-and-snapshot.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="false"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE invoices DROP CONSTRAINT IF EXISTS chk_invoices_source;
+                DROP INDEX IF EXISTS idx_invoices_master_folio;
+                ALTER TABLE invoices
+                    DROP COLUMN IF EXISTS vat_breakdown_json,
+                    DROP COLUMN IF EXISTS payment_method_summary,
+                    DROP COLUMN IF EXISTS buyer_address,
+                    DROP COLUMN IF EXISTS buyer_tax_code,
+                    DROP COLUMN IF EXISTS buyer_name,
+                    DROP COLUMN IF EXISTS master_folio_id;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

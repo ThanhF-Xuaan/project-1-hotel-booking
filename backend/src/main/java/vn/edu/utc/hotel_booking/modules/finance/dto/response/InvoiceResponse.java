@@ -19,7 +19,14 @@ public class InvoiceResponse {
     Long id;
     Long bookingId;
     String bookingNumber;
+    Long masterFolioId;
+    String masterFolioNumber;
     String invoiceNumber;
+    String buyerName;
+    String buyerTaxCode;
+    String buyerAddress;
+    String paymentMethodSummary;
+    String vatBreakdownJson;
     BigDecimal subTotal;
     BigDecimal serviceFeeRate;
     BigDecimal serviceFeeAmount;

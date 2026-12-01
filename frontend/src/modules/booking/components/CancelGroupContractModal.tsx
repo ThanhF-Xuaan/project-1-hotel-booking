@@ -19,6 +19,7 @@ export interface CancelGroupContractModalProps {
     contractNumber: string;
     companyName?: string;
     isPublic?: boolean;
+    verificationCode?: string;
   } | null;
   onSuccess: (response: GroupContractResponse) => void;
 }
@@ -53,42 +54,50 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
 
   useEffect(() => {
     if (!isOpen || !target) {
-      setPreview(null);
-      setPreviewError(null);
-      setSubmitError(null);
       return;
     }
 
+    let cancelled = false;
     const fetchPreview = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
       setIsLoadingPreview(true);
+      setPreview(null);
       setPreviewError(null);
       setSubmitError(null);
       try {
         let res;
         if (target.isPublic) {
-          res = await groupBookingService.previewPublicCancelContract(target.contractNumber);
+          res = await groupBookingService.previewPublicCancelContract(target.contractNumber, target.verificationCode);
         } else if (target.contractId) {
           res = await groupBookingService.previewCancelContract(target.contractId);
         } else {
-          res = await groupBookingService.previewPublicCancelContract(target.contractNumber);
+          res = await groupBookingService.previewPublicCancelContract(target.contractNumber, target.verificationCode);
         }
+        if (cancelled) return;
         if (res.result) {
           setPreview(res.result);
         } else {
           setPreviewError('Không thể lấy thông tin tính toán hoàn hủy từ máy chủ.');
         }
       } catch (err: unknown) {
+        if (cancelled) return;
         console.error('Lỗi khi tính toán phí hủy hợp đồng đoàn:', err);
         const errorMsg =
           (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
           'Không thể tính toán chi phí hủy hợp đồng. Vui lòng kiểm tra lại trạng thái hợp đồng.';
         setPreviewError(errorMsg);
       } finally {
-        setIsLoadingPreview(false);
+        if (!cancelled) {
+          setIsLoadingPreview(false);
+        }
       }
     };
 
     void fetchPreview();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, target]);
 
   if (!target) return null;
@@ -127,6 +136,7 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
       bankAccountNumber: bankAccountNumber.trim() || undefined,
       bankName: bankName.trim() || undefined,
       accountHolderName: accountHolderName.trim() || undefined,
+      verificationCode: target.verificationCode?.trim() || undefined,
     };
 
     try {

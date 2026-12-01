@@ -106,9 +106,16 @@ export interface InvoiceDetailResponse {
 
 export interface InvoiceResponse {
   id: number;
-  bookingId: number;
-  bookingNumber: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  masterFolioId?: number;
+  masterFolioNumber?: string;
   invoiceNumber: string;
+  buyerName?: string;
+  buyerTaxCode?: string;
+  buyerAddress?: string;
+  paymentMethodSummary?: string;
+  vatBreakdownJson?: string;
   subTotal: number;
   serviceFeeRate: number;
   serviceFeeAmount: number;

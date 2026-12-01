@@ -9,6 +9,10 @@ public interface InvoiceService {
 
     InvoiceResponse createInvoice(InvoiceCreateRequest request);
 
+    InvoiceResponse createOrGetMasterFolioInvoice(Long masterFolioId);
+
+    String exportInvoiceXml(Long invoiceId);
+
     PageResponse<InvoiceResponse> filter(InvoiceSearchDto searchDto);
 
     InvoiceResponse getById(Long id);

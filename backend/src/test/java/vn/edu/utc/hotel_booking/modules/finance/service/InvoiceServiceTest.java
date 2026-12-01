@@ -62,6 +62,15 @@ class InvoiceServiceTest {
     @Mock
     private vn.edu.utc.hotel_booking.modules.finance.repository.FolioTransactionRepository folioTransactionRepository;
 
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioRepository masterFolioRepository;
+
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService masterFolioService;
+
+    @org.mockito.Spy
+    private com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
     @InjectMocks
     private InvoiceServiceImpl invoiceService;
 
@@ -431,5 +440,125 @@ class InvoiceServiceTest {
         InvoiceResponse actual = invoiceService.getByBookingId(999L);
 
         assertThat(actual).isNull();
+    }
+
+    @Test
+    @DisplayName("TC_GIT_018: Tạo Hóa đơn B2B từ MasterFolio và xuất XML dữ liệu chuẩn NĐ 123/70 (không giả chữ ký số/MCCQT)")
+    void createOrGetMasterFolioInvoice_AndExportXml_Success() {
+        var hotel = vn.edu.utc.hotel_booking.modules.organization.entity.Hotel.builder()
+                .id((short) 1)
+                .name("Grand Hotel & Suites")
+                .address("123 Duy Tân, Cầu Giấy, Hà Nội")
+                .phone("02439998888")
+                .build();
+        var company = vn.edu.utc.hotel_booking.modules.identity.entity.Company.builder()
+                .id(5L)
+                .name("Công ty Cổ phần FPT & Đối tác <B2B>")
+                .taxCode("0101248141")
+                .address("Hà Nội")
+                .build();
+        var contract = GroupContract.builder()
+                .id(10L)
+                .contractNumber("GC-20261210-001")
+                .hotel(hotel)
+                .company(company)
+                .companyTaxCode("0101248141")
+                .groupName("FPT Tech Summit")
+                .build();
+        var mf = vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio.builder()
+                .id(99L)
+                .folioNumber("MF-20261210-0001")
+                .contract(contract)
+                .status(vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus.SETTLED)
+                .build();
+        var mfResp = vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse.builder()
+                .id(99L)
+                .folioNumber("MF-20261210-0001")
+                .buyerLegalName("Công ty Cổ phần FPT & Đối tác <B2B>")
+                .buyerTaxCode("0101248141")
+                .buyerAddress("Hà Nội")
+                .debits(List.of(
+                        vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioLineItemDto.builder()
+                                .referenceId(1001L)
+                                .itemType("ROOM_RATE")
+                                .chargeCategory(vn.edu.utc.hotel_booking.modules.finance.entity.ChargeCategory.ROOM_RATE)
+                                .roomNumber("101A")
+                                .description("Tiền phòng Deluxe")
+                                .quantity(1)
+                                .unitPrice(new BigDecimal("1000000.00"))
+                                .subtotal(new BigDecimal("1000000.00"))
+                                .serviceFeeRate(new BigDecimal("5.00"))
+                                .serviceFeeAmount(new BigDecimal("50000.00"))
+                                .vatRate(new BigDecimal("8.00"))
+                                .vatAmount(new BigDecimal("84000.00"))
+                                .totalAmount(new BigDecimal("1134000.00"))
+                                .build()
+                ))
+                .build();
+
+        when(masterFolioRepository.findById(99L)).thenReturn(java.util.Optional.of(mf));
+        when(invoiceRepository.findByMasterFolioId(99L)).thenReturn(List.of());
+        when(masterFolioService.getMasterFolioById(99L)).thenReturn(mfResp);
+        when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> {
+            Invoice i = inv.getArgument(0);
+            i.setId(501L);
+            return i;
+        });
+        when(financeMapper.toResponse(any(Invoice.class))).thenAnswer(inv -> {
+            Invoice i = inv.getArgument(0);
+            return InvoiceResponse.builder()
+                    .id(i.getId())
+                    .masterFolioId(99L)
+                    .invoiceNumber(i.getInvoiceNumber())
+                    .buyerName(i.getBuyerName())
+                    .buyerTaxCode(i.getBuyerTaxCode())
+                    .vatBreakdownJson(i.getVatBreakdownJson())
+                    .grandTotal(i.getGrandTotal())
+                    .status(i.getStatus())
+                    .build();
+        });
+
+        InvoiceResponse created = invoiceService.createOrGetMasterFolioInvoice(99L);
+
+        assertThat(created.getMasterFolioId()).isEqualTo(99L);
+        assertThat(created.getBuyerTaxCode()).isEqualTo("0101248141");
+        assertThat(created.getGrandTotal()).isEqualByComparingTo("1134000.00");
+        assertThat(created.getStatus()).isEqualTo(InvoiceStatus.PAID);
+        assertThat(created.getVatBreakdownJson()).contains("8.00");
+
+        ArgumentCaptor<Invoice> captor = ArgumentCaptor.forClass(Invoice.class);
+        verify(invoiceRepository).save(captor.capture());
+        Invoice savedEntity = captor.getValue();
+        when(invoiceRepository.findById(501L)).thenReturn(java.util.Optional.of(savedEntity));
+
+        String xml = invoiceService.exportInvoiceXml(501L);
+        assertThat(xml).contains("<HDon>").contains("DRAFT_UNSIGNED_FOR_EINVOICE_GATEWAY");
+        assertThat(xml).contains("<MST>0101248141</MST>");
+        assertThat(xml).contains("FPT &amp; Đối tác &lt;B2B&gt;");
+        assertThat(xml).doesNotContain("<Signature>");
+        assertThat(xml).doesNotContain("<MCCQT>");
+    }
+
+    @Test
+    @DisplayName("FR-BIL-04 / NĐ 123: settleAndCloseInvoice không ghi đè hóa đơn đã ISSUED")
+    void settleAndCloseInvoice_WhenAlreadyIssued_DoesNotOverwriteDetails() {
+        Invoice issued = Invoice.builder()
+                .id(88L)
+                .invoiceNumber("INV-FIXED")
+                .status(InvoiceStatus.ISSUED)
+                .grandTotal(new BigDecimal("1500000.00"))
+                .details(List.of(InvoiceDetail.builder().id(1L).description("Fixed line").totalAmount(new BigDecimal("1500000.00")).build()))
+                .build();
+        Booking booking = Booking.builder().id(23L).serviceFeeRate(BigDecimal.ZERO).build();
+
+        when(bookingLookupService.getBookingEntityById(23L)).thenReturn(booking);
+        when(invoiceRepository.findByBookingId(23L)).thenReturn(List.of(issued));
+        when(invoiceRepository.save(any(Invoice.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(financeMapper.toResponse(any(Invoice.class))).thenReturn(InvoiceResponse.builder().id(88L).status(InvoiceStatus.PAID).grandTotal(new BigDecimal("1500000.00")).build());
+
+        InvoiceResponse res = invoiceService.settleAndCloseInvoice(23L);
+        assertThat(res.getStatus()).isEqualTo(InvoiceStatus.PAID);
+        assertThat(issued.getGrandTotal()).isEqualByComparingTo("1500000.00");
+        verify(invoiceDetailRepository, never()).deleteByInvoiceId(any());
     }
 }

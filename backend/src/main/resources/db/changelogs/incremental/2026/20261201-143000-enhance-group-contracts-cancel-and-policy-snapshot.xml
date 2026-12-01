@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261201-143000-enhance-group-contracts-cancel-and-policy-snapshot" author="utc-hotel-team">
+        <comment>Cap nhat CANCEL_GIT_STANDARD 3 bac SRS D.428 va bo sung cot snapshot chinh sach huy, tien phat/hoan coc tren group_contracts</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261201-143000-enhance-group-contracts-cancel-and-policy-snapshot.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE group_contracts
+                    DROP COLUMN IF EXISTS cancelled_by,
+                    DROP COLUMN IF EXISTS cancelled_at,
+                    DROP COLUMN IF EXISTS refund_account_holder,
+                    DROP COLUMN IF EXISTS refund_bank_account,
+                    DROP COLUMN IF EXISTS refund_bank_name,
+                    DROP COLUMN IF EXISTS refund_amount,
+                    DROP COLUMN IF EXISTS cancellation_penalty_amount,
+                    DROP COLUMN IF EXISTS cancellation_policy_snapshot,
+                    DROP COLUMN IF EXISTS cancellation_policy_id;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

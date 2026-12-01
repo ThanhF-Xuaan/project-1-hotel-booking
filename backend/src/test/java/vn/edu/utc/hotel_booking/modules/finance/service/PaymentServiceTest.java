@@ -795,4 +795,92 @@ class PaymentServiceTest {
         assertThat(response.getPaymentUrl()).contains("vnp_TxnRef=");
         verify(paymentRepository).save(any(Payment.class));
     }
+
+    @Test
+    @DisplayName("processRefund: Kế toán duyệt hoàn tiền POS CASH (booking=null, serviceOrder!=null) tạo Transaction REFUND COMPLETED")
+    void processRefund_ServiceOrderCashPending_ApproveCreatesRefundTransaction() {
+        var hotel = vn.edu.utc.hotel_booking.modules.organization.entity.Hotel.builder()
+                .id((short) 1).name("SmartStay Sapa").build();
+        ServiceOrder order = ServiceOrder.builder()
+                .id(77L)
+                .hotel(hotel)
+                .orderNumber("SO-77")
+                .build();
+        Payment pendingRefund = Payment.builder()
+                .id(770L)
+                .hotel(hotel)
+                .booking(null)
+                .serviceOrder(order)
+                .totalAmount(new BigDecimal("400000.00"))
+                .paymentPurpose(PaymentPurpose.REFUND)
+                .paymentMethod(PaymentMethod.CASH)
+                .status(PaymentStatus.PENDING)
+                .build();
+
+        when(paymentRepository.findById(770L)).thenReturn(Optional.of(pendingRefund));
+        when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(financeMapper.toResponse(any(Payment.class))).thenAnswer(inv -> {
+            Payment p = inv.getArgument(0);
+            return PaymentResponse.builder()
+                    .id(p.getId())
+                    .serviceOrderId(77L)
+                    .status(p.getStatus())
+                    .paymentPurpose(p.getPaymentPurpose())
+                    .build();
+        });
+
+        ProcessRefundRequest req = ProcessRefundRequest.builder()
+                .action(ProcessRefundRequest.RefundAction.APPROVE)
+                .refundMethod(PaymentMethod.CASH)
+                .transactionReference("PC-20261201-01")
+                .note("Duyet hoan tien mat don tra bi huy")
+                .build();
+
+        PaymentResponse resp = paymentService.processRefund(770L, req);
+
+        assertThat(resp.getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        ArgumentCaptor<Transaction> txCaptor = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository).save(txCaptor.capture());
+        Transaction tx = txCaptor.getValue();
+        assertThat(tx.getTransactionType()).isEqualTo(TransactionType.REFUND);
+        assertThat(tx.getHotel()).isEqualTo(hotel);
+        assertThat(tx.getServiceOrder()).isEqualTo(order);
+        assertThat(tx.getBooking()).isNull();
+        assertThat(tx.getAmount()).isEqualByComparingTo("400000.00");
+        verifyNoInteractions(folioLedgerService);
+    }
+
+    @Test
+    @DisplayName("getCashFlowSummary: Tổng hợp thu/chi theo phương thức CASH vs BANK_TRANSFER & nguồn POS/Group")
+    void getCashFlowSummary_AggregatesByMethodAndSource() {
+        var hotel = vn.edu.utc.hotel_booking.modules.organization.entity.Hotel.builder()
+                .id((short) 1).name("SmartStay Sapa").build();
+        ServiceOrder posOrder = ServiceOrder.builder().id(11L).orderNumber("SO-11").hotel(hotel).build();
+        Payment cashPay = Payment.builder().id(1L).hotel(hotel).serviceOrder(posOrder).paymentMethod(PaymentMethod.CASH).build();
+        Payment bankPay = Payment.builder().id(2L).hotel(hotel).booking(testBooking).paymentMethod(PaymentMethod.BANK_TRANSFER).build();
+
+        Transaction tx1 = Transaction.builder()
+                .id(101L).hotel(hotel).payment(cashPay).serviceOrder(posOrder)
+                .transactionType(TransactionType.PAYMENT).amount(new BigDecimal("400000.00")).status("COMPLETED").build();
+        Transaction tx2 = Transaction.builder()
+                .id(102L).hotel(hotel).payment(bankPay).booking(testBooking)
+                .transactionType(TransactionType.PAYMENT).amount(new BigDecimal("1500000.00")).status("COMPLETED").build();
+        Transaction tx3 = Transaction.builder()
+                .id(103L).hotel(hotel).payment(cashPay).serviceOrder(posOrder)
+                .transactionType(TransactionType.REFUND).amount(new BigDecimal("100000.00")).status("COMPLETED").build();
+
+        when(transactionRepository.findAll(any(org.springframework.data.jpa.domain.Specification.class)))
+                .thenReturn(List.of(tx1, tx2, tx3));
+        when(paymentRepository.findAll(any(org.springframework.data.jpa.domain.Specification.class)))
+                .thenReturn(List.of(Payment.builder().totalAmount(new BigDecimal("250000.00")).status(PaymentStatus.PENDING).build()));
+
+        var summary = paymentService.getCashFlowSummary((short) 1, java.time.LocalDate.now(), java.time.LocalDate.now(), null);
+
+        assertThat(summary.getTotalCollected()).isEqualByComparingTo("1900000.00");
+        assertThat(summary.getTotalRefunded()).isEqualByComparingTo("100000.00");
+        assertThat(summary.getNetCashFlow()).isEqualByComparingTo("1800000.00");
+        assertThat(summary.getPendingRefundAmount()).isEqualByComparingTo("250000.00");
+        assertThat(summary.getByMethod()).hasSize(2);
+        assertThat(summary.getBySource()).hasSize(2);
+    }
 }

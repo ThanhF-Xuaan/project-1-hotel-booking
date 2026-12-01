@@ -85,7 +85,12 @@ export const GroupBookingLookupPage: React.FC = () => {
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanNumber = contractNumber.trim();
+    const cleanTax = taxCode.trim();
     if (!cleanNumber) return;
+    if (!cleanTax) {
+      setSearchError('Vui lòng nhập Mã số thuế hoặc Số điện thoại doanh nghiệp để xác thực tra cứu hợp đồng.');
+      return;
+    }
 
     setIsSearching(true);
     setSearchError('');
@@ -95,7 +100,7 @@ export const GroupBookingLookupPage: React.FC = () => {
     try {
       const res = await groupBookingService.getPublicContractByNumber(
         cleanNumber,
-        taxCode.trim() || undefined
+        cleanTax
       );
 
       if (res && res.result) {
@@ -154,7 +159,9 @@ export const GroupBookingLookupPage: React.FC = () => {
           handleSync(event.data.status, event.data.contractNumber);
         }
       };
-    } catch {}
+    } catch {
+      /* ignore BroadcastChannel unavailable */
+    }
 
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type === 'VNPAY_PAYMENT_COMPLETED') {
@@ -168,7 +175,9 @@ export const GroupBookingLookupPage: React.FC = () => {
         try {
           const parsed = JSON.parse(event.newValue);
           handleSync(parsed.status, parsed.contractNumber);
-        } catch {}
+        } catch {
+          /* ignore malformed storage event */
+        }
       }
     };
     window.addEventListener('storage', onStorage);
@@ -187,7 +196,7 @@ export const GroupBookingLookupPage: React.FC = () => {
     let active = true;
     const interval = setInterval(async () => {
       try {
-        const res = await groupBookingService.getLatestPaymentStatus(contract.contractNumber);
+        const res = await groupBookingService.getLatestPaymentStatus(contract.contractNumber, taxCode.trim());
         if (!active) return;
         if (res?.result && res.result.status === 'SUCCESS') {
           clearInterval(interval);
@@ -209,7 +218,7 @@ export const GroupBookingLookupPage: React.FC = () => {
       clearInterval(interval);
       clearTimeout(timeout);
     };
-  }, [isPollingPayment, contract?.contractNumber, refreshContract]);
+  }, [isPollingPayment, contract?.contractNumber, taxCode, refreshContract]);
 
   const remainingDeposit = contract
     ? Math.max(0, (contract.depositAmount || 0) - (contract.depositPaidAmount || 0))
@@ -247,7 +256,9 @@ export const GroupBookingLookupPage: React.FC = () => {
               returnUrl: window.location.pathname + window.location.search,
             })
           );
-        } catch {}
+        } catch {
+          /* ignore storage quota/security error */
+        }
 
         window.open(res.result.paymentUrl, '_blank');
         setIsPollingPayment(true);
@@ -339,10 +350,11 @@ export const GroupBookingLookupPage: React.FC = () => {
             </div>
             <div>
               <Input
-                label="Mã số thuế / SĐT liên hệ"
-                placeholder="VD: 0100109106 hoặc 0912..."
+                label="Mã số thuế / SĐT liên hệ *"
+                placeholder="VD: 0100109106 hoặc 02462556789"
                 value={taxCode}
                 onChange={(e) => setTaxCode(e.target.value)}
+                required
                 className="h-11"
               />
             </div>
@@ -626,6 +638,7 @@ export const GroupBookingLookupPage: React.FC = () => {
             contractNumber: contract.contractNumber,
             companyName: contract.companyName,
             isPublic: true,
+            verificationCode: taxCode.trim(),
           }}
           onSuccess={(res) => {
             setContract(res);

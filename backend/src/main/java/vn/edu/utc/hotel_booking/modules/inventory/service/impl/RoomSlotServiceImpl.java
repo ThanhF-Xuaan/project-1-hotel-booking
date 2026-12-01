@@ -137,12 +137,25 @@ public class RoomSlotServiceImpl implements RoomSlotService {
         if (roomInstanceId == null || checkIn == null || checkOut == null) {
             return;
         }
+        LocalDate today = LocalDate.now();
         LocalDate cur = checkIn;
         while (cur.isBefore(checkOut)) {
+            if (cur.isBefore(today)) {
+                // Giữ nguyên lịch sử lưu trú (OCCUPIED) cho các đêm đã qua
+                cur = cur.plusDays(1);
+                continue;
+            }
             Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, cur);
             if (optSlot.isPresent()) {
                 RoomSlot slot = optSlot.get();
-                slot.setStatus("DIRTY");
+                if (cur.isEqual(today)) {
+                    slot.setStatus("DIRTY");
+                } else {
+                    // Nếu khách trả phòng sớm cho các đêm tương lai > today -> giải phóng về READY để bán lại
+                    slot.setStatus("READY");
+                }
+                slot.setBookingRoomId(null);
+                slot.setReservedAt(null);
                 roomSlotRepository.save(slot);
             }
             cur = cur.plusDays(1);
@@ -157,10 +170,17 @@ public class RoomSlotServiceImpl implements RoomSlotService {
         }
         LocalDate today = LocalDate.now();
         roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, today).ifPresent(slot -> {
-            slot.setStatus(status);
             if (vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlotStatus.READY.name().equalsIgnoreCase(status)) {
+                String current = slot.getStatus();
+                if ("OCCUPIED".equalsIgnoreCase(current) || "RESERVED".equalsIgnoreCase(current)) {
+                    // Không xóa lịch sử đang ở hoặc lượt giữ chỗ kế tiếp trong ngày khi buồng phòng bấm READY
+                    return;
+                }
+                slot.setStatus(status);
                 slot.setBookingRoomId(null);
                 slot.setReservedAt(null);
+            } else {
+                slot.setStatus(status);
             }
             roomSlotRepository.save(slot);
         });

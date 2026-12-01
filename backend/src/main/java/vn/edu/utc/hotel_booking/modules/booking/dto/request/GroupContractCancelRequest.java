@@ -30,4 +30,8 @@ public class GroupContractCancelRequest {
 
     @Schema(description = "Tên chủ tài khoản ngân hàng doanh nghiệp nhận tiền hoàn cọc", example = "CONG TY TNHH ABC")
     String accountHolderName;
+
+    @JsonAlias({"taxCode", "phone", "verificationCode"})
+    @Schema(description = "Mã số thuế hoặc SĐT xác thực khi hủy từ cổng B2B Portal công khai", example = "0101248141")
+    String verificationCode;
 }

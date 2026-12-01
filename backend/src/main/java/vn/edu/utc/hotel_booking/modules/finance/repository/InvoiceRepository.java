@@ -13,6 +13,8 @@ public interface InvoiceRepository extends JpaRepository<Invoice, Long>, JpaSpec
 
     List<Invoice> findByBookingId(Long bookingId);
 
+    List<Invoice> findByMasterFolioId(Long masterFolioId);
+
     Optional<Invoice> findByInvoiceNumber(String invoiceNumber);
 
     boolean existsByInvoiceNumber(String invoiceNumber);

@@ -26,6 +26,7 @@ import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
 import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Company;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Staff;
+import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
 import vn.edu.utc.hotel_booking.modules.identity.service.CompanyService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffLookupService;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -73,6 +74,21 @@ class GroupContractServiceTest {
 
     @Mock
     private GroupContractWorkbookWriter groupContractWorkbookWriter;
+
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.repository.PaymentRepository paymentRepository;
+
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService financeCashLedgerService;
+
+    @Mock
+    private AuditLogService auditLogService;
+
+    @Mock
+    private BookingPolicyResolverService bookingPolicyResolverService;
+
+    @org.mockito.Spy
+    private com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @InjectMocks
     private GroupContractServiceImpl groupContractService;
@@ -199,6 +215,15 @@ class GroupContractServiceTest {
 
         verify(masterFolioService, times(1)).createMasterFolioForContract(eq(contract), any(BigDecimal.class));
         verify(groupInquiryService, times(1)).markConvertedByContractId(100L);
+        verify(financeCashLedgerService, times(1)).recordGroupContractCashFlow(
+                eq(contract),
+                eq(vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose.DEPOSIT),
+                eq(vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod.BANK_TRANSFER),
+                argThat(a -> a.compareTo(BigDecimal.valueOf(50000000)) == 0),
+                eq("TXN-VNPAY-998877"),
+                eq("Đã chuyển khoản cọc 50%"),
+                eq(true)
+        );
     }
 
     @Test
@@ -446,5 +471,97 @@ class GroupContractServiceTest {
 
         jakarta.persistence.criteria.Predicate resultPredicate = capturedSpec.toPredicate(root, query, cb);
         assertThat(resultPredicate).isNotNull();
+    }
+
+    @Test
+    @DisplayName("TC_GIT_024: Public Portal tra cứu bắt buộc đúng MST/SĐT (chặn bỏ trống hoặc sai mã)")
+    void getPublicContractByNumber_RequiresValidTaxCodeOrPhone() {
+        Company company = Company.builder().id(5L).name("FPT").contactPhone("02473007300").build();
+        GroupContract contract = GroupContract.builder()
+                .id(100L)
+                .contractNumber("GC-20261210-001")
+                .company(company)
+                .companyTaxCode("0101778163")
+                .status(GroupContractStatus.DEPOSIT_PAID)
+                .build();
+
+        when(groupContractRepository.findByContractNumber("GC-20261210-001")).thenReturn(Optional.of(contract));
+        when(groupContractRepository.findById(100L)).thenReturn(Optional.of(contract));
+        when(masterFolioService.getByContractId(100L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> groupContractService.getPublicContractByNumber("GC-20261210-001", ""))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.UNAUTHORIZED);
+
+        assertThatThrownBy(() -> groupContractService.getPublicContractByNumber("GC-20261210-001", "00"))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.UNAUTHORIZED);
+
+        GroupContractResponse ok = groupContractService.getPublicContractByNumber("GC-20261210-001", "0101778163");
+        assertThat(ok.getContractNumber()).isEqualTo("GC-20261210-001");
+        verify(auditLogService).recordLog(any(), eq("PUBLIC_PORTAL_CONTRACT_LOOKUP"), eq("GROUP_CONTRACT"), eq("100"), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("TC_GIT_020 / CRUD Policy Snapshot: Hủy hợp đồng tạo Payment REFUND PENDING, AuditLog và đóng MasterFolio")
+    void cancelPublicContract_WithDynamicPolicyAndRefund_CreatesPendingRefundPayment() throws Exception {
+        String snapshotJson = """
+                {
+                  "policyId": 9,
+                  "name": "GIT Custom CRUD",
+                  "tiers": [
+                    {"minDays": 30, "maxDays": null, "penaltyPercent": 0.00, "description": "Miễn phí >=30 ngày"},
+                    {"minDays": 6, "maxDays": 29, "penaltyPercent": 50.00, "description": "Phạt 50% từ 6-29 ngày"},
+                    {"minDays": 0, "maxDays": 5, "penaltyPercent": 100.00, "description": "Phạt 100% <6 ngày"}
+                  ]
+                }
+                """;
+        GroupContract contract = GroupContract.builder()
+                .id(101L)
+                .contractNumber("GC-20261210-002")
+                .companyTaxCode("0101778163")
+                .status(GroupContractStatus.DEPOSIT_PAID)
+                .checkInDate(LocalDate.now().plusDays(15))
+                .checkOutDate(LocalDate.now().plusDays(17))
+                .depositAmount(new BigDecimal("30000000.00"))
+                .depositPaidAmount(new BigDecimal("30000000.00"))
+                .depositPaidAt(OffsetDateTime.now().minusDays(2))
+                .cancellationPolicyId(9)
+                .cancellationPolicySnapshot(snapshotJson)
+                .roomBlocks(new ArrayList<>())
+                .build();
+
+        GroupContractCancelRequest req = GroupContractCancelRequest.builder()
+                .cancellationReason("Dời lịch hội nghị")
+                .bankName("Vietcombank")
+                .bankAccountNumber("0011001234567")
+                .accountHolderName("FPT")
+                .verificationCode("0101778163")
+                .build();
+
+        when(groupContractRepository.findByContractNumber("GC-20261210-002")).thenReturn(Optional.of(contract));
+        when(groupContractRepository.findById(101L)).thenReturn(Optional.of(contract));
+        when(groupContractRepository.save(any(GroupContract.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        GroupContractResponse res = groupContractService.cancelPublicContract("GC-20261210-002", req);
+
+        assertThat(res.getStatus()).isEqualTo(GroupContractStatus.CANCELLED);
+        assertThat(res.getCancellationPenaltyAmount()).isEqualByComparingTo("15000000.00");
+        assertThat(res.getRefundAmount()).isEqualByComparingTo("15000000.00");
+        assertThat(res.getRefundBankName()).isEqualTo("Vietcombank");
+        verify(paymentRepository).save(argThat(p ->
+                p.getPaymentPurpose() == vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose.REFUND
+                        && p.getStatus() == vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus.PENDING
+                        && p.getTotalAmount().compareTo(new BigDecimal("15000000.00")) == 0
+        ));
+        verify(masterFolioService).settleAndCloseOnContractTermination(
+                eq(101L),
+                argThat(a -> a.compareTo(new BigDecimal("15000000.00")) == 0),
+                argThat(r -> r.compareTo(new BigDecimal("15000000.00")) == 0),
+                any(),
+                eq("ONLINE_CORPORATE_PORTAL")
+        );
+        verify(auditLogService).recordLog(any(), eq("PUBLIC_PORTAL_CONTRACT_CANCEL"), eq("GROUP_CONTRACT"), eq("101"), any(), any(), eq("ONLINE_CORPORATE_PORTAL"), any());
     }
 }

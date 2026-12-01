@@ -946,8 +946,8 @@ Thực trạng vận hành chuỗi đòi hỏi phải xây dựng một **Hệ t
 <td>AC2</td>
 <td>Tính phí phạt hủy Đơn Khách Đoàn (&gt;= 6 phòng)</td>
 <td>Nhân viên Sales/Lễ tân thực hiện hủy đơn đoàn.</td>
-<td><p>1. Trước ngày Cut-off Date (trên hợp đồng): Phí phạt = 0 VNĐ, giải phóng toàn bộ Group Room Block.</p>
-<p>2. Sau ngày Cut-off Date: Tự động tính Phí phạt = 100% Tiền đặt cọc (50% tổng giá trị hợp đồng đã thu).</p></td>
+<td><p>1. Áp dụng bảng bậc phạt hủy của Chính sách Khách đoàn (GIT) cấu hình qua CRUD (mặc định 3 bậc theo D.428: hủy trước &gt;= 30 ngày: phạt 0% - hoàn 100% cọc; từ 6 đến 29 ngày: phạt 50% cọc; dưới 6 ngày hoặc No-Show: phạt 100% tiền cọc theo Điều 328 BLDS 2015), đóng băng snapshot tại thời điểm tạo hợp đồng.</p>
+<p>2. Giải phóng toàn bộ Group Room Block, hủy hàng đợi BCA, đóng Master Folio và tự động tạo bản ghi hoàn tiền (Payment REFUND PENDING) nếu tiền hoàn &gt; 0.</p></td>
 </tr>
 <tr>
 <td>AC3</td>
@@ -1116,7 +1116,7 @@ Các chi phí phát sinh cá nhân (Minibar, Giặt là, Giờ hát) giữ lại
 
 **AC3 (Chuyển tiếp chi phí linh hoạt):** Lễ tân có thể thao tác kéo-thả hoặc chuyển đổi thủ công một giao dịch bất kỳ từ Sub-Folio sang Master Folio (hoặc ngược lại) trước khi thực hiện thanh toán.
 
-**AC4 (Quyết toán & Xuất hóa đơn gộp):** Khi quyết toán đoàn, Master Folio tổng hợp toàn bộ danh sách chi phí chi tiết theo hạng mục, hiển thị tổng tiền cọc, số tiền còn thiếu và xuất Hóa đơn GTGT gộp cho cả đoàn.
+**AC4 (Quyết toán & Xuất hóa đơn gộp):** Khi quyết toán đoàn, Master Folio tổng hợp toàn bộ danh sách chi phí chi tiết theo hạng mục, hiển thị tổng tiền cọc, số tiền còn thiếu, hỗ trợ tạo Hóa đơn GTGT gộp B2B gắn `master_folio_id` (lưu snapshot Tên/MST/Địa chỉ người mua và tách từng thuế suất VAT) và xuất tệp XML dữ liệu chuẩn NĐ 123/2020 &amp; NĐ 70/2025 (dưới dạng dữ liệu nháp chờ ký số qua Cổng HĐĐT/TVAN, không giả chữ ký số hay mã CQT).
 
 #### US17 – Báo cáo và Xuất dữ liệu Khai báo Thông báo Lưu trú
 

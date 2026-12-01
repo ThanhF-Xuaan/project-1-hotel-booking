@@ -1025,7 +1025,7 @@ public class BookingServiceImpl implements BookingService {
                 BigDecimal diffPerNight = targetRoomType.getBasePrice().subtract(currentRoomType.getBasePrice());
                 priceDifference = diffPerNight.multiply(BigDecimal.valueOf(remainingNights));
 
-                if (priceDifference.compareTo(BigDecimal.ZERO) != 0) {
+                if (priceDifference.compareTo(BigDecimal.ZERO) > 0) {
                     BigDecimal subtotalDiff = priceDifference;
                     BigDecimal serviceFeeRate = booking.getServiceFeeRate() != null ? booking.getServiceFeeRate() : BigDecimal.ZERO;
                     BigDecimal serviceFeeDiff = subtotalDiff.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
@@ -1062,6 +1062,71 @@ public class BookingServiceImpl implements BookingService {
                     booking.setTotalVatAmount(booking.getTotalVatAmount().add(savedCharge.getVatAmount()));
                     booking.setTotalAmount(booking.getTotalAmount().add(savedCharge.getTotalAmount()));
                     bookingRepository.save(booking);
+
+                    if (folioLedgerService != null && savedCharge.getId() != null) {
+                        try {
+                            Folio roomFolio = folioLedgerService.getOrCreateFolio(booking.getId(), bookingRoom.getId());
+                            if (roomFolio != null && roomFolio.getStatus() != FolioStatus.CLOSED) {
+                                folioLedgerService.postDebit(
+                                        roomFolio.getId(),
+                                        "SURCHARGE",
+                                        "BOOKING_CHARGE",
+                                        savedCharge.getId(),
+                                        savedCharge.getItemName(),
+                                        1,
+                                        savedCharge.getSubtotal(),
+                                        savedCharge.getSubtotal(),
+                                        savedCharge.getServiceFeeRate(),
+                                        savedCharge.getServiceFeeAmount(),
+                                        savedCharge.getVatRate(),
+                                        savedCharge.getVatAmount(),
+                                        savedCharge.getTotalAmount()
+                                );
+                            }
+                        } catch (Exception e) {
+                            log.warn("Không thể đồng bộ chênh lệch nâng hạng phòng vào Folio {}: {}", bookingRoom.getId(), e.getMessage());
+                        }
+                    }
+                } else if (priceDifference.compareTo(BigDecimal.ZERO) < 0) {
+                    BigDecimal absSub = priceDifference.abs();
+                    BigDecimal serviceFeeRate = booking.getServiceFeeRate() != null ? booking.getServiceFeeRate() : BigDecimal.ZERO;
+                    BigDecimal absFee = absSub.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    BigDecimal absTaxable = absSub.add(absFee);
+                    BigDecimal vatRate = BigDecimal.valueOf(8);
+                    Integer vatCatId = currentRoomType.getTaxCategoryId() != null ? currentRoomType.getTaxCategoryId() : targetRoomType.getTaxCategoryId();
+                    if (vatCatId != null) {
+                        BigDecimal activeVat = vatRuleService.getActiveVatPercent(vatCatId, effectiveDate);
+                        if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
+                            vatRate = activeVat;
+                        }
+                    }
+                    BigDecimal absVat = absTaxable.multiply(vatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    BigDecimal grossCredit = absSub.add(absFee).add(absVat);
+
+                    booking.setSubtotalAmount(booking.getSubtotalAmount().subtract(absSub).max(BigDecimal.ZERO));
+                    booking.setServiceFeeAmount(booking.getServiceFeeAmount().subtract(absFee).max(BigDecimal.ZERO));
+                    booking.setTotalVatAmount(booking.getTotalVatAmount().subtract(absVat).max(BigDecimal.ZERO));
+                    booking.setTotalAmount(booking.getTotalAmount().subtract(grossCredit).max(BigDecimal.ZERO));
+                    bookingRepository.save(booking);
+
+                    if (folioLedgerService != null) {
+                        try {
+                            Folio roomFolio = folioLedgerService.getOrCreateFolio(booking.getId(), bookingRoom.getId());
+                            if (roomFolio != null && roomFolio.getStatus() != FolioStatus.CLOSED) {
+                                String targetRoomTypeName = targetRoomType.getRoomType() != null ? targetRoomType.getRoomType().getName() : "Phòng";
+                                folioLedgerService.postCredit(
+                                        roomFolio.getId(),
+                                        "ADJUSTMENT",
+                                        "ROOM_SWAP_DOWNGRADE",
+                                        bookingRoom.getId(),
+                                        "Giảm trừ hạ hạng phòng sang " + targetRoomTypeName + " (" + remainingNights + " đêm)",
+                                        grossCredit
+                                );
+                            }
+                        } catch (Exception e) {
+                            log.warn("Không thể ghi bút toán giảm trừ hạ hạng phòng vào Folio {}: {}", bookingRoom.getId(), e.getMessage());
+                        }
+                    }
                 }
             }
         }
@@ -1088,8 +1153,15 @@ public class BookingServiceImpl implements BookingService {
         }
         bookingRoomService.save(bookingRoom);
 
-        // 6. Đồng bộ BCA LodgingQueue
-        stayGuestService.syncLodgingQueueForBookingRoom(bookingRoom.getId());
+        // 6. Đồng bộ BCA LodgingQueue (chỉ thực hiện khi phòng đã CHECKED_IN để không khai báo khống trước khi nhận phòng)
+        if (isInHouse) {
+            stayGuestService.syncLodgingQueueForBookingRoom(bookingRoom.getId());
+            stayGuestService.syncLodgingQueueOnRoomSwap(
+                    bookingRoom.getId(),
+                    currentRoom.getRoomNumber(),
+                    targetRoom.getRoomNumber()
+            );
+        }
 
         // 7. Lưu vết lịch sử RoomSwapRecord
         String staffUsername = SecurityUtils.getCurrentUsername().orElse("RECEPTIONIST");

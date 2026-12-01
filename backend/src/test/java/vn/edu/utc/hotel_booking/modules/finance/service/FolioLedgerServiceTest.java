@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -42,6 +43,9 @@ class FolioLedgerServiceTest {
 
     @Mock
     private BookingLookupService bookingLookupService;
+
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.operation.repository.NightAuditRepository nightAuditRepository;
 
     @InjectMocks
     private FolioLedgerServiceImpl folioLedgerService;
@@ -316,6 +320,37 @@ class FolioLedgerServiceTest {
         Folio created = folioLedgerService.getOrCreateFolio(18L, 22L);
 
         assertThat(created.getFolioNumber()).isEqualTo("FOL-BK1794972398109239-101A-22");
+    }
+
+    @Test
+    @DisplayName("TC_GIT_016 / Luật Kế toán 2015: Chặn postDebit và postCredit khi Folio đã CLOSED")
+    void postDebitAndCredit_WhenFolioClosed_ThrowsException() {
+        testFolio.setStatus(FolioStatus.CLOSED);
+        when(folioRepository.findById(100L)).thenReturn(Optional.of(testFolio));
+
+        assertThatThrownBy(() -> folioLedgerService.postDebit(
+                100L, "SERVICE", "SERVICE_ORDER", 1L, "Test", new BigDecimal("10000")))
+                .isInstanceOf(vn.edu.utc.hotel_booking.common.exception.AppException.class)
+                .hasMessageContaining("CLOSED");
+
+        assertThatThrownBy(() -> folioLedgerService.postCredit(
+                100L, "PAYMENT", "PAYMENT", 1L, "Test", new BigDecimal("10000")))
+                .isInstanceOf(vn.edu.utc.hotel_booking.common.exception.AppException.class)
+                .hasMessageContaining("CLOSED");
+
+        verify(folioTransactionRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("TC_GIT_015 / SRS US24 AC3: Chặn postDebit khi ngày kinh doanh đã chốt Night Audit")
+    void postDebit_WhenNightAuditCompleted_ThrowsNightAuditAlreadyExecuted() {
+        when(folioRepository.findById(100L)).thenReturn(Optional.of(testFolio));
+        when(nightAuditRepository.existsByHotelIdAndAuditDate(eq((short) 1), any())).thenReturn(true);
+
+        assertThatThrownBy(() -> folioLedgerService.postDebit(
+                100L, "SERVICE", "SERVICE_ORDER", 2L, "Test", new BigDecimal("10000")))
+                .isInstanceOf(vn.edu.utc.hotel_booking.common.exception.AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", vn.edu.utc.hotel_booking.common.exception.ErrorCode.NIGHT_AUDIT_ALREADY_EXECUTED);
     }
 }
 

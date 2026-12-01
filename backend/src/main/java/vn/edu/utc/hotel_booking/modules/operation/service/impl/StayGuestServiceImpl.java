@@ -354,6 +354,57 @@ public class StayGuestServiceImpl implements StayGuestService {
 
     @Override
     @Transactional
+    public void syncLodgingQueueOnRoomSwap(Long bookingRoomId, String previousRoomNumber, String newRoomNumber) {
+        if (bookingRoomId == null) {
+            return;
+        }
+        List<StayGuest> guests = stayGuestRepository.findByBookingRoomId(bookingRoomId).stream()
+                .sorted(Comparator.comparing(StayGuest::getId))
+                .toList();
+        if (guests.isEmpty()) {
+            return;
+        }
+
+        List<byte[]> keys = guests.stream().map(g -> ActiveStayDedup.key(stayGuestRepository, g)).toList();
+        ActiveStayDedup.lock(stayGuestRepository, keys);
+
+        String prevLabel = StringUtils.hasText(previousRoomNumber) ? previousRoomNumber.trim() : "?";
+        String nextLabel = StringUtils.hasText(newRoomNumber) ? newRoomNumber.trim() : "?";
+        String swapNote = "Đổi phòng " + prevLabel + " → " + nextLabel + " (cập nhật khai báo BCA)";
+
+        for (int i = 0; i < guests.size(); i++) {
+            StayGuest guest = guests.get(i);
+            LodgingQueue queue = lockQueueAndRefresh(guest);
+            ActiveStayDedup.verifyUnchanged(keys.get(i), ActiveStayDedup.key(stayGuestRepository, guest));
+            if (Boolean.TRUE.equals(guest.getIsDeleted()) || guest.getActualCheckOutTime() != null) {
+                continue;
+            }
+            if (queue == null || queue.getStatus() == LodgingQueueStatus.CANCELLED) {
+                continue;
+            }
+            if (queue.getStatus() == LodgingQueueStatus.PROCESSING) {
+                throw LodgingExportStateGuard.stateConflict();
+            }
+
+            List<String> missingFields = validateBcaFields(guest);
+            if (queue.getStatus() == LodgingQueueStatus.EXPORTED) {
+                // Khách đã xuất báo cáo ở phòng cũ nhưng chuyển phòng mới -> mở lại PENDING để khai báo lại phòng thực tế theo Luật Cư trú
+                queue.setExportedAt(null);
+                queue.setBatchReference(null);
+            }
+            if (missingFields.isEmpty()) {
+                queue.setStatus(LodgingQueueStatus.PENDING);
+                queue.setErrorMessage(swapNote);
+            } else {
+                queue.setStatus(LodgingQueueStatus.ERROR);
+                queue.setErrorMessage(swapNote + " · Thiếu thông tin chuẩn BCA: " + String.join(", ", missingFields));
+            }
+            lodgingQueueRepository.save(queue);
+        }
+    }
+
+    @Override
+    @Transactional
     public void cancelLodgingQueueForBookingRoom(Long bookingRoomId) {
         if (bookingRoomId == null) {
             return;

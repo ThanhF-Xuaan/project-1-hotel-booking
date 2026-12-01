@@ -181,8 +181,8 @@ export const RoutingAdjustmentModal: React.FC<RoutingAdjustmentModalProps> = ({
           <Input
             label="Số tiền điều chuyển (VNĐ) *"
             type="number"
-            min="1000"
-            step="1000"
+            min="1"
+            step="any"
             value={amount}
             onChange={(e) => setAmount(Math.max(0, Number(e.target.value) || 0))}
             leftIcon={<DollarSign className="w-4 h-4 text-neutral-400" />}

@@ -119,21 +119,19 @@ export const groupBookingService = {
     apiClient.post<GroupContractResponse>(`${BASE_URL}/${id}/no-show`, { reason }),
 
   /**
-   * Tra cứu công khai hợp đồng đoàn cho cổng Doanh nghiệp B2B (Public Portal)
+   * Tra cứu công khai hợp đồng đoàn cho cổng Doanh nghiệp B2B (Public Portal - yêu cầu xác thực MST/SĐT)
    */
   getPublicContractByNumber: (contractNumber: string, taxCode?: string) =>
     apiClient.get<GroupContractResponse>(
-      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}${
-        taxCode ? `?taxCode=${encodeURIComponent(taxCode)}` : ''
-      }`
+      `/api/v1/public/group-contracts/lookup?contractNumber=${encodeURIComponent(contractNumber)}&taxCode=${encodeURIComponent(taxCode || '')}`
     ),
 
   /**
-   * Xem trước mức phạt hủy đoàn bậc thang trên Portal Doanh nghiệp B2B
+   * Xem trước mức phạt hủy đoàn bậc thang trên Portal Doanh nghiệp B2B (kèm xác thực MST/SĐT)
    */
-  previewPublicCancelContract: (contractNumber: string) =>
+  previewPublicCancelContract: (contractNumber: string, taxCode?: string) =>
     apiClient.get<GroupContractCancelPreviewResponse>(
-      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/cancel-preview`
+      `/api/v1/public/group-contracts/cancel-preview?contractNumber=${encodeURIComponent(contractNumber)}&taxCode=${encodeURIComponent(taxCode || '')}`
     ),
 
   /**
@@ -141,7 +139,9 @@ export const groupBookingService = {
    */
   cancelPublicContract: (contractNumber: string, data: GroupContractCancelRequest) =>
     apiClient.post<GroupContractResponse>(
-      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/cancel`,
+      `/api/v1/public/group-contracts/cancel?contractNumber=${encodeURIComponent(contractNumber)}${
+        data.verificationCode ? `&taxCode=${encodeURIComponent(data.verificationCode)}` : ''
+      }`,
       data
     ),
 
@@ -271,24 +271,26 @@ export const groupBookingService = {
   /**
    * Tạo giao dịch thanh toán đặt cọc 50% qua cổng VNPAY Sandbox trên B2B Corporate Portal
    */
-  createPublicGroupVnPayPayment: (contractNumber: string, phone?: string, amount?: number) =>
-    apiClient.post<{
+  createPublicGroupVnPayPayment: (contractNumber: string, taxCodeOrPhone?: string, amount?: number) => {
+    const params = new URLSearchParams();
+    if (taxCodeOrPhone) params.set('taxCode', taxCodeOrPhone);
+    if (amount !== undefined) params.set('amount', String(amount));
+    const qs = params.toString();
+    return apiClient.post<{
       paymentUrl: string;
       paymentId: number;
       txnRef: string;
       expiresAt: string;
     }>(
-      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/create-vnpay`,
-      {
-        phone,
-        amount,
-      }
-    ),
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/create-vnpay${qs ? `?${qs}` : ''}`,
+      {}
+    );
+  },
 
   /**
    * Lấy trạng thái giao dịch thanh toán mới nhất của hợp đồng đoàn (cho B2B Portal polling)
    */
-  getLatestPaymentStatus: (contractNumber: string) =>
+  getLatestPaymentStatus: (contractNumber: string, taxCode?: string) =>
     apiClient.get<{
       paymentId: number;
       contractId: number;
@@ -299,7 +301,7 @@ export const groupBookingService = {
       transactionReference?: string;
       updatedAt?: string;
     } | null>(
-      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/latest-status`
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/latest-status?taxCode=${encodeURIComponent(taxCode || '')}`
     ),
 
   /**

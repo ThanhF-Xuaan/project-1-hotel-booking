@@ -57,6 +57,15 @@ export interface GroupContractResponse {
   governingLaw?: string;
   status: GroupContractStatus;
   cancellationReason?: string;
+  cancellationPolicyId?: number;
+  cancellationPolicySnapshot?: string;
+  cancellationPenaltyAmount?: number;
+  refundAmount?: number;
+  refundBankName?: string;
+  refundBankAccount?: string;
+  refundAccountHolder?: string;
+  cancelledAt?: string;
+  cancelledBy?: string;
   specialRequests?: string;
   masterFolioId?: number;
   masterFolioNumber?: string;
@@ -121,6 +130,7 @@ export interface GroupContractCancelRequest {
   bankName?: string;
   bankAccountNumber?: string;
   accountHolderName?: string;
+  verificationCode?: string;
 }
 
 export interface GroupContractCancelPreviewResponse {

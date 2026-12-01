@@ -1,5 +1,6 @@
 package vn.edu.utc.hotel_booking.modules.finance.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -19,30 +20,42 @@ import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.InvoiceCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.InvoiceSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.InvoiceResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioLineItemDto;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Folio;
 import vn.edu.utc.hotel_booking.modules.finance.entity.FolioTransaction;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Invoice;
 import vn.edu.utc.hotel_booking.modules.finance.entity.InvoiceDetail;
 import vn.edu.utc.hotel_booking.modules.finance.entity.InvoiceLineType;
 import vn.edu.utc.hotel_booking.modules.finance.entity.InvoiceStatus;
+import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
+import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus;
 import vn.edu.utc.hotel_booking.modules.finance.entity.Payment;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus;
 import vn.edu.utc.hotel_booking.modules.finance.mapper.FinanceMapper;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioTransactionRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.InvoiceDetailRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.InvoiceRepository;
+import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.PaymentRepository;
 import vn.edu.utc.hotel_booking.modules.finance.service.InvoiceService;
+import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderDetailResponse;
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderResponse;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
+import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -59,6 +72,9 @@ public class InvoiceServiceImpl implements InvoiceService {
     FinanceMapper financeMapper;
     FolioRepository folioRepository;
     FolioTransactionRepository folioTransactionRepository;
+    MasterFolioRepository masterFolioRepository;
+    MasterFolioService masterFolioService;
+    ObjectMapper objectMapper;
 
     @Override
     @Transactional
@@ -447,6 +463,7 @@ public class InvoiceServiceImpl implements InvoiceService {
         invoice.setServiceFeeAmount(serviceFeeAmount);
         invoice.setVatAmount(totalVat);
         invoice.setGrandTotal(grandTotal);
+        applyBookingBuyerSnapshot(invoice, booking, details);
     }
 
     @Override
@@ -460,6 +477,16 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         if (existingInvoices != null && !existingInvoices.isEmpty()) {
             invoice = existingInvoices.get(0);
+            if (invoice.getStatus() == InvoiceStatus.ISSUED || invoice.getStatus() == InvoiceStatus.PAID) {
+                if (invoice.getStatus() != InvoiceStatus.PAID) {
+                    invoice.setStatus(InvoiceStatus.PAID);
+                    if (invoice.getIssuedAt() == null) {
+                        invoice.setIssuedAt(OffsetDateTime.now());
+                    }
+                    return financeMapper.toResponse(invoiceRepository.save(invoice));
+                }
+                return financeMapper.toResponse(invoice);
+            }
         } else {
             invoice = Invoice.builder()
                     .booking(booking)
@@ -474,6 +501,217 @@ public class InvoiceServiceImpl implements InvoiceService {
 
         Invoice saved = invoiceRepository.save(invoice);
         return financeMapper.toResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public InvoiceResponse createOrGetMasterFolioInvoice(Long masterFolioId) {
+        if (masterFolioRepository == null || masterFolioService == null) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Chưa cấu hình dịch vụ Master Folio để xuất hóa đơn B2B");
+        }
+        MasterFolio mf = masterFolioRepository.findById(masterFolioId)
+                .orElseThrow(() -> new AppException(ErrorCode.MASTER_FOLIO_NOT_FOUND));
+
+        List<Invoice> existing = invoiceRepository.findByMasterFolioId(masterFolioId);
+        Invoice invoice;
+        if (existing != null && !existing.isEmpty()) {
+            invoice = existing.get(0);
+            if (invoice.getStatus() == InvoiceStatus.ISSUED || invoice.getStatus() == InvoiceStatus.PAID) {
+                return financeMapper.toResponse(invoice);
+            }
+            invoice.getDetails().clear();
+        } else {
+            invoice = Invoice.builder()
+                    .masterFolio(mf)
+                    .invoiceNumber(generateInvoiceNumber())
+                    .status(InvoiceStatus.DRAFT)
+                    .build();
+        }
+
+        if (invoice.getId() != null && invoiceDetailRepository != null) {
+            invoiceDetailRepository.deleteByInvoiceId(invoice.getId());
+            invoiceDetailRepository.flush();
+        }
+
+        MasterFolioResponse mfResp = masterFolioService.getMasterFolioById(masterFolioId);
+        List<InvoiceDetail> details = new ArrayList<>();
+        BigDecimal subTotal = BigDecimal.ZERO;
+        BigDecimal totalFee = BigDecimal.ZERO;
+        BigDecimal totalVat = BigDecimal.ZERO;
+
+        if (mfResp.getDebits() != null) {
+            for (MasterFolioLineItemDto item : mfResp.getDebits()) {
+                BigDecimal sub = item.getSubtotal() != null ? item.getSubtotal() : BigDecimal.ZERO;
+                BigDecimal fee = item.getServiceFeeAmount() != null ? item.getServiceFeeAmount() : BigDecimal.ZERO;
+                BigDecimal vat = item.getVatAmount() != null ? item.getVatAmount() : BigDecimal.ZERO;
+                BigDecimal total = item.getTotalAmount() != null ? item.getTotalAmount() : sub.add(fee).add(vat);
+                InvoiceLineType lineType = mapMasterItemLineType(item);
+
+                details.add(InvoiceDetail.builder()
+                        .invoice(invoice)
+                        .referenceId(item.getReferenceId() != null ? item.getReferenceId() : masterFolioId)
+                        .lineType(lineType)
+                        .description((item.getRoomNumber() != null ? "[" + item.getRoomNumber() + "] " : "")
+                                + (item.getDescription() != null ? item.getDescription() : "Chi phí hợp đồng đoàn"))
+                        .quantity(item.getQuantity() != null ? item.getQuantity() : 1)
+                        .unitPrice(item.getUnitPrice() != null ? item.getUnitPrice() : sub)
+                        .subtotal(sub)
+                        .serviceFeeRate(item.getServiceFeeRate() != null ? item.getServiceFeeRate() : BigDecimal.ZERO)
+                        .serviceFeeAmount(fee)
+                        .vatRate(item.getVatRate() != null ? item.getVatRate() : BigDecimal.ZERO)
+                        .vatAmount(vat)
+                        .totalAmount(total)
+                        .build());
+
+                subTotal = subTotal.add(sub);
+                totalFee = totalFee.add(fee);
+                totalVat = totalVat.add(vat);
+            }
+        }
+
+        BigDecimal grandTotal = subTotal.add(totalFee).add(totalVat);
+        BigDecimal effectiveServiceFeeRate = subTotal.compareTo(BigDecimal.ZERO) > 0
+                ? totalFee.multiply(BigDecimal.valueOf(100)).divide(subTotal, 2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        invoice.getDetails().addAll(details);
+        invoice.setSubTotal(subTotal);
+        invoice.setServiceFeeRate(effectiveServiceFeeRate);
+        invoice.setServiceFeeAmount(totalFee);
+        invoice.setVatAmount(totalVat);
+        invoice.setGrandTotal(grandTotal);
+
+        GroupContract contract = mf.getContract();
+        String buyerName = (mfResp.getBuyerLegalName() != null && !mfResp.getBuyerLegalName().isBlank())
+                ? mfResp.getBuyerLegalName()
+                : (contract != null && contract.getCompany() != null && contract.getCompany().getName() != null)
+                        ? contract.getCompany().getName()
+                        : (contract != null ? contract.getGroupName() : "Khách hàng doanh nghiệp");
+        String buyerTaxCode = (contract != null && contract.getCompanyTaxCode() != null && !contract.getCompanyTaxCode().isBlank())
+                ? contract.getCompanyTaxCode()
+                : (mfResp.getBuyerTaxCode() != null ? mfResp.getBuyerTaxCode() : "");
+        String buyerAddress = (mfResp.getBuyerAddress() != null && !mfResp.getBuyerAddress().isBlank())
+                ? mfResp.getBuyerAddress()
+                : (contract != null && contract.getCompany() != null ? contract.getCompany().getAddress() : "");
+
+        invoice.setBuyerName(buyerName);
+        invoice.setBuyerTaxCode(buyerTaxCode);
+        invoice.setBuyerAddress(buyerAddress);
+        invoice.setPaymentMethodSummary("TM/CK");
+        invoice.setVatBreakdownJson(serializeVatBreakdown(details));
+
+        if (mf.getStatus() == MasterFolioStatus.SETTLED || mf.getStatus() == MasterFolioStatus.CLOSED) {
+            invoice.setStatus(InvoiceStatus.PAID);
+            if (invoice.getIssuedAt() == null) {
+                invoice.setIssuedAt(OffsetDateTime.now());
+            }
+        }
+
+        return financeMapper.toResponse(invoiceRepository.save(invoice));
+    }
+
+    @Override
+    public String exportInvoiceXml(Long invoiceId) {
+        Invoice invoice = invoiceRepository.findById(invoiceId)
+                .orElseThrow(() -> new AppException(ErrorCode.INVOICE_NOT_FOUND, "Không tìm thấy hóa đơn ID: " + invoiceId));
+
+        Hotel hotel = null;
+        if (invoice.getBooking() != null) {
+            hotel = invoice.getBooking().getHotel();
+        } else if (invoice.getMasterFolio() != null && invoice.getMasterFolio().getContract() != null) {
+            hotel = invoice.getMasterFolio().getContract().getHotel();
+        }
+
+        String sellerName = hotel != null && hotel.getName() != null ? hotel.getName() : "SmartStay Hospitality Chain";
+        String sellerAddress = hotel != null && hotel.getAddress() != null ? hotel.getAddress() : "Việt Nam";
+        String sellerPhone = hotel != null && hotel.getPhone() != null ? hotel.getPhone() : "";
+
+        OffsetDateTime issueTime = invoice.getIssuedAt() != null ? invoice.getIssuedAt() : OffsetDateTime.now(ZoneOffset.ofHours(7));
+        String issueDateStr = issueTime.withOffsetSameInstant(ZoneOffset.ofHours(7)).format(DateTimeFormatter.ISO_LOCAL_DATE);
+
+        StringBuilder xml = new StringBuilder();
+        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        xml.append("<!-- NĐ 123/2020/NĐ-CP & NĐ 70/2025/NĐ-CP: Tệp XML dữ liệu đối soát / chờ ký số qua Cổng HĐĐT (Chưa có Chữ ký số & Mã CQT) -->\n");
+        xml.append("<HDon>\n");
+        xml.append("  <DLHDon Id=\"DL-").append(escapeXml(invoice.getInvoiceNumber())).append("\">\n");
+        xml.append("    <TTChung>\n");
+        xml.append("      <PBan>2.0.1</PBan>\n");
+        xml.append("      <THDon>HÓA ĐƠN GIÁ TRỊ GIA TĂNG (DỮ LIỆU NHÁP CHƯA KÝ SỐ)</THDon>\n");
+        xml.append("      <KHMSHDon>1</KHMSHDon>\n");
+        xml.append("      <KHHDon>C26TSY</KHHDon>\n");
+        xml.append("      <SHDon>").append(escapeXml(invoice.getInvoiceNumber())).append("</SHDon>\n");
+        xml.append("      <NLap>").append(issueDateStr).append("</NLap>\n");
+        xml.append("      <DVTTe>VND</DVTTe>\n");
+        xml.append("      <TGia>1</TGia>\n");
+        xml.append("      <HTTToan>").append(escapeXml(invoice.getPaymentMethodSummary() != null ? invoice.getPaymentMethodSummary() : "TM/CK")).append("</HTTToan>\n");
+        xml.append("      <TrangThaiDuLieu>DRAFT_UNSIGNED_FOR_EINVOICE_GATEWAY</TrangThaiDuLieu>\n");
+        xml.append("    </TTChung>\n");
+        xml.append("    <NDHDon>\n");
+        xml.append("      <NBan>\n");
+        xml.append("        <Ten>").append(escapeXml(sellerName)).append("</Ten>\n");
+        xml.append("        <MST>MST_SMARTSTAY_SANDBOX</MST>\n");
+        xml.append("        <DChi>").append(escapeXml(sellerAddress)).append("</DChi>\n");
+        xml.append("        <SDThoai>").append(escapeXml(sellerPhone)).append("</SDThoai>\n");
+        xml.append("      </NBan>\n");
+        xml.append("      <NMua>\n");
+        xml.append("        <Ten>").append(escapeXml(invoice.getBuyerName() != null ? invoice.getBuyerName() : "Khách lẻ")).append("</Ten>\n");
+        xml.append("        <MST>").append(escapeXml(invoice.getBuyerTaxCode() != null ? invoice.getBuyerTaxCode() : "")).append("</MST>\n");
+        xml.append("        <DChi>").append(escapeXml(invoice.getBuyerAddress() != null ? invoice.getBuyerAddress() : "")).append("</DChi>\n");
+        xml.append("      </NMua>\n");
+        xml.append("      <DSHHDVu>\n");
+
+        List<InvoiceDetail> invDetails = invoice.getDetails() != null ? invoice.getDetails() : List.of();
+        Map<BigDecimal, BigDecimal[]> vatSummary = new LinkedHashMap<>();
+        int stt = 1;
+        for (InvoiceDetail d : invDetails) {
+            BigDecimal sub = d.getSubtotal() != null ? d.getSubtotal() : BigDecimal.ZERO;
+            BigDecimal fee = d.getServiceFeeAmount() != null ? d.getServiceFeeAmount() : BigDecimal.ZERO;
+            BigDecimal taxable = sub.add(fee);
+            BigDecimal rate = d.getVatRate() != null ? d.getVatRate().setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+            BigDecimal vat = d.getVatAmount() != null ? d.getVatAmount() : BigDecimal.ZERO;
+            BigDecimal total = d.getTotalAmount() != null ? d.getTotalAmount() : taxable.add(vat);
+
+            BigDecimal[] bucket = vatSummary.computeIfAbsent(rate, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+            bucket[0] = bucket[0].add(taxable);
+            bucket[1] = bucket[1].add(vat);
+
+            xml.append("        <HHDVu>\n");
+            xml.append("          <TChat>1</TChat>\n");
+            xml.append("          <STT>").append(stt++).append("</STT>\n");
+            xml.append("          <THHDVu>").append(escapeXml(d.getDescription())).append("</THHDVu>\n");
+            xml.append("          <DVTinh>Lần</DVTinh>\n");
+            xml.append("          <SLuong>").append(d.getQuantity() != null ? d.getQuantity() : 1).append("</SLuong>\n");
+            xml.append("          <DGia>").append(d.getUnitPrice() != null ? d.getUnitPrice().toPlainString() : "0").append("</DGia>\n");
+            xml.append("          <PhiDichVu>").append(fee.toPlainString()).append("</PhiDichVu>\n");
+            xml.append("          <ThTien>").append(taxable.toPlainString()).append("</ThTien>\n");
+            xml.append("          <TSuat>").append(rate.stripTrailingZeros().toPlainString()).append("%</TSuat>\n");
+            xml.append("          <TThue>").append(vat.toPlainString()).append("</TThue>\n");
+            xml.append("          <ThTienCoThue>").append(total.toPlainString()).append("</ThTienCoThue>\n");
+            xml.append("        </HHDVu>\n");
+        }
+        xml.append("      </DSHHDVu>\n");
+        xml.append("      <TToan>\n");
+        xml.append("        <THTTLTSuat>\n");
+        for (Map.Entry<BigDecimal, BigDecimal[]> entry : vatSummary.entrySet()) {
+            xml.append("          <LTSuat>\n");
+            xml.append("            <TSuat>").append(entry.getKey().stripTrailingZeros().toPlainString()).append("%</TSuat>\n");
+            xml.append("            <ThTien>").append(entry.getValue()[0].toPlainString()).append("</ThTien>\n");
+            xml.append("            <TThue>").append(entry.getValue()[1].toPlainString()).append("</TThue>\n");
+            xml.append("          </LTSuat>\n");
+        }
+        xml.append("        </THTTLTSuat>\n");
+        BigDecimal tgTThue = invoice.getVatAmount() != null ? invoice.getVatAmount() : BigDecimal.ZERO;
+        BigDecimal tgThanhToan = invoice.getGrandTotal() != null ? invoice.getGrandTotal() : BigDecimal.ZERO;
+        BigDecimal tgCThue = tgThanhToan.subtract(tgTThue);
+        xml.append("        <TgTCThue>").append(tgCThue.toPlainString()).append("</TgTCThue>\n");
+        xml.append("        <TgTThue>").append(tgTThue.toPlainString()).append("</TgTThue>\n");
+        xml.append("        <TgTTTBSo>").append(tgThanhToan.toPlainString()).append("</TgTTTBSo>\n");
+        xml.append("        <GhiChuPhapLy>Dữ liệu mô phỏng / chờ ký số qua Cổng HĐĐT. Chưa có Chữ ký số và Mã CQT.</GhiChuPhapLy>\n");
+        xml.append("      </TToan>\n");
+        xml.append("    </NDHDon>\n");
+        xml.append("  </DLHDon>\n");
+        xml.append("</HDon>\n");
+        return xml.toString();
     }
 
     @Override
@@ -547,7 +785,8 @@ public class InvoiceServiceImpl implements InvoiceService {
         }
         List<Payment> payments = paymentRepository.findByBookingId(booking.getId());
         BigDecimal totalPaid = (payments == null ? List.<Payment>of() : payments).stream()
-                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS
+                        && !(p.getServiceOrder() != null && p.getPaymentMethod() == PaymentMethod.CASH))
                 .map(Payment::getTotalAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
@@ -563,5 +802,82 @@ public class InvoiceServiceImpl implements InvoiceService {
 
     private String generateInvoiceNumber() {
         return "INV" + System.currentTimeMillis() + (int) (Math.random() * 900 + 100);
+    }
+
+    private void applyBookingBuyerSnapshot(Invoice invoice, Booking booking, List<InvoiceDetail> details) {
+        if (booking != null) {
+            if (booking.getCompany() != null) {
+                invoice.setBuyerName(booking.getCompany().getName());
+                invoice.setBuyerTaxCode(booking.getCompany().getTaxCode());
+                invoice.setBuyerAddress(booking.getCompany().getAddress());
+            } else if (booking.getBookingGuest() != null) {
+                invoice.setBuyerName(booking.getBookingGuest().getFullName());
+                invoice.setBuyerTaxCode("");
+                invoice.setBuyerAddress("");
+            }
+        }
+        if (invoice.getPaymentMethodSummary() == null || invoice.getPaymentMethodSummary().isBlank()) {
+            invoice.setPaymentMethodSummary("TM/CK");
+        }
+        invoice.setVatBreakdownJson(serializeVatBreakdown(details));
+    }
+
+    private InvoiceLineType mapMasterItemLineType(MasterFolioLineItemDto item) {
+        String type = item.getItemType() != null ? item.getItemType().toUpperCase() : "";
+        String cat = item.getChargeCategory() != null ? item.getChargeCategory().name() : "";
+        if ("ROOM_RATE".equals(type) || "ROOM_RATE".equals(cat)) {
+            return InvoiceLineType.ROOM_RATE;
+        }
+        if ("PENALTY".equals(cat)) {
+            return InvoiceLineType.PENALTY;
+        }
+        if ("BOOKING_CHARGE".equals(type) || "SURCHARGE".equals(cat)) {
+            return InvoiceLineType.SURCHARGE;
+        }
+        if ("MINIBAR".equals(cat) || "FNB".equals(cat)) {
+            return InvoiceLineType.PRODUCT;
+        }
+        return InvoiceLineType.SERVICE;
+    }
+
+    private String serializeVatBreakdown(List<InvoiceDetail> details) {
+        if (details == null || details.isEmpty()) {
+            return "[]";
+        }
+        Map<BigDecimal, BigDecimal[]> buckets = new LinkedHashMap<>();
+        for (InvoiceDetail d : details) {
+            BigDecimal rate = d.getVatRate() != null ? d.getVatRate().setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+            BigDecimal sub = d.getSubtotal() != null ? d.getSubtotal() : BigDecimal.ZERO;
+            BigDecimal fee = d.getServiceFeeAmount() != null ? d.getServiceFeeAmount() : BigDecimal.ZERO;
+            BigDecimal vat = d.getVatAmount() != null ? d.getVatAmount() : BigDecimal.ZERO;
+            BigDecimal[] agg = buckets.computeIfAbsent(rate, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+            agg[0] = agg[0].add(sub).add(fee);
+            agg[1] = agg[1].add(vat);
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map.Entry<BigDecimal, BigDecimal[]> e : buckets.entrySet()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("vatRate", e.getKey());
+            row.put("taxableAmount", e.getValue()[0]);
+            row.put("vatAmount", e.getValue()[1]);
+            rows.add(row);
+        }
+        try {
+            return objectMapper != null ? objectMapper.writeValueAsString(rows) : "[]";
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    private String escapeXml(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
     }
 }

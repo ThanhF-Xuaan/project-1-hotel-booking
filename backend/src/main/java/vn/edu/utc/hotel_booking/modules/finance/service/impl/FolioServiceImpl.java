@@ -391,6 +391,9 @@ public class FolioServiceImpl implements FolioService {
         List<PaymentResponse> payments = paymentService.getByBookingId(booking.getId());
         if (payments != null) {
             for (PaymentResponse p : payments) {
+                if (p.getServiceOrderId() != null && p.getPaymentMethod() == PaymentMethod.CASH) {
+                    continue;
+                }
                 FolioPaymentDto paymentDto = FolioPaymentDto.builder()
                         .paymentId(p.getId())
                         .paymentMethod(p.getPaymentMethod() != null ? p.getPaymentMethod().name() : "OTHER")

@@ -20,6 +20,7 @@ import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceSearch
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAssignmentCandidateResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomInstanceResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotTimelineResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstanceStatus;
@@ -119,13 +120,20 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
         roomInstance.setCurrentStatus(status);
         RoomInstance saved = roomInstanceRepository.save(roomInstance);
 
-        // Đồng bộ trạng thái vào RoomSlot hôm nay
+        // Đồng bộ trạng thái vào RoomSlot hôm nay (không ghi đè mất slot OCCUPIED/RESERVED đang hoạt động)
         LocalDate today = LocalDate.now();
         roomSlotRepository.findByRoomInstanceIdAndSlotDate(id, today).ifPresent(slot -> {
-            slot.setStatus(status);
             if (RoomSlotStatus.READY.name().equalsIgnoreCase(status)) {
+                String current = slot.getStatus();
+                if (RoomSlotStatus.OCCUPIED.name().equalsIgnoreCase(current)
+                        || RoomSlotStatus.RESERVED.name().equalsIgnoreCase(current)) {
+                    return;
+                }
+                slot.setStatus(status);
                 slot.setBookingRoomId(null);
                 slot.setReservedAt(null);
+            } else {
+                slot.setStatus(status);
             }
             roomSlotRepository.save(slot);
         });
@@ -342,5 +350,24 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
                 .thenComparing(RoomAssignmentCandidateResponse::getRoomNumber, Comparator.nullsLast(String::compareToIgnoreCase)));
 
         return candidates;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<RoomSlotTimelineResponse> getTimelineSlots(Short hotelId, LocalDate fromDate, LocalDate toDate) {
+        if (hotelId == null || fromDate == null || toDate == null || toDate.isBefore(fromDate)) {
+            return List.of();
+        }
+        LocalDate boundedToDate = toDate.isAfter(fromDate.plusDays(62)) ? fromDate.plusDays(62) : toDate;
+        return roomSlotRepository.findTimelineSlotsByHotelAndDateRange(hotelId, fromDate, boundedToDate).stream()
+                .map(slot -> RoomSlotTimelineResponse.builder()
+                        .roomInstanceId(slot.getRoomInstance() != null ? slot.getRoomInstance().getId() : null)
+                        .roomNumber(slot.getRoomInstance() != null ? slot.getRoomInstance().getRoomNumber() : null)
+                        .slotDate(slot.getSlotDate())
+                        .status(slot.getStatus())
+                        .bookingRoomId(slot.getBookingRoomId())
+                        .maintenanceBlockId(slot.getMaintenanceBlock() != null ? slot.getMaintenanceBlock().getId() : null)
+                        .build())
+                .toList();
     }
 }

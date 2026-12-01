@@ -34,7 +34,8 @@ import type {
   BookingRoomResponse,
   BookingDetailResponse,
 } from '../types/booking.types';
-import type { RoomInstanceDto } from '../../inventory/types/inventory.types';
+import type { RoomInstanceDto, RoomSlotTimelineDto } from '../../inventory/types/inventory.types';
+import roomInstanceService from '../../inventory/services/roomInstance.service';
 
 const ROOM_TYPE_PRIORITY: Record<string, number> = {
   STD: 1,
@@ -271,11 +272,20 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   const [activeCellInfo, setActiveCellInfo] = useState<{
     room: RoomInstanceDto;
     dateStr: string;
+    isPast: boolean;
     booking?: BookingResponse;
     bookingRoom?: BookingRoomResponse;
     bookingDetail?: BookingDetailResponse;
-    statusType: 'READY' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED';
+    statusType:
+      | 'READY'
+      | 'PAST_EMPTY'
+      | 'OCCUPIED'
+      | 'RESERVED'
+      | 'CLEANING'
+      | 'MAINTENANCE'
+      | 'BLOCKED';
   } | null>(null);
+  const [timelineSlots, setTimelineSlots] = useState<RoomSlotTimelineDto[]>([]);
 
   // UX Optimization States for Large-scale Room Counts
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -305,7 +315,13 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
   // Compute days in the selected date range
   const daysRange = useMemo(() => {
-    const days: { dateStr: string; dayName: string; dateDisplay: string; isToday: boolean }[] = [];
+    const days: {
+      dateStr: string;
+      dayName: string;
+      dateDisplay: string;
+      isToday: boolean;
+      isPast: boolean;
+    }[] = [];
     const start = parseLocalDate(startDateStr);
     const end = parseLocalDate(endDateStr);
     const todayStr = toLocalDateStr(new Date());
@@ -326,6 +342,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         dayName,
         dateDisplay,
         isToday: dateStr === todayStr,
+        isPast: dateStr < todayStr,
       });
 
       // Limit to 31 days max to prevent memory overload
@@ -334,6 +351,33 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
     return days;
   }, [startDateStr, endDateStr]);
+
+  // Fetch room_slots history & upcoming schedule for accurate timeline state (past stays, room swaps, blocks)
+  useEffect(() => {
+    const activeHotelId = selectedHotelId || hotelList[0]?.id;
+    if (!activeHotelId || daysRange.length === 0) return;
+
+    let cancelled = false;
+    const fromDate = daysRange[0].dateStr;
+    const toDate = daysRange[daysRange.length - 1].dateStr;
+
+    roomInstanceService
+      .getTimelineSlots(activeHotelId, fromDate, toDate)
+      .then((res) => {
+        if (!cancelled) {
+          setTimelineSlots(Array.isArray(res?.result) ? res.result : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTimelineSlots([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedHotelId, hotelList, daysRange, bookings, rooms]);
 
   // Navigate date range by +/- days
   const handleShiftDays = (days: number) => {
@@ -397,16 +441,45 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       : rooms;
   }, [rooms, selectedHotelId, hotelList]);
 
+  // Map persisted room_slots by roomInstanceId_slotDate and track which room held each bookingRoomId on each date
+  const { slotMap, bookingRoomSlotRoomMap } = useMemo(() => {
+    const sMap = new Map<string, RoomSlotTimelineDto>();
+    const brRoomMap = new Map<string, number>();
+
+    timelineSlots.forEach((slot) => {
+      sMap.set(`${slot.roomInstanceId}_${slot.slotDate}`, slot);
+      if (slot.bookingRoomId) {
+        brRoomMap.set(`${slot.bookingRoomId}_${slot.slotDate}`, slot.roomInstanceId);
+      }
+    });
+
+    return { slotMap: sMap, bookingRoomSlotRoomMap: brRoomMap };
+  }, [timelineSlots]);
+
+  type ResolvedBookingContext = {
+    booking: BookingResponse;
+    bookingRoom: BookingRoomResponse;
+    bookingDetail: BookingDetailResponse;
+  };
+
+  // Lookup booking context by bookingRoom.id (includes checked-out stays for historical slot resolution)
+  const bookingRoomByIdMap = useMemo(() => {
+    const map = new Map<number, ResolvedBookingContext>();
+    bookings.forEach((b) => {
+      b.bookingDetails?.forEach((bd) => {
+        bd.bookingRooms?.forEach((br: BookingRoomResponse) => {
+          if (br.id) {
+            map.set(br.id, { booking: b, bookingRoom: br, bookingDetail: bd });
+          }
+        });
+      });
+    });
+    return map;
+  }, [bookings]);
+
   // Active bookings mapped by roomInstanceId and date
   const roomBookingMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        booking: BookingResponse;
-        bookingRoom: BookingRoomResponse;
-        bookingDetail: BookingDetailResponse;
-      }
-    >();
+    const map = new Map<string, ResolvedBookingContext>();
 
     bookings.forEach((b) => {
       if (b.status === 'CANCELLED' || b.status === 'NO_SHOW') return;
@@ -432,33 +505,233 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     return map;
   }, [bookings]);
 
-  // Mini KPI Occupancy Dashboard Calculations
+  // Unified single source of truth for cell status resolution across KPI, filters, occupancy rollup, and grid
+  const resolveCellState = useCallback(
+    (
+      room: RoomInstanceDto,
+      day: { dateStr: string; isToday: boolean; isPast: boolean }
+    ): {
+      statusType:
+        | 'READY'
+        | 'PAST_EMPTY'
+        | 'OCCUPIED'
+        | 'RESERVED'
+        | 'CLEANING'
+        | 'MAINTENANCE'
+        | 'BLOCKED';
+      bookingInfo?: ResolvedBookingContext;
+      cellBgClass: string;
+      cellText: string;
+      cellTitle: string;
+      isOutOfService: boolean;
+      isBusyForOccupancy: boolean;
+    } => {
+      const cellKey = `${room.id}_${day.dateStr}`;
+      const slot = slotMap.get(cellKey);
+      const rawBookingInfo = roomBookingMap.get(cellKey);
+
+      // Ignore bookingInfo on this date if room_slots shows the bookingRoom was occupying another room (e.g. pre-swap history)
+      // or if the room already checked out when viewing today/future dates
+      const bookingInfo =
+        rawBookingInfo &&
+        (() => {
+          const slotOwnerRoomId = bookingRoomSlotRoomMap.get(
+            `${rawBookingInfo.bookingRoom.id}_${day.dateStr}`
+          );
+          if (slotOwnerRoomId && slotOwnerRoomId !== room.id) return undefined;
+          if (!day.isPast && rawBookingInfo.bookingRoom.status === 'CHECKED_OUT') return undefined;
+          return rawBookingInfo;
+        })();
+
+      // 1. Authoritative slot history / booking occupancy
+      if (slot?.status === 'OCCUPIED' || slot?.status === 'RESERVED') {
+        const matchedBooking =
+          (slot.bookingRoomId ? bookingRoomByIdMap.get(slot.bookingRoomId) : undefined) ??
+          bookingInfo;
+        const guestDisplay = matchedBooking
+          ? getRoomDisplayGuestLabel(matchedBooking.booking, matchedBooking.bookingRoom)
+          : undefined;
+
+        if (slot.status === 'OCCUPIED') {
+          const fallbackLabel = day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở';
+          return {
+            statusType: 'OCCUPIED',
+            bookingInfo: matchedBooking,
+            cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
+            cellText: guestDisplay?.cellLabel || fallbackLabel,
+            cellTitle: guestDisplay?.tooltipDetail || fallbackLabel,
+            isOutOfService: false,
+            isBusyForOccupancy: true,
+          };
+        }
+
+        return {
+          statusType: 'RESERVED',
+          bookingInfo: matchedBooking,
+          cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
+          cellText: guestDisplay?.cellLabel || 'ĐÃ ĐẶT',
+          cellTitle: guestDisplay?.tooltipDetail || 'Đã đặt trước',
+          isOutOfService: false,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 2. Fallback to booking context if slot has no explicit non-ready operational state
+      const slotOperational =
+        slot?.status === 'MAINTENANCE' ||
+        slot?.status === 'BLOCKED' ||
+        slot?.status === 'DIRTY' ||
+        slot?.status === 'CLEANING';
+
+      if (bookingInfo && !slotOperational) {
+        const guestDisplay = getRoomDisplayGuestLabel(
+          bookingInfo.booking,
+          bookingInfo.bookingRoom
+        );
+        const rStatus = bookingInfo.bookingRoom.status;
+        if (rStatus === 'CHECKED_IN' || (day.isPast && rStatus === 'CHECKED_OUT')) {
+          return {
+            statusType: 'OCCUPIED',
+            bookingInfo,
+            cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
+            cellText: guestDisplay.cellLabel || (day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở'),
+            cellTitle: guestDisplay.tooltipDetail,
+            isOutOfService: false,
+            isBusyForOccupancy: true,
+          };
+        }
+
+        return {
+          statusType: 'RESERVED',
+          bookingInfo,
+          cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
+          cellText: guestDisplay.cellLabel || 'ĐÃ ĐẶT',
+          cellTitle: guestDisplay.tooltipDetail,
+          isOutOfService: false,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 3. Explicit slot operational state (historical, today, or future maintenance/blocks)
+      if (slot?.status === 'DIRTY' || slot?.status === 'CLEANING') {
+        const text = slot.status === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
+        return {
+          statusType: 'CLEANING',
+          cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
+          cellText: text,
+          cellTitle: text,
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+      if (slot?.status === 'MAINTENANCE') {
+        return {
+          statusType: 'MAINTENANCE',
+          cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
+          cellText: 'BẢO TRÌ',
+          cellTitle: 'Bảo trì',
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+      if (slot?.status === 'BLOCKED') {
+        return {
+          statusType: 'BLOCKED',
+          cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
+          cellText: 'KHÓA ẢO',
+          cellTitle: 'Khóa ảo',
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 4. For TODAY only, reflect physical room.currentStatus if no explicit slot state overrode it
+      if (day.isToday) {
+        if (room.currentStatus === 'CLEANING' || room.currentStatus === 'DIRTY') {
+          const text = room.currentStatus === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
+          return {
+            statusType: 'CLEANING',
+            cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
+            cellText: text,
+            cellTitle: text,
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+        if (room.currentStatus === 'MAINTENANCE') {
+          return {
+            statusType: 'MAINTENANCE',
+            cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
+            cellText: 'BẢO TRÌ',
+            cellTitle: 'Bảo trì',
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+        if (
+          (room.currentStatus as string) === 'BLOCKED' ||
+          (room.currentStatus as string) === 'OUT_OF_SERVICE'
+        ) {
+          return {
+            statusType: 'BLOCKED',
+            cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
+            cellText: 'KHÓA ẢO',
+            cellTitle: 'Khóa ảo',
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+      }
+
+      // 5. Empty historical vs sellable today/future
+      if (day.isPast) {
+        return {
+          statusType: 'PAST_EMPTY',
+          cellBgClass: 'bg-neutral-100/80 text-neutral-400 hover:bg-neutral-200/70 font-medium',
+          cellText: 'TRỐNG',
+          cellTitle: 'Ngày đã qua - Phòng trống',
+          isOutOfService: false,
+          isBusyForOccupancy: false,
+        };
+      }
+
+      return {
+        statusType: 'READY',
+        cellBgClass: 'bg-white text-neutral-700 hover:bg-neutral-100',
+        cellText: 'SẴN SÀNG',
+        cellTitle: 'Sẵn sàng đón khách',
+        isOutOfService: false,
+        isBusyForOccupancy: false,
+      };
+    },
+    [slotMap, roomBookingMap, bookingRoomSlotRoomMap, bookingRoomByIdMap]
+  );
+
+  // Mini KPI Occupancy Dashboard Calculations (prefers today if visible, else first column)
   const kpiStats = useMemo(() => {
     const totalRooms = currentHotelRooms.length;
     if (totalRooms === 0) {
       return { total: 0, available: 0, occupied: 0, reserved: 0, outOfService: 0, rate: 0 };
     }
 
-    const targetDateStr = daysRange[0]?.dateStr || toLocalDateStr(new Date());
+    const targetDay =
+      daysRange.find((d) => d.isToday) ||
+      daysRange[0] || {
+        dateStr: toLocalDateStr(new Date()),
+        isToday: true,
+        isPast: false,
+      };
     let occupiedCount = 0;
     let reservedCount = 0;
     let outOfServiceCount = 0;
 
     currentHotelRooms.forEach((r) => {
-      const cellKey = `${r.id}_${targetDateStr}`;
-      const bookingInfo = roomBookingMap.get(cellKey);
-      if (bookingInfo) {
-        if (bookingInfo.bookingRoom.status === 'CHECKED_IN') {
-          occupiedCount++;
-        } else {
-          reservedCount++;
-        }
-      } else if (
-        r.currentStatus === 'MAINTENANCE' ||
-        (r.currentStatus as string) === 'BLOCKED' ||
-        r.currentStatus === 'CLEANING' ||
-        r.currentStatus === 'DIRTY'
-      ) {
+      const resolved = resolveCellState(r, targetDay);
+      if (resolved.statusType === 'OCCUPIED') {
+        occupiedCount++;
+      } else if (resolved.statusType === 'RESERVED') {
+        reservedCount++;
+      } else if (resolved.isOutOfService) {
         outOfServiceCount++;
       }
     });
@@ -474,7 +747,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       outOfService: outOfServiceCount,
       rate: occupancyRate,
     };
-  }, [currentHotelRooms, daysRange, roomBookingMap]);
+  }, [currentHotelRooms, daysRange, resolveCellState]);
 
   // Room type filter options
   const roomTypeOptions = useMemo(() => {
@@ -507,7 +780,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         const matchType = typeName.toLowerCase().includes(query);
         let matchGuest = false;
         for (const day of daysRange) {
-          const bookingInfo = roomBookingMap.get(`${room.id}_${day.dateStr}`);
+          const resolved = resolveCellState(room, day);
+          const bookingInfo = resolved.bookingInfo;
           if (!bookingInfo) continue;
           const matchesBooker = bookingInfo.booking.guestName?.toLowerCase().includes(query);
           const matchesCompany = bookingInfo.booking.companyName?.toLowerCase().includes(query);
@@ -529,7 +803,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       if (statusFilter !== 'ALL') {
         let hasOccupied = false;
         let hasAvailable = false;
-        const isOutOfService =
+        let isOutOfService =
           room.currentStatus === 'MAINTENANCE' ||
           room.currentStatus === 'CLEANING' ||
           room.currentStatus === 'DIRTY' ||
@@ -537,10 +811,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           (room.currentStatus as string) === 'OUT_OF_SERVICE';
 
         for (const day of daysRange) {
-          const cellKey = `${room.id}_${day.dateStr}`;
-          if (roomBookingMap.has(cellKey)) {
+          const resolved = resolveCellState(room, day);
+          if (resolved.statusType === 'OCCUPIED' || resolved.statusType === 'RESERVED') {
             hasOccupied = true;
-          } else {
+          } else if (resolved.isOutOfService) {
+            isOutOfService = true;
+          } else if (resolved.statusType === 'READY') {
             hasAvailable = true;
           }
         }
@@ -587,7 +863,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
       return typeA.localeCompare(typeB);
     });
-  }, [currentHotelRooms, selectedRoomTypeFilter, searchQuery, statusFilter, daysRange, roomBookingMap]);
+  }, [currentHotelRooms, selectedRoomTypeFilter, searchQuery, statusFilter, daysRange, resolveCellState]);
 
   // Dynamic Occupancy Rollup per Room Type per Date
   const groupOccupancy = useMemo(() => {
@@ -600,17 +876,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       daysRange.forEach((day) => {
         let busy = 0;
         gRooms.forEach((r) => {
-          const cellKey = `${r.id}_${day.dateStr}`;
-          if (roomBookingMap.has(cellKey)) {
-            busy++;
-          } else if (
-            day.isToday &&
-            (r.currentStatus === 'MAINTENANCE' ||
-              r.currentStatus === 'CLEANING' ||
-              r.currentStatus === 'DIRTY' ||
-              (r.currentStatus as string) === 'BLOCKED' ||
-              (r.currentStatus as string) === 'OUT_OF_SERVICE')
-          ) {
+          if (resolveCellState(r, day).isBusyForOccupancy) {
             busy++;
           }
         });
@@ -621,7 +887,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     });
 
     return map;
-  }, [filteredRoomGroups, daysRange, roomBookingMap]);
+  }, [filteredRoomGroups, daysRange, resolveCellState]);
 
   // Accordion toggle handlers
   const toggleGroupCollapse = (roomTypeName: string) => {
@@ -785,12 +1051,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           maxTextWidth = Math.max(maxTextWidth, measureTextPx(rollupText, '700 10px sans-serif') + 22);
         }
         gRooms.forEach((r) => {
-          const bInfo = roomBookingMap.get(`${r.id}_${colKey}`);
-          if (bInfo) {
-            const label = getRoomDisplayGuestLabel(bInfo.booking, bInfo.bookingRoom).cellLabel || 'ĐÃ ĐẶT';
+          if (!targetDay) return;
+          const resolved = resolveCellState(r, targetDay);
+          if (resolved.cellText) {
             maxTextWidth = Math.max(
               maxTextWidth,
-              measureTextPx(label.toUpperCase(), '700 11px sans-serif') + 24
+              measureTextPx(resolved.cellText.toUpperCase(), '700 11px sans-serif') + 24
             );
           }
         });
@@ -801,7 +1067,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         days: { ...prev.days, [colKey]: next },
       }));
     },
-    [colWidths.roomNumber, daysRange, filteredRoomGroups, groupOccupancy, roomBookingMap]
+    [colWidths.roomNumber, daysRange, filteredRoomGroups, groupOccupancy, resolveCellState]
   );
 
   // Row and cell styling according to Density
@@ -1483,50 +1749,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                               {/* Days Cells: Flat 1-cell layout matching density */}
                               {daysRange.map((day) => {
                                 const dayWidth = getDayColWidth(day.dateStr);
-                                const cellKey = `${room.id}_${day.dateStr}`;
-                                const bookingInfo = roomBookingMap.get(cellKey);
-
-                                // Determine status type and styling
-                                let statusType: 'READY' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED' = 'READY';
-                                let cellBgClass = 'bg-white text-neutral-700 hover:bg-neutral-100';
-                                let cellText = 'SẴN SÀNG';
-                                let cellTitle = '';
-
-                                if (bookingInfo) {
-                                  const guestDisplay = getRoomDisplayGuestLabel(
-                                    bookingInfo.booking,
-                                    bookingInfo.bookingRoom
-                                  );
-                                  cellTitle = guestDisplay.tooltipDetail;
-                                  const rStatus = bookingInfo.bookingRoom.status;
-                                  if (rStatus === 'CHECKED_IN') {
-                                    statusType = 'OCCUPIED';
-                                    cellBgClass = 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold';
-                                    cellText = guestDisplay.cellLabel || 'ĐANG Ở';
-                                  } else {
-                                    statusType = 'RESERVED';
-                                    cellBgClass = 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold';
-                                    cellText = guestDisplay.cellLabel || 'ĐÃ ĐẶT';
-                                  }
-                                } else if (day.isToday) {
-                                  // Only apply current physical room status for TODAY
-                                  if (room.currentStatus === 'CLEANING' || room.currentStatus === 'DIRTY') {
-                                    statusType = 'CLEANING';
-                                    cellBgClass = 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold';
-                                    cellText = room.currentStatus === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
-                                  } else if (room.currentStatus === 'MAINTENANCE') {
-                                    statusType = 'MAINTENANCE';
-                                    cellBgClass = 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold';
-                                    cellText = 'BẢO TRÌ';
-                                  } else if (
-                                    (room.currentStatus as string) === 'BLOCKED' ||
-                                    (room.currentStatus as string) === 'OUT_OF_SERVICE'
-                                  ) {
-                                    statusType = 'BLOCKED';
-                                    cellBgClass = 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold';
-                                    cellText = 'KHÓA ẢO';
-                                  }
-                                }
+                                const resolved = resolveCellState(room, day);
 
                                 return (
                                   <td
@@ -1535,10 +1758,11 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                                       setActiveCellInfo({
                                         room,
                                         dateStr: day.dateStr,
-                                        booking: bookingInfo?.booking,
-                                        bookingRoom: bookingInfo?.bookingRoom,
-                                        bookingDetail: bookingInfo?.bookingDetail,
-                                        statusType,
+                                        isPast: day.isPast,
+                                        booking: resolved.bookingInfo?.booking,
+                                        bookingRoom: resolved.bookingInfo?.bookingRoom,
+                                        bookingDetail: resolved.bookingInfo?.bookingDetail,
+                                        statusType: resolved.statusType,
                                       })
                                     }
                                     style={{
@@ -1546,10 +1770,10 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                                       minWidth: `${dayWidth}px`,
                                       maxWidth: `${dayWidth}px`,
                                     }}
-                                    className={`${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${cellBgClass}`}
-                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${cellTitle || cellText}`}
+                                    className={`${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${resolved.cellBgClass}`}
+                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${resolved.cellTitle || resolved.cellText}`}
                                   >
-                                    <span className="block truncate">{cellText}</span>
+                                    <span className="block truncate">{resolved.cellText}</span>
                                   </td>
                                 );
                               })}
@@ -1575,6 +1799,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           <div className="flex items-center gap-2">
             <span className="w-4 h-4 rounded-sm bg-white border border-neutral-300 inline-block shadow-2xs"></span>
             <span>Sẵn sàng (READY)</span>
+          </div>
+
+          {/* Trống (Ngày đã qua) */}
+          <div className="flex items-center gap-2">
+            <span className="w-4 h-4 rounded-sm bg-neutral-100 border border-neutral-300 inline-block"></span>
+            <span>Trống - Lịch sử (PAST)</span>
           </div>
 
           {/* Đang dọn */}
@@ -1629,6 +1859,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                       ? 'bg-neutral-600 text-white'
                       : activeCellInfo.statusType === 'BLOCKED'
                       ? 'bg-yellow-500 text-neutral-900'
+                      : activeCellInfo.statusType === 'PAST_EMPTY'
+                      ? 'bg-neutral-300 text-neutral-700'
                       : 'bg-emerald-600 text-white'
                   }`}
                 >
@@ -1651,11 +1883,13 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                           ? 'bg-neutral-200 text-neutral-700 border border-neutral-300'
                           : activeCellInfo.statusType === 'BLOCKED'
                           ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
+                          : activeCellInfo.statusType === 'PAST_EMPTY'
+                          ? 'bg-neutral-100 text-neutral-600 border border-neutral-300'
                           : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                       }`}
                     >
                       {activeCellInfo.statusType === 'OCCUPIED'
-                        ? 'Đang ở'
+                        ? (activeCellInfo.isPast ? 'Đã lưu trú' : 'Đang ở')
                         : activeCellInfo.statusType === 'RESERVED'
                         ? 'Đã đặt trước'
                         : activeCellInfo.statusType === 'CLEANING'
@@ -1664,6 +1898,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                         ? 'Bảo trì'
                         : activeCellInfo.statusType === 'BLOCKED'
                         ? 'Khóa ảo'
+                        : activeCellInfo.statusType === 'PAST_EMPTY'
+                        ? 'Trống (Ngày đã qua)'
                         : 'Sẵn sàng'}
                     </span>
                   </div>
@@ -1765,7 +2001,15 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                   <div className="flex items-center gap-2">
                     <BedDouble className="w-4 h-4 text-neutral-500" />
                     <span className="font-bold text-neutral-800">
-                      Phòng trống, sẵn sàng đón khách
+                      {activeCellInfo.isPast
+                        ? 'Phòng trống trong ngày này'
+                        : activeCellInfo.statusType === 'CLEANING'
+                        ? 'Phòng đang dọn dẹp / chờ buồng'
+                        : activeCellInfo.statusType === 'MAINTENANCE'
+                        ? 'Phòng đang tạm khóa bảo trì'
+                        : activeCellInfo.statusType === 'BLOCKED'
+                        ? 'Phòng đang khóa ảo'
+                        : 'Phòng trống, sẵn sàng đón khách'}
                     </span>
                   </div>
                   <span className="text-[11px] text-neutral-500">
@@ -1775,6 +2019,14 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
               )}
 
               {/* ACTION BUTTONS GRID */}
+              {activeCellInfo.isPast ? (
+                <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3 text-[11px] text-neutral-600 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>
+                    Dữ liệu lịch sử ngày đã qua (chỉ xem). Không thể tạo Walk-in hoặc thay đổi trạng thái lùi ngày.
+                  </span>
+                </div>
+              ) : (
               <div>
                 <div className="text-[11px] font-bold text-neutral-600 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-neutral-500" />
@@ -2258,6 +2510,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                   )}
                 </div>
               </div>
+              )}
             </div>
           </div>
         </div>,

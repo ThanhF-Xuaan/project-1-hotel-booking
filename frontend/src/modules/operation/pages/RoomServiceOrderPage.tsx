@@ -139,7 +139,7 @@ export const RoomServiceOrderPage: React.FC = () => {
   const [selectedHotelId, setSelectedHotelId] = useState<number | undefined>(undefined);
   const [hotelLoadError, setHotelLoadError] = useState('');
 
-  const [orderMode, setOrderMode] = useState<'ROOM' | 'CONTRACT'>('ROOM');
+  const [orderMode, setOrderMode] = useState<'ROOM' | 'CONTRACT' | 'WALK_IN'>('ROOM');
   const [paymentMethod, setPaymentMethod] = useState<ServiceOrderPaymentMethod>('POST_TO_ROOM');
 
   // Destination: Chỉ các phòng đã được tạo đơn hàng thuộc khách sạn đang chọn
@@ -405,15 +405,22 @@ export const RoomServiceOrderPage: React.FC = () => {
   const selectedRoom = roomList.find((r) => r.bookingRoomId === selectedBookingRoomId);
   const selectedContract = contractList.find((c) => c.id === contractId);
 
-  const handleModeChange = (mode: 'ROOM' | 'CONTRACT') => {
+  const handleModeChange = (mode: 'ROOM' | 'CONTRACT' | 'WALK_IN') => {
     setOrderMode(mode);
-    setPaymentMethod(mode === 'CONTRACT' ? 'POST_TO_MASTER' : 'POST_TO_ROOM');
+    if (mode === 'CONTRACT') {
+      setPaymentMethod('POST_TO_MASTER');
+    } else if (mode === 'WALK_IN') {
+      setPaymentMethod('CASH');
+    } else {
+      setPaymentMethod('POST_TO_ROOM');
+    }
   };
 
   const handleConfirmPlaceOrder = async () => {
     if (cart.length === 0) return;
     if (orderMode === 'ROOM' && !selectedRoom) return;
     if (orderMode === 'CONTRACT' && !selectedContract) return;
+    if (orderMode === 'WALK_IN' && !selectedHotelId) return;
 
     setIsPlacingOrder(true);
     setOrderSuccessMessage('');
@@ -432,24 +439,38 @@ export const RoomServiceOrderPage: React.FC = () => {
                 quantity: c.quantity,
               })),
             }
-          : {
-              referenceType: 'BOOKING_ROOM' as const,
-              referenceId: selectedRoom!.bookingRoomId,
-              roomInstanceId: selectedRoom!.roomInstanceId,
-              bookingId: selectedRoom!.bookingId,
-              paymentMethod,
-              items: cart.map((c) => ({
-                menuId: c.item.id,
-                quantity: c.quantity,
-              })),
-            };
+          : orderMode === 'WALK_IN'
+            ? {
+                hotelId: selectedHotelId,
+                referenceType: 'WALK_IN' as const,
+                paymentMethod: 'CASH' as const,
+                items: cart.map((c) => ({
+                  menuId: c.item.id,
+                  quantity: c.quantity,
+                })),
+              }
+            : {
+                referenceType: 'BOOKING_ROOM' as const,
+                referenceId: selectedRoom!.bookingRoomId,
+                roomInstanceId: selectedRoom!.roomInstanceId,
+                bookingId: selectedRoom!.bookingId,
+                paymentMethod,
+                items: cart.map((c) => ({
+                  menuId: c.item.id,
+                  quantity: c.quantity,
+                })),
+              };
 
       const res = await operationService.createServiceOrder(payload);
 
       setOrderSuccessMessage(
         orderMode === 'CONTRACT'
-          ? `Đã tạo đơn tiệc đoàn #${res.orderNumber} thành công và ${paymentMethod === 'POST_TO_MASTER' ? 'ghi nợ Master Folio hợp đồng!' : 'ghi nhận thanh toán!'}`
-          : `Đã tạo đơn dịch vụ #${res.orderNumber} thành công và tự động đẩy vào Sub-Folio phòng!`
+          ? `Đã tạo đơn tiệc đoàn #${res.orderNumber} thành công và ${paymentMethod === 'POST_TO_MASTER' ? 'ghi nợ Master Folio hợp đồng!' : 'ghi nhận thanh toán tại quầy!'}`
+          : orderMode === 'WALK_IN'
+            ? `Đã tạo đơn bán lẻ #${res.orderNumber} (CASH - PAID) tại quầy, tách bạch hoàn toàn khỏi Folio phòng!`
+            : paymentMethod === 'CASH'
+              ? `Đã tạo đơn #${res.orderNumber} thanh toán tiền mặt (CASH - PAID) tại quầy!`
+              : `Đã tạo đơn dịch vụ #${res.orderNumber} thành công và tự động đẩy vào Sub-Folio phòng!`
       );
       setCart([]);
       setIsConfirmOrderModalOpen(false);
@@ -511,7 +532,7 @@ export const RoomServiceOrderPage: React.FC = () => {
               Gọi Dịch Vụ Phòng & POS
             </h1>
             <p className="text-sm text-neutral-500 mt-0.5">
-              Đặt món ăn, minibar, dịch vụ phòng hoặc tiệc đoàn — tự động trừ kho & hạch toán Folio theo chi nhánh
+              Đặt món ăn, minibar, dịch vụ phòng, bán lẻ tại quầy (CASH) hoặc tiệc đoàn — tự động trừ kho & đồng bộ sổ cái theo chi nhánh
             </p>
           </div>
         </div>
@@ -584,11 +605,27 @@ export const RoomServiceOrderPage: React.FC = () => {
               <Building2 className="w-4 h-4" />
               Tạo Đơn Tiệc Đoàn (Master Folio)
             </button>
+            <button
+              type="button"
+              onClick={() => handleModeChange('WALK_IN')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                orderMode === 'WALK_IN'
+                  ? 'bg-neutral-900 text-white shadow-xs'
+                  : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+              }`}
+            >
+              <ShoppingCart className="w-4 h-4 text-red-500" />
+              Khách vãng lai / Bán lẻ (WALK-IN)
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold text-neutral-600">Phương thức hạch toán:</span>
-            {orderMode === 'CONTRACT' ? (
+            {orderMode === 'WALK_IN' ? (
+              <span className="px-3 py-1.5 rounded-lg font-bold border bg-neutral-900 text-white border-neutral-900">
+                Tiền mặt tại quầy (CASH · Không ghi Folio)
+              </span>
+            ) : orderMode === 'CONTRACT' ? (
               <>
                 <button
                   type="button"
@@ -642,7 +679,14 @@ export const RoomServiceOrderPage: React.FC = () => {
           </div>
         </div>
 
-        {orderMode === 'ROOM' ? (
+        {orderMode === 'WALK_IN' ? (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-700 bg-neutral-50 px-3.5 py-2.5 rounded-xl border border-neutral-200">
+            <span className="font-semibold text-neutral-900">Đơn bán lẻ trực tiếp tại quầy (WALK-IN):</span>
+            <span>Khách sạn: <strong className="text-red-700">{activeHotel?.name || 'Đang chọn'}</strong></span>
+            <span>•</span>
+            <span>Hạch toán thanh toán ngay bằng <strong>Tiền mặt (CASH)</strong>, hoàn toàn không ghi nợ vào Folio phòng hay Master Folio (TC_GIT_012).</span>
+          </div>
+        ) : orderMode === 'ROOM' ? (
           <div className="flex flex-wrap items-center gap-4">
             <div className="text-sm font-semibold text-neutral-800 shrink-0">Phòng nhận dịch vụ:</div>
             <div className="w-full md:w-[28rem]">
@@ -909,21 +953,27 @@ export const RoomServiceOrderPage: React.FC = () => {
             <div className="flex items-center justify-between pb-3 border-b border-neutral-200 mb-3">
               <h2 className="font-bold text-neutral-900 text-lg flex items-center gap-2">
                 <ShoppingCart className="w-5 h-5 text-red-600" />
-                {orderMode === 'CONTRACT' ? 'Đơn tiệc đoàn' : 'Đơn dịch vụ phòng'}
+                {orderMode === 'CONTRACT'
+                  ? 'Đơn tiệc đoàn'
+                  : orderMode === 'WALK_IN'
+                    ? 'Đơn bán lẻ tại quầy'
+                    : 'Đơn dịch vụ phòng'}
               </h2>
               <span className="text-xs font-semibold px-2.5 py-0.5 bg-red-50 text-red-700 rounded-full">
                 {cart.reduce((s, c) => s + c.quantity, 0)} phần ({cart.length} loại)
               </span>
             </div>
 
-            {(selectedRoom || selectedContract) && (
+            {(selectedRoom || selectedContract || (orderMode === 'WALK_IN' && activeHotel)) && (
               <div className="mb-3 px-3 py-2 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-700 flex items-center justify-between gap-2">
                 <span className="truncate font-semibold">
                   {orderMode === 'CONTRACT' && selectedContract
                     ? `HĐ ${selectedContract.contractNumber} · ${selectedContract.groupName}`
-                    : selectedRoom
-                      ? `Phòng ${selectedRoom.roomNumber} · ${selectedRoom.bookingNumber}`
-                      : ''}
+                    : orderMode === 'WALK_IN'
+                      ? `Khách vãng lai · ${activeHotel?.name || 'Quầy lễ tân'}`
+                      : selectedRoom
+                        ? `Phòng ${selectedRoom.roomNumber} · ${selectedRoom.bookingNumber}`
+                        : ''}
                 </span>
                 <span className="shrink-0 px-1.5 py-0.5 rounded bg-white border border-neutral-200 font-mono text-[10px] font-bold text-red-700">
                   {paymentMethod}
@@ -1008,17 +1058,35 @@ export const RoomServiceOrderPage: React.FC = () => {
                 <span>{formatVND(vatAmount)}</span>
               </div>
               <div className="flex justify-between font-bold text-neutral-900 pt-2 border-t border-neutral-100 text-base">
-                <span>Tổng hạch toán Folio:</span>
-                <span className="text-red-600">{formatVND(grandTotal)}</span>
+                <span>
+                  {orderMode === 'CONTRACT' && paymentMethod === 'POST_TO_MASTER'
+                    ? 'Tổng ghi nợ Master Folio:'
+                    : orderMode === 'WALK_IN' || paymentMethod === 'CASH'
+                      ? 'Tổng thanh toán tại quầy:'
+                      : 'Tổng hạch toán Folio:'}
+                </span>
+                <span className="text-red-600 tabular-nums">{formatVND(grandTotal)}</span>
               </div>
 
               <Button
                 onClick={() => setIsConfirmOrderModalOpen(true)}
-                disabled={isPlacingOrder || cart.length === 0 || (orderMode === 'ROOM' ? !selectedBookingRoomId : !contractId)}
+                disabled={
+                  isPlacingOrder ||
+                  cart.length === 0 ||
+                  (orderMode === 'ROOM'
+                    ? !selectedBookingRoomId
+                    : orderMode === 'CONTRACT'
+                      ? !contractId
+                      : !selectedHotelId)
+                }
                 className="w-full mt-4 flex items-center justify-center gap-2 h-12 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Send className="w-4 h-4" />
-                {orderMode === 'CONTRACT' ? 'Xác nhận Đơn Tiệc Đoàn' : 'Xác nhận đặt đơn & Ghi Folio'}
+                {orderMode === 'CONTRACT'
+                  ? 'Xác nhận Đơn Tiệc Đoàn'
+                  : orderMode === 'WALK_IN' || paymentMethod === 'CASH'
+                    ? 'Xác nhận Đơn Hàng (Tiền mặt)'
+                    : 'Xác nhận đặt đơn & Ghi Folio'}
               </Button>
             </div>
           )}
@@ -1043,9 +1111,9 @@ export const RoomServiceOrderPage: React.FC = () => {
             <thead>
               <tr className="bg-neutral-900 text-white font-bold text-xs uppercase tracking-wider">
                 <th className="py-3 px-4">Mã Đơn</th>
-                <th className="py-3 px-4">Hợp đồng / Phòng</th>
+                <th className="py-3 px-4">Đối tượng / Phòng</th>
                 <th className="py-3 px-4">Các món gọi</th>
-                <th className="py-3 px-4">Tổng tiền (Folio)</th>
+                <th className="py-3 px-4">Tổng tiền & Thanh toán</th>
                 <th className="py-3 px-4">Trạng thái</th>
                 <th className="py-3 px-4 text-right">Chuyển trạng thái</th>
               </tr>
@@ -1080,10 +1148,25 @@ export const RoomServiceOrderPage: React.FC = () => {
                             {order.groupName || 'Đoàn hội nghị / Tiệc'}
                           </div>
                         </>
+                      ) : order.referenceType === 'WALK_IN' ? (
+                        <>
+                          <div className="font-semibold text-neutral-900 flex items-center gap-1.5">
+                            <span>Khách vãng lai / Bán lẻ</span>
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                              WALK-IN
+                            </span>
+                          </div>
+                          <div className="text-xs text-neutral-500">
+                            Thu tiền trực tiếp tại quầy (Không qua Folio)
+                          </div>
+                        </>
                       ) : (
                         <>
-                          <div className="font-semibold text-neutral-800">
-                            {order.roomNumber ? `Phòng ${order.roomNumber}` : 'Phòng dịch vụ'}
+                          <div className="font-semibold text-neutral-800 flex items-center gap-1.5">
+                            <span>{order.roomNumber ? `Phòng ${order.roomNumber}` : 'Phòng dịch vụ'}</span>
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-neutral-100 text-neutral-700 border border-neutral-200 font-bold">
+                              {order.paymentMethod || 'POST_TO_ROOM'}
+                            </span>
                           </div>
                           <div className="text-xs text-neutral-500">
                             {order.bookingNumber ? `Booking #${order.bookingNumber}` : `Mã đơn: #${order.orderNumber}`}
@@ -1100,7 +1183,21 @@ export const RoomServiceOrderPage: React.FC = () => {
                         ))}
                       </div>
                     </td>
-                    <td className="py-3 px-4 font-bold text-neutral-900">{formatVND(order.totalAmount)}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-bold text-neutral-900 tabular-nums">{formatVND(order.totalAmount)}</div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+                        <span className="font-semibold text-neutral-600">{order.paymentMethod}</span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded font-bold ${
+                            order.paymentStatus === 'PAID'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-amber-50 text-amber-700'
+                          }`}
+                        >
+                          {order.paymentStatus}
+                        </span>
+                      </div>
+                    </td>
                     <td className="py-3 px-4">
                       <span
                         className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${order.status === 'PENDING'
@@ -1169,112 +1266,164 @@ export const RoomServiceOrderPage: React.FC = () => {
       <Modal
         isOpen={isConfirmOrderModalOpen}
         onClose={() => setIsConfirmOrderModalOpen(false)}
-        title={orderMode === 'CONTRACT' ? 'Xác nhận Đơn Tiệc / Hội nghị Đoàn' : 'Xác nhận đặt đơn dịch vụ phòng'}
+        title={
+          orderMode === 'CONTRACT'
+            ? 'Xác nhận Đơn Tiệc / Hội nghị Đoàn'
+            : orderMode === 'WALK_IN'
+              ? 'Xác nhận Đơn Bán Lẻ Tại Quầy (WALK-IN)'
+              : 'Xác nhận đặt đơn dịch vụ phòng'
+        }
         description={
           orderMode === 'CONTRACT'
             ? 'Kiểm tra chi tiết đơn tiệc đoàn trước khi hạch toán vào Master Folio.'
-            : 'Vui lòng kiểm tra lại thông tin đơn hàng trước khi tự động hạch toán vào hóa đơn Folio.'
+            : orderMode === 'WALK_IN' || paymentMethod === 'CASH'
+              ? 'Thanh toán tiền mặt trực tiếp tại quầy (CASH · PAID), ghi nhận dòng tiền và tách bạch hoàn toàn khỏi Folio phòng.'
+              : 'Vui lòng kiểm tra lại thông tin đơn hàng trước khi tự động hạch toán vào hóa đơn Folio.'
         }
-        maxWidth="lg"
+        maxWidth="xl"
       >
         <div className="space-y-4">
           {orderMode === 'CONTRACT' ? (
-            <div className="p-3 bg-red-50/50 rounded-xl border border-red-200 text-xs flex flex-wrap justify-between items-center gap-2">
+            <div className="p-3.5 bg-red-50/50 rounded-xl border border-red-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <span className="text-neutral-500">Hợp đồng đoàn:</span>{' '}
-                <strong className="text-neutral-900 font-mono">{selectedContract?.contractNumber || 'N/A'}</strong>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Hợp đồng đoàn</div>
+                <div className="mt-1 font-bold text-neutral-900 font-mono truncate">{selectedContract?.contractNumber || 'N/A'}</div>
               </div>
               <div>
-                <span className="text-neutral-500">Tên đoàn:</span>{' '}
-                <strong className="text-neutral-900">{selectedContract?.groupName || 'N/A'}</strong>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Tên đoàn</div>
+                <div className="mt-1 font-semibold text-neutral-900 truncate">{selectedContract?.groupName || 'N/A'}</div>
               </div>
               <div>
-                <span className="text-neutral-500">Hạch toán:</span>{' '}
-                <strong className="text-red-700">{paymentMethod}</strong>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Hạch toán</div>
+                <div className="mt-1">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-red-200 font-bold text-red-700">
+                    {paymentMethod}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : orderMode === 'WALK_IN' ? (
+            <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Loại đơn</div>
+                <div className="mt-1 font-semibold text-neutral-900">Khách vãng lai / Bán lẻ</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Khách sạn</div>
+                <div className="mt-1 font-semibold text-neutral-900 truncate">{activeHotel?.name || 'N/A'}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Thanh toán</div>
+                <div className="mt-1">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 font-bold text-emerald-700">
+                    CASH · PAID
+                  </span>
+                </div>
               </div>
             </div>
           ) : (
-            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs flex justify-between items-center">
+            <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
-                <span className="text-neutral-500">Phòng nhận dịch vụ:</span>{' '}
-                <strong className="text-neutral-900">
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Phòng nhận dịch vụ</div>
+                <div className="mt-1 font-semibold text-neutral-900">
                   {selectedRoom ? `Phòng ${selectedRoom.roomNumber}` : 'Phòng đã chọn'}
-                </strong>
+                </div>
               </div>
               <div>
-                <span className="text-neutral-500">Mã đơn đặt phòng:</span>{' '}
-                <strong className="text-neutral-900 font-mono">
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Mã đơn đặt phòng</div>
+                <div className="mt-1 font-bold text-neutral-900 font-mono truncate">
                   {selectedRoom?.bookingNumber || 'N/A'}
-                </strong>
+                </div>
               </div>
               <div>
-                <span className="text-neutral-500">Hạch toán:</span>{' '}
-                <strong className="text-neutral-900">{paymentMethod}</strong>
+                <div className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Hạch toán</div>
+                <div className="mt-1">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md border font-bold ${
+                      paymentMethod === 'CASH'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    {paymentMethod === 'CASH' ? 'CASH · PAID' : paymentMethod}
+                  </span>
+                </div>
               </div>
             </div>
           )}
 
-          <div className="max-h-60 overflow-y-auto divide-y divide-neutral-100 border border-neutral-100 rounded-xl">
+          <div className="max-h-60 overflow-y-auto divide-y divide-neutral-100 border border-neutral-200 rounded-xl bg-white">
             {cart.map(({ item, quantity }) => (
-              <div key={item.id} className="p-3 flex justify-between items-center text-sm">
-                <div>
-                  <div className="font-semibold text-neutral-800">{item.name}</div>
-                  <div className="text-xs text-neutral-500">
+              <div key={item.id} className="p-3.5 flex justify-between items-center gap-4 text-sm">
+                <div className="min-w-0">
+                  <div className="font-semibold text-neutral-900 truncate">{item.name}</div>
+                  <div className="text-xs text-neutral-500 mt-0.5 tabular-nums">
                     {formatVND(item.basePrice)} × {quantity}
+                    {item.vatRate != null ? ` · VAT ${item.vatRate}%` : ''}
                   </div>
                 </div>
-                <div className="font-bold text-neutral-900">
+                <div className="font-bold text-neutral-900 tabular-nums shrink-0">
                   {formatVND(item.basePrice * quantity)}
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="p-3 bg-neutral-50 rounded-xl space-y-1.5 text-xs">
+          <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200/80 space-y-2 text-xs">
             <div className="flex justify-between text-neutral-600">
               <span>Tiền hàng gốc:</span>
-              <span>{formatVND(subTotal)}</span>
+              <span className="tabular-nums font-medium">{formatVND(subTotal)}</span>
             </div>
             <div className="flex justify-between text-neutral-600">
               <span>Phí dịch vụ khách sạn (5%):</span>
-              <span>{formatVND(serviceFeeAmount)}</span>
+              <span className="tabular-nums font-medium">{formatVND(serviceFeeAmount)}</span>
             </div>
             <div className="flex justify-between text-neutral-600">
               <span>{vatRateLabel}</span>
-              <span>{formatVND(vatAmount)}</span>
+              <span className="tabular-nums font-medium">{formatVND(vatAmount)}</span>
             </div>
-            <div className="flex justify-between font-bold text-neutral-900 text-sm pt-2 border-t border-neutral-200">
-              <span>{orderMode === 'CONTRACT' ? 'Tổng ghi nợ Master Folio:' : 'Tổng hạch toán Folio:'}</span>
-              <span className="text-red-600 font-extrabold">{formatVND(grandTotal)}</span>
+            <div className="flex justify-between items-baseline font-bold text-neutral-900 text-sm pt-2.5 border-t border-neutral-200">
+              <span>
+                {orderMode === 'CONTRACT' && paymentMethod === 'POST_TO_MASTER'
+                  ? 'Tổng ghi nợ Master Folio:'
+                  : orderMode === 'WALK_IN' || paymentMethod === 'CASH'
+                    ? 'Tổng thanh toán tại quầy:'
+                    : 'Tổng hạch toán Folio:'}
+              </span>
+              <span className="text-red-600 text-base font-extrabold tabular-nums">{formatVND(grandTotal)}</span>
             </div>
           </div>
 
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2">
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2.5 leading-relaxed">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <span>
               <strong>Lưu ý tài chính:</strong> Thao tác này sẽ tự động trừ tồn kho mặt hàng và{' '}
-              {orderMode === 'CONTRACT'
-                ? paymentMethod === 'POST_TO_MASTER'
+              {orderMode === 'WALK_IN' || paymentMethod === 'CASH'
+                ? <>ghi nhận phiếu thu tiền mặt <strong>{formatVND(grandTotal)}</strong> vào sổ dòng tiền (payments &amp; transactions), không ghi nợ vào Folio phòng.</>
+                : orderMode === 'CONTRACT'
                   ? <>ghi nợ trực tiếp khoản phí <strong>{formatVND(grandTotal)}</strong> vào Master Folio hợp đồng đoàn.</>
-                  : <>ghi nhận thanh toán tại quầy <strong>{formatVND(grandTotal)}</strong>.</>
-                : <>ghi nhận trực tiếp khoản phí <strong>{formatVND(grandTotal)}</strong> vào Sub-Folio của phòng.</>}
+                  : <>ghi nhận trực tiếp khoản phí <strong>{formatVND(grandTotal)}</strong> vào Sub-Folio của phòng.</>}
             </span>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-4 border-t border-neutral-200">
             <Button
               variant="secondary"
+              size="md"
+              className="w-full sm:w-auto sm:min-w-[112px]"
               onClick={() => setIsConfirmOrderModalOpen(false)}
               disabled={isPlacingOrder}
             >
               Hủy bỏ
             </Button>
             <Button
-              className="bg-red-600 hover:bg-red-700 text-white rounded-xl h-12 px-6 font-semibold flex items-center gap-2 shadow-xs cursor-pointer"
+              variant="primary"
+              size="md"
+              className="w-full sm:w-auto sm:min-w-[190px] font-semibold"
               onClick={handleConfirmPlaceOrder}
               isLoading={isPlacingOrder}
+              leftIcon={<Send className="w-4 h-4" />}
             >
-              <Send className="w-4 h-4" />
               Xác nhận Đơn Hàng
             </Button>
           </div>
@@ -1287,7 +1436,11 @@ export const RoomServiceOrderPage: React.FC = () => {
         onClose={() => setOrderToCancel(null)}
         onConfirm={handleConfirmCancelOrder}
         title="Xác nhận hủy đơn dịch vụ"
-        description={`Bạn có chắc chắn muốn hủy đơn hàng #${orderToCancel?.orderNumber}? Hệ thống sẽ hoàn trả số lượng tồn kho (đối với hàng hóa) và tự động tạo bút toán bù âm trên Folio của phòng để hoàn tiền cho khách.`}
+        description={
+          orderToCancel?.paymentMethod === 'CASH' || orderToCancel?.referenceType === 'WALK_IN'
+            ? `Bạn có chắc chắn muốn hủy đơn hàng #${orderToCancel?.orderNumber}? Hệ thống sẽ hoàn trả tồn kho và mở yêu cầu hoàn tiền (Payment REFUND PENDING) chờ Kế toán phê duyệt, không ghi tác động vào Folio phòng.`
+            : `Bạn có chắc chắn muốn hủy đơn hàng #${orderToCancel?.orderNumber}? Hệ thống sẽ hoàn trả số lượng tồn kho (đối với hàng hóa) và tự động tạo bút toán bù âm trên Folio để đối trừ cho khách.`
+        }
         confirmText="Xác nhận hủy đơn"
         cancelText="Đóng"
         isLoading={isCancellingOrder}

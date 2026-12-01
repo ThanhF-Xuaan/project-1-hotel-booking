@@ -1,5 +1,6 @@
 package vn.edu.utc.hotel_booking.modules.booking.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
 import lombok.extern.slf4j.Slf4j;
 import lombok.AccessLevel;
@@ -17,6 +18,9 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.common.util.SecurityUtils;
+import vn.edu.utc.hotel_booking.modules.booking.dto.policy.CancellationPolicySnapshotDto;
+import vn.edu.utc.hotel_booking.modules.booking.dto.policy.CancellationTierDto;
+import vn.edu.utc.hotel_booking.modules.booking.dto.policy.ResolvedBookingPolicies;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
@@ -28,9 +32,16 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.*;
 import vn.edu.utc.hotel_booking.modules.booking.export.GroupContractWorkbookWriter;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRepository;
 import vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository;
+import vn.edu.utc.hotel_booking.modules.booking.service.BookingPolicyResolverService;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupInquiryService;
 import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
+import vn.edu.utc.hotel_booking.modules.finance.entity.Payment;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentPurpose;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentStatus;
+import vn.edu.utc.hotel_booking.modules.finance.repository.PaymentRepository;
+import vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService;
 import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Company;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Staff;
@@ -107,6 +118,10 @@ public class GroupContractServiceImpl implements GroupContractService {
     HotelAgePolicyRepository hotelAgePolicyRepository;
     BookingService bookingService;
     GuestService guestService;
+    PaymentRepository paymentRepository;
+    FinanceCashLedgerService financeCashLedgerService;
+    BookingPolicyResolverService bookingPolicyResolverService;
+    ObjectMapper objectMapper;
 
     @Override
     @Transactional
@@ -204,6 +219,7 @@ public class GroupContractServiceImpl implements GroupContractService {
         OffsetDateTime finalPaymentDueDate = rawFinalDue.isBefore(now) ? now : rawFinalDue;
 
         String contractNumber = generateContractNumber();
+        ResolvedBookingPolicies resolvedGitPolicies = safeResolveGitPolicies(hotel != null ? hotel.getId() : null);
 
         GroupContract contract = GroupContract.builder()
                 .contractNumber(contractNumber)
@@ -232,6 +248,10 @@ public class GroupContractServiceImpl implements GroupContractService {
                 .cutoffDate(cutoffDate)
                 .finalPaymentDueDate(finalPaymentDueDate)
                 .governingLaw(StringUtils.hasText(request.getGoverningLaw()) ? request.getGoverningLaw() : "VIETNAMESE_LAW")
+                .cancellationPolicyId(resolvedGitPolicies != null && resolvedGitPolicies.getCancellationPolicy() != null
+                        ? resolvedGitPolicies.getCancellationPolicy().getId() : null)
+                .cancellationPolicySnapshot(resolvedGitPolicies != null
+                        ? resolvedGitPolicies.getCancellationPolicySnapshotJson() : null)
                 .status(GroupContractStatus.TENTATIVE)
                 .specialRequests(request.getSpecialRequests())
                 .build();
@@ -380,7 +400,32 @@ public class GroupContractServiceImpl implements GroupContractService {
         MasterFolio masterFolio = masterFolioService.createMasterFolioForContract(contract, request.getAmount());
 
         GroupContract updatedContract = groupContractRepository.save(contract);
+        if (financeCashLedgerService != null) {
+            financeCashLedgerService.recordGroupContractCashFlow(
+                    updatedContract,
+                    PaymentPurpose.DEPOSIT,
+                    resolveDepositPaymentMethod(request.getPaymentMethodId()),
+                    request.getAmount(),
+                    request.getTransactionReference(),
+                    request.getNotes(),
+                    true
+            );
+        }
         return mapToResponse(updatedContract, masterFolio);
+    }
+
+    private PaymentMethod resolveDepositPaymentMethod(Integer paymentMethodId) {
+        if (paymentMethodId == null) {
+            return PaymentMethod.BANK_TRANSFER;
+        }
+        return switch (paymentMethodId) {
+            case 1 -> PaymentMethod.CASH;
+            case 2 -> PaymentMethod.VNPAY;
+            case 4 -> PaymentMethod.CREDIT_CARD;
+            case 5 -> PaymentMethod.DEBIT_CARD;
+            case 6 -> PaymentMethod.MOMO;
+            default -> PaymentMethod.BANK_TRANSFER;
+        };
     }
 
     @Override
@@ -405,8 +450,21 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         GroupContractCancelPreviewResponse preview = buildCancelPreview(contract);
+        String safeActor = StringUtils.hasText(executedBy) ? executedBy : "STAFF";
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.ofHours(7));
+        BigDecimal penaltyAmount = preview.getPenaltyAmount() != null ? preview.getPenaltyAmount() : BigDecimal.ZERO;
+        BigDecimal refundAmount = preview.getRefundAmount() != null ? preview.getRefundAmount() : BigDecimal.ZERO;
+
         contract.setStatus(contract.getDepositPaidAt() != null ? GroupContractStatus.CANCELLED : GroupContractStatus.CANCELLED_NO_DEPOSIT);
-        contract.setCancellationReason(request != null ? request.getCancellationReason() : "Hủy hợp đồng đoàn");
+        contract.setCancellationReason(request != null && StringUtils.hasText(request.getCancellationReason())
+                ? request.getCancellationReason().trim() : "Hủy hợp đồng đoàn");
+        contract.setCancellationPenaltyAmount(penaltyAmount);
+        contract.setRefundAmount(refundAmount);
+        contract.setRefundBankName(request != null && StringUtils.hasText(request.getBankName()) ? request.getBankName().trim() : null);
+        contract.setRefundBankAccount(request != null && StringUtils.hasText(request.getBankAccountNumber()) ? request.getBankAccountNumber().trim() : null);
+        contract.setRefundAccountHolder(request != null && StringUtils.hasText(request.getAccountHolderName()) ? request.getAccountHolderName().trim() : null);
+        contract.setCancelledAt(now);
+        contract.setCancelledBy(safeActor);
 
         // Giải phóng các block phòng và ngày giữ chỗ
         if (contract.getRoomBlocks() != null) {
@@ -424,8 +482,41 @@ public class GroupContractServiceImpl implements GroupContractService {
         cancelBcaLodgingQueueForContract(contract.getId());
 
         GroupContract saved = groupContractRepository.save(contract);
+
+        if (refundAmount.compareTo(BigDecimal.ZERO) > 0 && paymentRepository != null) {
+            Payment refundPayment = Payment.builder()
+                    .groupContract(saved)
+                    .totalAmount(refundAmount)
+                    .paymentPurpose(PaymentPurpose.REFUND)
+                    .paymentMethod(PaymentMethod.BANK_TRANSFER)
+                    .paymentProvider(saved.getRefundBankName())
+                    .transactionReference("REFUND-" + saved.getContractNumber())
+                    .status(PaymentStatus.PENDING)
+                    .build();
+            paymentRepository.save(refundPayment);
+        }
+
+        if (masterFolioService != null) {
+            masterFolioService.settleAndCloseOnContractTermination(
+                    saved.getId(), penaltyAmount, refundAmount, saved.getCancellationReason(), safeActor);
+        }
+
+        if (auditLogService != null) {
+            auditLogService.recordLog(
+                    null,
+                    "ONLINE_CORPORATE_PORTAL".equals(safeActor) ? "PUBLIC_PORTAL_CONTRACT_CANCEL" : "GROUP_CONTRACT_CANCELLED",
+                    "GROUP_CONTRACT",
+                    String.valueOf(saved.getId()),
+                    null,
+                    "[" + safeActor + "] Hủy hợp đồng " + saved.getContractNumber()
+                            + ". Phạt cọc: " + penaltyAmount + " VNĐ, Hoàn cọc: " + refundAmount + " VNĐ. Lý do: " + saved.getCancellationReason(),
+                    safeActor,
+                    "GroupContractService"
+            );
+        }
+
         log.info("[GROUP_CONTRACT_CANCELLED] Hợp đồng {} bị hủy bởi {}. Phạt cọc: {}, Hoàn cọc: {}. Lý do: {}",
-                saved.getContractNumber(), executedBy, preview.getPenaltyAmount(), preview.getRefundAmount(), saved.getCancellationReason());
+                saved.getContractNumber(), safeActor, penaltyAmount, refundAmount, saved.getCancellationReason());
         return mapToResponse(saved, null);
     }
 
@@ -439,8 +530,15 @@ public class GroupContractServiceImpl implements GroupContractService {
     @Override
     @Transactional(readOnly = true)
     public GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber) {
+        return previewPublicCancelContract(contractNumber, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber, String taxCodeOrPhone) {
         GroupContract contract = groupContractRepository.findByContractNumber(contractNumber)
                 .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn: " + contractNumber));
+        verifyPublicContractAccess(contract, taxCodeOrPhone);
         return buildCancelPreview(contract);
     }
 
@@ -449,6 +547,7 @@ public class GroupContractServiceImpl implements GroupContractService {
     public GroupContractResponse cancelPublicContract(String contractNumber, GroupContractCancelRequest request) {
         GroupContract contract = groupContractRepository.findByContractNumber(contractNumber)
                 .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn: " + contractNumber));
+        verifyPublicContractAccess(contract, request != null ? request.getVerificationCode() : null);
         return cancelContract(contract.getId(), request, "ONLINE_CORPORATE_PORTAL");
     }
 
@@ -469,8 +568,15 @@ public class GroupContractServiceImpl implements GroupContractService {
             throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS, "Hợp đồng đã hủy hoặc đã báo No-Show trước đó");
         }
 
+        String safeActor = StringUtils.hasText(executedBy) ? executedBy : "STAFF";
+        BigDecimal forfeitedDeposit = contract.getDepositPaidAmount() != null ? contract.getDepositPaidAmount() : BigDecimal.ZERO;
+
         contract.setStatus(GroupContractStatus.NO_SHOW);
         contract.setCancellationReason("No-Show: " + (StringUtils.hasText(reason) ? reason : "Quá 23:59 đêm check-in đoàn không đến nhận phòng"));
+        contract.setCancellationPenaltyAmount(forfeitedDeposit);
+        contract.setRefundAmount(BigDecimal.ZERO);
+        contract.setCancelledAt(OffsetDateTime.now(ZoneOffset.ofHours(7)));
+        contract.setCancelledBy(safeActor);
 
         // Tịch thu toàn bộ cọc theo Điều 328 BLDS 2015 và giải phóng block phòng
         if (contract.getRoomBlocks() != null) {
@@ -488,8 +594,27 @@ public class GroupContractServiceImpl implements GroupContractService {
         cancelBcaLodgingQueueForContract(contract.getId());
 
         GroupContract saved = groupContractRepository.save(contract);
+
+        if (masterFolioService != null) {
+            masterFolioService.settleAndCloseOnContractTermination(
+                    saved.getId(), forfeitedDeposit, BigDecimal.ZERO, saved.getCancellationReason(), safeActor);
+        }
+        if (auditLogService != null) {
+            auditLogService.recordLog(
+                    null,
+                    "GROUP_CONTRACT_NO_SHOW",
+                    "GROUP_CONTRACT",
+                    String.valueOf(saved.getId()),
+                    null,
+                    "[" + safeActor + "] Đánh dấu No-Show hợp đồng " + saved.getContractNumber()
+                            + ". Tịch thu 100% cọc theo Điều 328 BLDS 2015: " + forfeitedDeposit + " VNĐ. Lý do: " + saved.getCancellationReason(),
+                    safeActor,
+                    "GroupContractService"
+            );
+        }
+
         log.info("[GROUP_CONTRACT_NO_SHOW] Hợp đồng {} chuyển trạng thái No-Show bởi {}. Tịch thu cọc: {}",
-                saved.getContractNumber(), executedBy, saved.getDepositPaidAmount());
+                saved.getContractNumber(), safeActor, forfeitedDeposit);
         return mapToResponse(saved, null);
     }
 
@@ -499,21 +624,40 @@ public class GroupContractServiceImpl implements GroupContractService {
         GroupContract contract = groupContractRepository.findByContractNumber(contractNumber)
                 .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn với mã: " + contractNumber));
 
-        if (StringUtils.hasText(taxCodeOrPhone)) {
-            String cleanFilter = taxCodeOrPhone.trim().replaceAll("[^0-9a-zA-Z]", "");
-            String contractTax = contract.getCompanyTaxCode() != null ? contract.getCompanyTaxCode().replaceAll("[^0-9a-zA-Z]", "") : "";
-            String companyPhone = contract.getCompany() != null && contract.getCompany().getContactPhone() != null
-                    ? contract.getCompany().getContactPhone().replaceAll("[^0-9]", "") : "";
+        verifyPublicContractAccess(contract, taxCodeOrPhone);
 
-            boolean matchTax = StringUtils.hasText(contractTax) && contractTax.equalsIgnoreCase(cleanFilter);
-            boolean matchPhone = StringUtils.hasText(companyPhone) && companyPhone.endsWith(cleanFilter);
-
-            if (!matchTax && !matchPhone) {
-                throw new AppException(ErrorCode.UNAUTHORIZED, "Mã số thuế hoặc Số điện thoại xác thực không khớp với hợp đồng");
-            }
+        if (auditLogService != null) {
+            auditLogService.recordLog(
+                    null,
+                    "PUBLIC_PORTAL_CONTRACT_LOOKUP",
+                    "GROUP_CONTRACT",
+                    String.valueOf(contract.getId()),
+                    null,
+                    "Tra cứu công khai hợp đồng " + contract.getContractNumber() + " qua B2B Portal",
+                    "ONLINE_CORPORATE_PORTAL",
+                    "GroupContractService"
+            );
         }
 
         return getContractById(contract.getId());
+    }
+
+    private void verifyPublicContractAccess(GroupContract contract, String taxCodeOrPhone) {
+        if (!StringUtils.hasText(taxCodeOrPhone)) {
+            throw new AppException(ErrorCode.UNAUTHORIZED,
+                    "Vui lòng cung cấp Mã số thuế hoặc Số điện thoại công ty để xác thực quyền truy cập hợp đồng");
+        }
+        String cleanFilter = taxCodeOrPhone.trim().replaceAll("[^0-9a-zA-Z]", "");
+        String contractTax = contract.getCompanyTaxCode() != null ? contract.getCompanyTaxCode().replaceAll("[^0-9a-zA-Z]", "") : "";
+        String companyPhone = contract.getCompany() != null && contract.getCompany().getContactPhone() != null
+                ? contract.getCompany().getContactPhone().replaceAll("[^0-9]", "") : "";
+
+        boolean matchTax = StringUtils.hasText(contractTax) && contractTax.equalsIgnoreCase(cleanFilter);
+        boolean matchPhone = StringUtils.hasText(companyPhone) && cleanFilter.length() >= 8 && companyPhone.equals(cleanFilter);
+
+        if (!matchTax && !matchPhone) {
+            throw new AppException(ErrorCode.UNAUTHORIZED, "Mã số thuế hoặc Số điện thoại xác thực không khớp với hợp đồng");
+        }
     }
 
     @Override
@@ -552,18 +696,52 @@ public class GroupContractServiceImpl implements GroupContractService {
         BigDecimal depositPaid = contract.getDepositPaidAmount() != null ? contract.getDepositPaidAmount() : BigDecimal.ZERO;
         BigDecimal depositAmount = contract.getDepositAmount() != null ? contract.getDepositAmount() : BigDecimal.ZERO;
 
-        BigDecimal penaltyRate;
-        String policyDesc;
+        BigDecimal penaltyRate = null;
+        String policyDesc = null;
 
-        if (daysUntilCheckIn >= 30) {
-            penaltyRate = BigDecimal.ZERO;
-            policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng >= 30 ngày: Miễn phí phạt hủy, hoàn lại 100% tiền cọc.";
-        } else if (daysUntilCheckIn >= 6) {
-            penaltyRate = BigDecimal.valueOf(50.0);
-            policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng từ 6 đến 29 ngày: Phạt 50% tiền cọc (tương đương 25% tổng giá trị hợp đồng).";
-        } else {
-            penaltyRate = BigDecimal.valueOf(100.0);
-            policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng dưới 6 ngày hoặc No-show: Phạt 100% tiền cọc (tương đương 50% tổng giá trị hợp đồng theo Điều 328 BLDS 2015).";
+        CancellationPolicySnapshotDto policySnapshot = resolveContractCancelSnapshot(contract);
+        long effectiveDays = Math.max(0L, daysUntilCheckIn);
+        if (policySnapshot != null) {
+            if (policySnapshot.getTiers() != null && !policySnapshot.getTiers().isEmpty()) {
+                for (CancellationTierDto tier : policySnapshot.getTiers()) {
+                    long min = tier.getMinDays() != null ? tier.getMinDays() : 0;
+                    boolean matchMin = effectiveDays >= min;
+                    boolean matchMax = tier.getMaxDays() == null || effectiveDays <= tier.getMaxDays();
+                    if (matchMin && matchMax) {
+                        penaltyRate = tier.getPenaltyPercent() != null ? tier.getPenaltyPercent() : BigDecimal.ZERO;
+                        policyDesc = StringUtils.hasText(tier.getDescription())
+                                ? tier.getDescription()
+                                : (policySnapshot.getName() + " (" + penaltyRate.stripTrailingZeros().toPlainString() + "% cọc)");
+                        break;
+                    }
+                }
+                if (penaltyRate == null) {
+                    penaltyRate = BigDecimal.ZERO;
+                    policyDesc = policySnapshot.getName() + ": Miễn phí phạt hủy (0% tiền cọc).";
+                }
+            } else if (policySnapshot.getFreeCancellationBeforeDays() != null) {
+                if (effectiveDays >= policySnapshot.getFreeCancellationBeforeDays()) {
+                    penaltyRate = BigDecimal.ZERO;
+                    policyDesc = policySnapshot.getName() + ": Hủy trước >= " + policySnapshot.getFreeCancellationBeforeDays() + " ngày (Phạt 0%).";
+                } else {
+                    penaltyRate = policySnapshot.getDefaultPenaltyPercent() != null
+                            ? policySnapshot.getDefaultPenaltyPercent() : BigDecimal.valueOf(100.0);
+                    policyDesc = policySnapshot.getName() + ": Phạt " + penaltyRate.stripTrailingZeros().toPlainString() + "% tiền cọc.";
+                }
+            }
+        }
+
+        if (penaltyRate == null) {
+            if (daysUntilCheckIn >= 30) {
+                penaltyRate = BigDecimal.ZERO;
+                policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng >= 30 ngày: Miễn phí phạt hủy, hoàn lại 100% tiền cọc.";
+            } else if (daysUntilCheckIn >= 6) {
+                penaltyRate = BigDecimal.valueOf(50.0);
+                policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng từ 6 đến 29 ngày: Phạt 50% tiền cọc (tương đương 25% tổng giá trị hợp đồng).";
+            } else {
+                penaltyRate = BigDecimal.valueOf(100.0);
+                policyDesc = "Hợp đồng khách đoàn hủy trước ngày nhận phòng dưới 6 ngày hoặc No-show: Phạt 100% tiền cọc (tương đương 50% tổng giá trị hợp đồng theo Điều 328 BLDS 2015).";
+            }
         }
 
         BigDecimal penaltyAmount = depositPaid.multiply(penaltyRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
@@ -800,6 +978,15 @@ public class GroupContractServiceImpl implements GroupContractService {
                 .governingLaw(contract.getGoverningLaw())
                 .status(contract.getStatus())
                 .cancellationReason(contract.getCancellationReason())
+                .cancellationPolicyId(contract.getCancellationPolicyId())
+                .cancellationPolicySnapshot(contract.getCancellationPolicySnapshot())
+                .cancellationPenaltyAmount(contract.getCancellationPenaltyAmount())
+                .refundAmount(contract.getRefundAmount())
+                .refundBankName(contract.getRefundBankName())
+                .refundBankAccount(contract.getRefundBankAccount())
+                .refundAccountHolder(contract.getRefundAccountHolder())
+                .cancelledAt(contract.getCancelledAt())
+                .cancelledBy(contract.getCancelledBy())
                 .specialRequests(contract.getSpecialRequests())
                 .masterFolioId(masterFolio != null ? masterFolio.getId() : null)
                 .masterFolioNumber(masterFolio != null ? masterFolio.getFolioNumber() : null)
@@ -1265,5 +1452,33 @@ public class GroupContractServiceImpl implements GroupContractService {
             );
         }
         return result;
+    }
+
+    private ResolvedBookingPolicies safeResolveGitPolicies(Short hotelId) {
+        if (bookingPolicyResolverService == null || hotelId == null) {
+            return null;
+        }
+        try {
+            return bookingPolicyResolverService.resolvePolicyForBooking(hotelId, null, BookingType.GIT);
+        } catch (Exception e) {
+            log.debug("Không thể resolve chính sách hủy GIT từ CRUD cho hotelId {}: {}", hotelId, e.getMessage());
+            return null;
+        }
+    }
+
+    private CancellationPolicySnapshotDto resolveContractCancelSnapshot(GroupContract contract) {
+        if (contract == null) {
+            return null;
+        }
+        if (StringUtils.hasText(contract.getCancellationPolicySnapshot()) && objectMapper != null) {
+            try {
+                return objectMapper.readValue(contract.getCancellationPolicySnapshot(), CancellationPolicySnapshotDto.class);
+            } catch (Exception e) {
+                log.warn("Lỗi parse cancellationPolicySnapshot cho hợp đồng {}: {}", contract.getContractNumber(), e.getMessage());
+            }
+        }
+        Short hotelId = contract.getHotel() != null ? contract.getHotel().getId() : null;
+        ResolvedBookingPolicies resolved = safeResolveGitPolicies(hotelId);
+        return resolved != null ? resolved.getCancellationSnapshot() : null;
     }
 }

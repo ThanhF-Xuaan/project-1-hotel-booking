@@ -16,7 +16,11 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.ProcessRefundRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.TransactionSearchDto;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.CashFlowSummaryResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.TransactionResponse;
+import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.CreatePaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.PaymentUrlResponse;
 import vn.edu.utc.hotel_booking.modules.finance.service.PaymentService;
@@ -24,6 +28,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -184,5 +189,24 @@ public class PaymentController {
             @Valid @RequestBody ProcessRefundRequest request
     ) {
         return ApiResponse.success("Xử lý yêu cầu hoàn tiền thành công", paymentService.processRefund(id, request));
+    }
+
+    @PostMapping("/transactions/filter")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @Operation(summary = "Tra cứu nhật ký bút toán dòng tiền (transactions) theo cơ sở, nguồn tiền và đối tượng")
+    public ApiResponse<PageResponse<TransactionResponse>> filterTransactions(@RequestBody TransactionSearchDto searchDto) {
+        return ApiResponse.success(paymentService.filterTransactions(searchDto));
+    }
+
+    @GetMapping("/cashflow-summary")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'FINANCE')")
+    @Operation(summary = "Tổng hợp dòng tiền thực thu/thực chi tách theo phương thức thanh toán và nguồn phát sinh")
+    public ApiResponse<CashFlowSummaryResponse> getCashFlowSummary(
+            @RequestParam(required = false) Short hotelId,
+            @RequestParam(required = false) LocalDate fromDate,
+            @RequestParam(required = false) LocalDate toDate,
+            @RequestParam(required = false) PaymentMethod paymentMethod
+    ) {
+        return ApiResponse.success(paymentService.getCashFlowSummary(hotelId, fromDate, toDate, paymentMethod));
     }
 }

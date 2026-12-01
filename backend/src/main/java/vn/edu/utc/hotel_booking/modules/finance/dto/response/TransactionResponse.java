@@ -16,8 +16,14 @@ public class TransactionResponse {
 
     Long id;
     Long paymentId;
+    Short hotelId;
+    String hotelName;
     Long bookingId;
     Long groupContractId;
+    Long serviceOrderId;
+    String serviceOrderNumber;
+    String paymentMethod;
+    String paymentPurpose;
     TransactionType transactionType;
     BigDecimal amount;
     String referenceCode;
