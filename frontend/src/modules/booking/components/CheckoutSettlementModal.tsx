@@ -372,8 +372,88 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
         return <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-700 rounded-md">Dịch vụ phòng</span>;
       case 'PRODUCT':
         return <span className="px-2 py-0.5 text-[11px] font-semibold bg-purple-50 text-purple-700 rounded-md">Sản phẩm/POS</span>;
+      case 'FOOD_AND_BEVERAGE':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold bg-orange-50 text-orange-700 rounded-md">Ẩm thực / F&amp;B</span>;
+      case 'MINIBAR':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold bg-teal-50 text-teal-700 rounded-md">Minibar</span>;
+      case 'LAUNDRY':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold bg-cyan-50 text-cyan-700 rounded-md">Giặt là</span>;
+      case 'BANQUET':
+        return <span className="px-2 py-0.5 text-[11px] font-semibold bg-rose-50 text-rose-700 rounded-md">Tiệc / Hội nghị</span>;
       default:
         return <span className="px-2 py-0.5 text-[11px] font-semibold bg-neutral-100 text-neutral-600 rounded-md">{lineType}</span>;
+    }
+  };
+
+  const renderLineSettlementStatus = (item: SettlementLineItemDto) => {
+    const status =
+      item.settlementStatus || (item.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID');
+    const masterAmt = item.masterCoveredAmount ?? 0;
+    const paidAmt = item.paidAmount ?? 0;
+    const remainingAmt =
+      item.remainingAmount ?? Math.max(0, (item.totalAmount || 0) - masterAmt - paidAmt);
+
+    switch (status) {
+      case 'MASTER':
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-100 text-blue-800 whitespace-nowrap">
+              ✓ Đã chuyển Master Folio ({formatVND(masterAmt > 0 ? masterAmt : item.totalAmount)})
+            </span>
+          </div>
+        );
+      case 'PARTIAL_MASTER':
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 text-indigo-800 whitespace-nowrap">
+              ⇄ Chuyển 1 phần về Master
+            </span>
+            <span className="text-[10px] text-neutral-600 font-medium">
+              Master: <strong className="text-indigo-700">{formatVND(masterAmt)}</strong> • Khách còn nợ:{' '}
+              <strong className="text-red-600">{formatVND(remainingAmt)}</strong>
+            </span>
+          </div>
+        );
+      case 'PARTIAL_MASTER_PAID':
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 whitespace-nowrap">
+              ✓ Đã tất toán (Master {formatVND(masterAmt)} • Khách {formatVND(paidAmt)})
+            </span>
+          </div>
+        );
+      case 'PAID':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 whitespace-nowrap">
+            ✓ Đã thanh toán
+            {item.paymentMethod && item.paymentMethod !== 'POST_TO_ROOM'
+              ? ` (${item.paymentMethod})`
+              : ''}
+          </span>
+        );
+      case 'PARTIAL_PAID':
+        return (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-100 text-cyan-800 whitespace-nowrap">
+              ◐ TT 1 phần ({formatVND(paidAmt)})
+            </span>
+            <span className="text-[10px] text-amber-800 font-medium">
+              Còn nợ: <strong>{formatVND(remainingAmt)}</strong>
+            </span>
+          </div>
+        );
+      case 'VOIDED':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-neutral-200 text-neutral-600 line-through whitespace-nowrap">
+            Đã hủy / hoàn
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">
+            Ghi nợ phòng
+          </span>
+        );
     }
   };
 
@@ -382,7 +462,8 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
       isOpen={isOpen}
       onClose={handleModalClose}
       title="Quyết toán & Đóng sổ Check-out"
-      maxWidth="2xl"
+      description="Đối soát chi tiết chi phí phát sinh và thu khoản dư nợ trước khi hoàn tất trả phòng."
+      maxWidth="4xl"
     >
       {isLoading ? (
         <div className="py-12 flex flex-col items-center justify-center space-y-3">
@@ -394,34 +475,34 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
           Không tìm thấy thông tin quyết toán của phòng đặt này.
         </div>
       ) : (
-        <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
+        <div className="space-y-4">
           {/* Guest & Room Quick Info Header */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs">
-            <div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 bg-neutral-50 rounded-xl border border-neutral-200 text-xs">
+            <div className="min-w-0">
               <span className="text-neutral-500 flex items-center gap-1">
-                <Receipt className="w-3.5 h-3.5 text-neutral-400" /> Mã đơn:
+                <Receipt className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> Mã đơn:
               </span>
-              <p className="font-bold text-neutral-900 mt-0.5">{settlement.bookingNumber}</p>
+              <p className="font-bold text-neutral-900 mt-0.5 truncate">{settlement.bookingNumber}</p>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-neutral-500 flex items-center gap-1">
-                <DoorOpen className="w-3.5 h-3.5 text-neutral-400" /> Phòng:
+                <DoorOpen className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> Phòng:
               </span>
-              <p className="font-bold text-neutral-900 mt-0.5">
+              <p className="font-bold text-neutral-900 mt-0.5 truncate" title={`${settlement.roomNumber} (${settlement.roomTypeName})`}>
                 {settlement.roomNumber} ({settlement.roomTypeName})
               </p>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-neutral-500 flex items-center gap-1">
-                <User className="w-3.5 h-3.5 text-neutral-400" /> Khách lưu trú:
+                <User className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> Khách lưu trú:
               </span>
-              <p className="font-bold text-neutral-900 mt-0.5">{settlement.guestName}</p>
+              <p className="font-bold text-neutral-900 mt-0.5 truncate">{settlement.guestName}</p>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-neutral-500 flex items-center gap-1">
-                <Phone className="w-3.5 h-3.5 text-neutral-400" /> Điện thoại:
+                <Phone className="w-3.5 h-3.5 text-neutral-400 shrink-0" /> Điện thoại:
               </span>
-              <p className="font-bold text-neutral-900 mt-0.5">{settlement.guestPhone || 'Chưa cập nhật'}</p>
+              <p className="font-bold text-neutral-900 mt-0.5 truncate">{settlement.guestPhone || 'Chưa cập nhật'}</p>
             </div>
           </div>
 
@@ -439,7 +520,7 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                     variant="primary"
                     onClick={() => void handleCancelBlockingAndRetry()}
                     isLoading={isCancellingSession}
-                    className="bg-red-600 hover:bg-red-700 text-white text-xs"
+                    className="bg-red-600 hover:bg-red-700 text-white text-xs whitespace-nowrap"
                   >
                     Hủy phiên PENDING cũ ({blockingPendingIds.map((id) => `#${id}`).join(', ')}) &amp; Mở lại VNPay
                   </Button>
@@ -456,41 +537,53 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
 
           {/* Financial Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
-              <p className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Tổng chi phí phát sinh</p>
-              <p className="text-base font-extrabold text-neutral-900 mt-1">{formatVND(settlement.grandTotal)}</p>
-              <p className="text-[10px] text-neutral-400 mt-0.5">
-                {settlement.noShowPenaltyAmount && settlement.noShowPenaltyAmount > 0
+            <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200">
+              <p className="text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">Tổng chi phí phát sinh</p>
+              <p className="text-lg font-extrabold text-neutral-900 mt-1 tabular-nums">{formatVND(settlement.grandTotal)}</p>
+              <p className="text-[11px] text-neutral-500 mt-0.5">
+                {(settlement.noShowPenaltyAmount ?? 0) > 0
                   ? `Bao gồm phạt No-show: ${formatVND(settlement.noShowPenaltyAmount)}`
                   : 'Tiền phòng + Phụ thu + Dịch vụ'}
               </p>
             </div>
-            <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200">
-              <p className="text-[11px] font-medium text-neutral-500 uppercase tracking-wider">Đã thanh toán</p>
-              <p className="text-base font-extrabold text-emerald-600 mt-1">{formatVND(settlement.totalPaid)}</p>
-              <p className="text-[10px] text-neutral-400 mt-0.5">{settlement.paymentHistory?.length || 0} lần giao dịch</p>
+            <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200">
+              <p className="text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                {(settlement.masterCoveredAmount ?? 0) > 0 ? 'Đã trả / Chuyển Master' : 'Đã thanh toán'}
+              </p>
+              <p className="text-lg font-extrabold text-emerald-600 mt-1 tabular-nums">{formatVND(settlement.totalPaid)}</p>
+              <p className="text-[11px] text-neutral-500 mt-0.5">
+                {(settlement.masterCoveredAmount ?? 0) > 0
+                  ? `Master chịu: ${formatVND(settlement.masterCoveredAmount)} • Khách trả: ${formatVND(
+                      settlement.customerPaidAmount ?? 0
+                    )} (${settlement.paymentHistory?.length ?? 0} GD)`
+                  : (settlement.paymentHistory?.length ?? 0) > 0
+                    ? `${settlement.paymentHistory.length} lần giao dịch`
+                    : (settlement.totalPaid ?? 0) > 0
+                      ? 'Đã cấn trừ cọc / Master Folio'
+                      : 'Chưa phát sinh giao dịch'}
+              </p>
             </div>
             <div
-              className={`p-3 rounded-xl border ${
+              className={`p-3.5 rounded-xl border ${
                 settlement.balanceDue > 0 ? 'bg-amber-50/80 border-amber-300' : 'bg-emerald-50/80 border-emerald-300'
               }`}
             >
-              <p className="text-[11px] font-medium text-neutral-600 uppercase tracking-wider">Số dư còn nợ (Balance Due)</p>
+              <p className="text-[11px] font-semibold text-neutral-600 uppercase tracking-wider">Số dư còn nợ (Balance Due)</p>
               <p
-                className={`text-base font-extrabold mt-1 ${
+                className={`text-lg font-extrabold mt-1 tabular-nums ${
                   settlement.balanceDue > 0 ? 'text-amber-800' : 'text-emerald-700'
                 }`}
               >
                 {formatVND(settlement.balanceDue)}
               </p>
-              <p className="text-[10px] mt-0.5 font-medium">
-                {settlement.balanceDue > 0 ? '⚠️ Cần thanh toán trước khi check-out' : '✅ Đã hoàn tất 100% công nợ'}
+              <p className={`text-[11px] mt-0.5 font-semibold ${settlement.balanceDue > 0 ? 'text-amber-800' : 'text-emerald-700'}`}>
+                {settlement.balanceDue > 0 ? 'Cần thanh toán trước khi check-out' : 'Đã hoàn tất 100% công nợ'}
               </p>
             </div>
           </div>
 
           {/* Folio Netting Surplus Refund Alert */}
-          {settlement.netOverpaymentAmount && settlement.netOverpaymentAmount > 0 && (
+          {(settlement.netOverpaymentAmount ?? 0) > 0 && (
             <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl flex items-start gap-2.5 text-xs text-blue-900">
               <CheckCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               <div>
@@ -507,50 +600,54 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
 
           {/* Itemized Line Items Table */}
           <div className="border border-neutral-200 rounded-xl overflow-hidden text-xs">
-            <div className="bg-neutral-100 px-3 py-2 font-semibold text-neutral-800 flex items-center justify-between">
+            <div className="bg-neutral-100 px-3.5 py-2.5 font-semibold text-neutral-800 flex items-center justify-between border-b border-neutral-200">
               <span>Bảng kê chi tiết từng dòng chi phí ({settlement.lineItems?.length || 0})</span>
-              <span className="text-[11px] font-normal text-neutral-500">Đã bao gồm phí DV & VAT</span>
+              <span className="text-[11px] font-normal text-neutral-500">Đã bao gồm phí DV &amp; VAT</span>
             </div>
-            <div className="overflow-x-auto max-h-48 overflow-y-auto">
+            <div className="overflow-x-auto max-h-64 overflow-y-auto">
               <table className="w-full text-left border-collapse">
-                <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 font-medium">
+                <thead className="sticky top-0 z-10 bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-semibold">
                   <tr>
-                    <th className="py-2 px-3">Loại</th>
-                    <th className="py-2 px-3">Khoản mục</th>
-                    <th className="py-2 px-2 text-center">SL</th>
-                    <th className="py-2 px-3 text-right">Đơn giá</th>
-                    <th className="py-2 px-3 text-right">Thành tiền</th>
+                    <th className="py-2.5 px-3 w-32 whitespace-nowrap">Loại</th>
+                    <th className="py-2.5 px-3 min-w-[220px]">Khoản mục</th>
+                    <th className="py-2.5 px-2 w-12 text-center whitespace-nowrap">SL</th>
+                    <th className="py-2.5 px-3 w-28 text-right whitespace-nowrap">Đơn giá</th>
+                    <th className="py-2.5 px-3 w-32 text-right whitespace-nowrap">Thành tiền</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-neutral-100">
+                <tbody className="divide-y divide-neutral-100 bg-white">
                   {settlement.lineItems && settlement.lineItems.length > 0 ? (
-                    settlement.lineItems.map((item, idx) => (
-                      <tr key={idx} className="hover:bg-neutral-50/60 transition-colors">
-                        <td className="py-2 px-3">{getLineTypeBadge(item.lineType)}</td>
-                        <td className="py-2 px-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-neutral-900">{item.description}</span>
-                            {(item.lineType === 'SERVICE' || item.lineType === 'PRODUCT') && (
-                              item.paymentStatus === 'PAID' ? (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
-                                  ✓ Đã TT ({item.paymentMethod || 'Cổng'})
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
-                                  Ghi nợ phòng
-                                </span>
-                              )
+                    settlement.lineItems.map((item, idx) => {
+                      const hasSplitRemaining =
+                        item.remainingAmount !== undefined &&
+                        item.remainingAmount !== null &&
+                        item.remainingAmount > 0 &&
+                        item.remainingAmount < (item.totalAmount || 0);
+                      return (
+                        <tr key={idx} className="hover:bg-neutral-50/70 transition-colors">
+                          <td className="py-2.5 px-3 whitespace-nowrap align-top">{getLineTypeBadge(item.lineType)}</td>
+                          <td className="py-2.5 px-3 align-top">
+                            <div className="flex flex-col gap-1">
+                              <span className="font-medium text-neutral-900">{item.description}</span>
+                              <div>{renderLineSettlementStatus(item)}</div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2 text-center text-neutral-600 tabular-nums align-top">{item.quantity}</td>
+                          <td className="py-2.5 px-3 text-right text-neutral-600 tabular-nums whitespace-nowrap align-top">{formatVND(item.unitPrice)}</td>
+                          <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap align-top">
+                            <div className="font-bold text-neutral-900">{formatVND(item.totalAmount)}</div>
+                            {hasSplitRemaining && (
+                              <div className="text-[10px] font-semibold text-red-600 mt-0.5">
+                                Khách còn: {formatVND(item.remainingAmount)}
+                              </div>
                             )}
-                          </div>
-                        </td>
-                        <td className="py-2 px-2 text-center text-neutral-600">{item.quantity}</td>
-                        <td className="py-2 px-3 text-right text-neutral-600">{formatVND(item.unitPrice)}</td>
-                        <td className="py-2 px-3 text-right font-bold text-neutral-900">{formatVND(item.totalAmount)}</td>
-                      </tr>
-                    ))
+                          </td>
+                        </tr>
+                      );
+                    })
                   ) : (
                     <tr>
-                      <td colSpan={5} className="py-4 text-center text-neutral-400">
+                      <td colSpan={5} className="py-5 text-center text-neutral-400">
                         Không có khoản chi phí nào ghi nhận
                       </td>
                     </tr>
@@ -563,21 +660,21 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
           {/* Payment History Section (if any) */}
           {settlement.paymentHistory && settlement.paymentHistory.length > 0 && (
             <div className="border border-neutral-200 rounded-xl overflow-hidden text-xs">
-              <div className="bg-neutral-100 px-3 py-2 font-semibold text-neutral-800">
+              <div className="bg-neutral-100 px-3.5 py-2 font-semibold text-neutral-800 border-b border-neutral-200">
                 Lịch sử thanh toán đã ghi nhận ({settlement.paymentHistory.length})
               </div>
-              <div className="divide-y divide-neutral-100 max-h-32 overflow-y-auto">
+              <div className="divide-y divide-neutral-100 max-h-36 overflow-y-auto bg-white">
                 {settlement.paymentHistory.map((p, idx) => (
-                  <div key={idx} className="p-2.5 flex items-center justify-between text-xs hover:bg-neutral-50">
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-neutral-800">
+                  <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-neutral-50">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="font-semibold text-neutral-800 truncate">
                         {p.paymentMethod} • {p.paymentPurpose || 'THANH TOÁN'}
                       </p>
-                      <p className="text-[11px] text-neutral-400">
+                      <p className="text-[11px] text-neutral-400 truncate">
                         Mã GD: {p.transactionReference || p.id} • {p.paidAt ? new Date(p.paidAt).toLocaleString('vi-VN') : 'Thành công'}
                       </p>
                     </div>
-                    <span className="font-extrabold text-emerald-600">{formatVND(p.totalAmount)}</span>
+                    <span className="font-extrabold text-emerald-600 tabular-nums whitespace-nowrap shrink-0">{formatVND(p.totalAmount)}</span>
                   </div>
                 ))}
               </div>
@@ -586,27 +683,32 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
 
           {/* Inline Payment Box (If balanceDue > 0) */}
           {settlement.balanceDue > 0 ? (
-            <div className="p-4 bg-amber-50/60 border border-amber-200 rounded-xl space-y-3">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-amber-700" />
-                <h4 className="text-xs font-bold text-amber-900 uppercase tracking-wide">
-                  Thu tiền thanh toán số dư còn nợ
-                </h4>
+            <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-amber-700" />
+                  <h4 className="text-xs font-bold text-amber-900 uppercase tracking-wide">
+                    Thu tiền thanh toán số dư còn nợ
+                  </h4>
+                </div>
+                <span className="text-[11px] text-amber-800 font-medium">
+                  Cần thu: <strong className="font-bold">{formatVND(settlement.balanceDue)}</strong>
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                 {/* Ô 1: Số tiền thanh toán */}
-                <div className="flex flex-col">
-                  <div className="flex justify-between items-center mb-1 h-5">
-                    <label className="text-[11px] font-semibold text-neutral-700 truncate">
-                      Số tiền thanh toán (VNĐ) <span className="text-red-600">*</span>
+                <div className="flex flex-col md:col-span-4">
+                  <div className="flex justify-between items-center mb-1.5 gap-2">
+                    <label className="text-[11px] font-semibold text-neutral-700">
+                      Số tiền (VNĐ) <span className="text-red-600">*</span>
                     </label>
                     <button
                       type="button"
                       onClick={() => setPaymentAmount(settlement.balanceDue)}
-                      className="text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-semibold shrink-0"
+                      className="text-[10px] px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold whitespace-nowrap cursor-pointer"
                     >
-                      Tất cả nợ
+                      Chọn tất cả nợ
                     </button>
                   </div>
                   <Input
@@ -616,14 +718,14 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                     value={paymentAmount || ''}
                     onChange={(e) => setPaymentAmount(Number(e.target.value))}
                     placeholder="Nhập số tiền"
-                    className="!h-10 !text-xs !rounded-xl"
+                    className="!h-10 !text-xs !rounded-xl tabular-nums"
                   />
                 </div>
 
                 {/* Ô 2: Phương thức thanh toán */}
-                <div className="flex flex-col">
-                  <div className="flex justify-between items-center mb-1 h-5">
-                    <label className="text-[11px] font-semibold text-neutral-700 truncate">
+                <div className="flex flex-col md:col-span-5">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <label className="text-[11px] font-semibold text-neutral-700">
                       Phương thức thanh toán <span className="text-red-600">*</span>
                     </label>
                   </div>
@@ -641,9 +743,9 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                 </div>
 
                 {/* Ô 3: Mã tham chiếu / Biên lai */}
-                <div className="flex flex-col">
-                  <div className="flex justify-between items-center mb-1 h-5">
-                    <label className="text-[11px] font-semibold text-neutral-700 truncate">
+                <div className="flex flex-col md:col-span-3">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <label className="text-[11px] font-semibold text-neutral-700">
                       Mã tham chiếu / Biên lai
                     </label>
                   </div>
@@ -659,7 +761,7 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
               {/* Waiting Card cho VNPay Sandbox */}
               {isWaitingVnPay && (
                 <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
                       <span className="text-xs font-bold text-blue-900">
@@ -670,7 +772,7 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                       variant="outline"
                       size="sm"
                       onClick={handleCancelVnPayWaiting}
-                      className="text-xs text-neutral-600 border-neutral-300 hover:bg-neutral-100 !py-1 !px-2.5"
+                      className="text-xs text-neutral-600 border-neutral-300 hover:bg-neutral-100 !py-1 !px-2.5 whitespace-nowrap"
                     >
                       Hủy chờ / Chọn cách khác
                     </Button>
@@ -688,7 +790,7 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                           href={vnpayPaymentUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-blue-600 hover:underline flex items-center gap-1 font-normal"
+                          className="text-blue-600 hover:underline flex items-center gap-1 font-normal whitespace-nowrap"
                         >
                           Mở lại tab VNPay <ExternalLink className="w-3 h-3" />
                         </a>
@@ -742,16 +844,16 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                   size="sm"
                   onClick={handleMakePayment}
                   disabled={isSubmittingPayment || paymentAmount <= 0 || isWaitingVnPay}
-                  className="bg-neutral-900 hover:bg-black text-white"
+                  className="bg-neutral-900 hover:bg-black text-white !h-10 !px-4 whitespace-nowrap"
                 >
                   {paymentMethod === 'VNPAY' ? (
                     <>
-                      <ExternalLink className="w-3.5 h-3.5 mr-1" />
+                      <ExternalLink className="w-3.5 h-3.5 mr-1.5 shrink-0" />
                       {isSubmittingPayment ? 'Đang khởi tạo VNPay...' : `Mở Cổng VNPAY Sandbox (${formatVND(paymentAmount)})`}
                     </>
                   ) : (
                     <>
-                      <DollarSign className="w-3.5 h-3.5 mr-1" />
+                      <DollarSign className="w-3.5 h-3.5 mr-1.5 shrink-0" />
                       {isSubmittingPayment ? 'Đang ghi nhận...' : `Ghi nhận thu tiền (${formatVND(paymentAmount)})`}
                     </>
                   )}
@@ -759,7 +861,7 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
               </div>
             </div>
           ) : (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2.5 text-xs text-emerald-800">
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2.5 text-xs text-emerald-800">
               <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
               <div>
                 <p className="font-bold">Đủ điều kiện Check-out và Đóng sổ</p>
@@ -771,25 +873,28 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
           )}
 
           {/* Action Footer */}
-          <div className="pt-3 border-t border-neutral-200 flex flex-col sm:flex-row items-center justify-between gap-2">
-            <div className="text-xs text-neutral-500">
+          <div className="pt-3.5 border-t border-neutral-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-neutral-500 min-w-0 flex-1">
               {settlement.balanceDue > 0 ? (
-                <span className="text-amber-700 font-semibold flex items-center gap-1">
-                  <AlertCircle className="w-3.5 h-3.5" /> Nút Check-out bị khóa do còn số dư nợ {formatVND(settlement.balanceDue)}
+                <span className="text-amber-700 font-semibold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Nút Check-out bị khóa do còn số dư nợ {formatVND(settlement.balanceDue)}</span>
                 </span>
               ) : (
-                <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                  <CheckCircle className="w-3.5 h-3.5" /> Sẵn sàng hoàn tất thủ tục
+                <span className="text-emerald-700 font-semibold flex items-center gap-1.5">
+                  <CheckCircle className="w-4 h-4 shrink-0" />
+                  <span>Sẵn sàng hoàn tất thủ tục trả phòng</span>
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+            <div className="flex items-center gap-2.5 shrink-0 justify-end">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleModalClose}
                 disabled={isProcessingCheckout}
+                className="!h-10 !px-4 whitespace-nowrap shrink-0"
               >
                 Đóng / Thoát
               </Button>
@@ -799,9 +904,9 @@ export const CheckoutSettlementModal: React.FC<CheckoutSettlementModalProps> = (
                 size="sm"
                 onClick={handleConfirmCheckOut}
                 disabled={settlement.balanceDue > 0 || isProcessingCheckout}
-                className="bg-red-600 hover:bg-red-700 text-white font-bold"
+                className="bg-red-600 hover:bg-red-700 text-white font-bold !h-10 !px-4 whitespace-nowrap shrink-0"
               >
-                <FileCheck className="w-4 h-4 mr-1.5" />
+                <FileCheck className="w-4 h-4 mr-1.5 shrink-0" />
                 {isProcessingCheckout ? 'Đang đóng sổ...' : 'Xác nhận Check-out & Đóng sổ'}
               </Button>
             </div>

@@ -55,9 +55,16 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   // Status Action Modals
   const [isLockConfirmOpen, setIsLockConfirmOpen] = useState<boolean>(false);
   const [isSettleConfirmOpen, setIsSettleConfirmOpen] = useState<boolean>(false);
+  const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState<boolean>(false);
   const [isActionLoading, setIsActionLoading] = useState<boolean>(false);
   const [isExportingXml, setIsExportingXml] = useState<boolean>(false);
+  const [isIssuingInvoice, setIsIssuingInvoice] = useState<boolean>(false);
   const [xmlNotice, setXmlNotice] = useState<string | null>(null);
+
+  const isContractTerminated =
+    folio?.contractStatus === 'CANCELLED' ||
+    folio?.contractStatus === 'CANCELLED_NO_DEPOSIT' ||
+    folio?.contractStatus === 'NO_SHOW';
 
   // Add Routing Rule form state
   const [newCategory, setNewCategory] = useState<ChargeCategory>('ROOM_RATE');
@@ -135,8 +142,11 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       const xmlBlob = await financeService.exportInvoiceXml(invoice.id);
       downloadFile(xmlBlob, `${invoice.invoiceNumber}_${folio.folioNumber}_DRAFT_ND123.xml`);
       setXmlNotice(
-        `Đã xuất hóa đơn #${invoice.invoiceNumber} (MST: ${invoice.buyerTaxCode || 'N/A'}) ra tệp XML dữ liệu chuẩn NĐ 123/2020 & NĐ 70/2025 (Bản nháp chờ ký số CQT).`
+        `Đã xuất hóa đơn #${invoice.invoiceNumber} (${invoice.details?.length ?? 0} đầu mục, MST: ${
+          invoice.buyerTaxCode || 'N/A'
+        }) ra tệp XML chuẩn NĐ 123/2020 & NĐ 70/2025 (Dữ liệu nháp chờ ký số CQT).`
       );
+      await loadFolio();
     } catch (err: unknown) {
       setXmlNotice(
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
@@ -144,6 +154,51 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       );
     } finally {
       setIsExportingXml(false);
+    }
+  };
+
+  const handleIssueMasterInvoice = async () => {
+    if (!folio?.b2bInvoiceId) return;
+    try {
+      setIsIssuingInvoice(true);
+      setXmlNotice(null);
+      const res = await financeService.issueInvoice(folio.b2bInvoiceId);
+      const issued = res.result;
+      if (issued) {
+        setXmlNotice(
+          `Đã phát hành chính thức hóa đơn #${issued.invoiceNumber} (Trạng thái HĐĐT: ${
+            issued.einvoiceStatus || 'ISSUED'
+          } — Bất biến theo NĐ 123/2020 & NĐ 70/2025).`
+        );
+      }
+      await loadFolio();
+    } catch (err: unknown) {
+      setXmlNotice(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Không thể phát hành chính thức Hóa đơn GTGT B2B.'
+      );
+    } finally {
+      setIsIssuingInvoice(false);
+    }
+  };
+
+  const handleConfirmCloseFolio = async () => {
+    if (!folio) return;
+    try {
+      setIsActionLoading(true);
+      const res = await masterFolioService.updateStatus(folio.id, {
+        status: 'CLOSED',
+        note: 'Đóng sổ Master Folio vĩnh viễn sau khi đã quyết toán và kết thúc lưu trú',
+      });
+      if (res.result) setFolio(res.result);
+      setIsCloseConfirmOpen(false);
+    } catch (err: unknown) {
+      alert(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Không thể đóng sổ vĩnh viễn Master Folio.'
+      );
+    } finally {
+      setIsActionLoading(false);
     }
   };
 
@@ -265,7 +320,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 md:p-6 overflow-y-auto scrollbar-none">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 md:p-6 overflow-y-auto scrollbar-none">
       <div className="relative w-full max-w-5xl bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden my-auto flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="bg-neutral-900 text-white p-5 flex items-center justify-between border-b border-neutral-800 shrink-0">
@@ -358,8 +413,66 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   <div className="text-neutral-600 mt-1 truncate">
                     Địa chỉ: {folio.buyerAddress || 'Địa chỉ doanh nghiệp ghi nhận theo hợp đồng'}
                   </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-neutral-500 font-semibold">HĐ GTGT B2B:</span>
+                    {folio.b2bInvoiceNumber ? (
+                      <>
+                        <span className="font-mono font-bold text-neutral-900">#{folio.b2bInvoiceNumber}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                          TT: {folio.b2bInvoiceStatus || 'DRAFT'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full border font-bold ${
+                            folio.b2bEinvoiceStatus === 'ISSUED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : folio.b2bEinvoiceStatus === 'DRAFT_XML'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                          }`}
+                        >
+                          HĐĐT: {folio.b2bEinvoiceStatus || 'NOT_ISSUED'}
+                        </span>
+                        {typeof folio.b2bInvoiceDetailCount === 'number' && (
+                          <span className="text-neutral-500">({folio.b2bInvoiceDetailCount} đầu mục)</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-neutral-500 italic">Chưa tạo (Khóa sổ / Quyết toán để xuất)</span>
+                    )}
+                  </div>
                 </div>
               </div>
+
+              {/* Contract Terminated / Pending Refund Banner */}
+              {isContractTerminated && (
+                <div
+                  className={`rounded-2xl p-3.5 border text-xs flex items-start gap-2.5 ${
+                    folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-neutral-100 border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? 'text-amber-600'
+                        : 'text-neutral-600'
+                    }`}
+                  />
+                  <div>
+                    <div className="font-bold">
+                      {folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? `Hợp đồng đã chấm dứt — Đang khóa chờ Kế toán duyệt chi hoàn cọc (${formatVND(Math.abs(folio.balance))})`
+                        : 'Hợp đồng đã chấm dứt & Sổ cái đã khóa sổ hoàn tất'}
+                    </div>
+                    <p className="text-[11px] opacity-85 mt-0.5">
+                      {folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? 'Khoản phạt (nếu có) đã cấn trừ vào thu nhập khác (TK 711). Sau khi Kế toán duyệt lệnh hoàn tiền trong Thu Ngân & Hóa Đơn, Master Folio sẽ tự động chuyển sang CLOSED (balance = 0).'
+                        : 'Không áp dụng xuất Hóa đơn GTGT dịch vụ phòng đối với tiền phạt hủy / No-Show hợp đồng theo Thông tư 219/2013/TT-BTC.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* 4 Financial Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -393,15 +506,33 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   <span className="text-[10px] text-neutral-400 mt-0.5 block">Đã ghi nhận qua ngân hàng</span>
                 </div>
 
-                <div className="p-4 bg-red-50/60 rounded-2xl border border-red-200 shadow-xs">
-                  <span className="text-[11px] font-bold text-red-700 uppercase tracking-wider block">
-                    Dư Nợ Còn Phải Thu
+                <div
+                  className={`p-4 rounded-2xl border shadow-xs ${
+                    folio.balance < 0
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : 'bg-red-50/60 border-red-200'
+                  }`}
+                >
+                  <span
+                    className={`text-[11px] font-bold uppercase tracking-wider block ${
+                      folio.balance < 0 ? 'text-amber-800' : 'text-red-700'
+                    }`}
+                  >
+                    {folio.balance < 0 ? 'Hoàn Cọc Chờ Chi (Phải Trả)' : 'Dư Nợ Còn Phải Thu'}
                   </span>
-                  <div className="text-xl font-black text-red-600 mt-1 font-mono">
-                    {formatVND(folio.balance)}
+                  <div
+                    className={`text-xl font-black mt-1 font-mono ${
+                      folio.balance < 0 ? 'text-amber-700' : 'text-red-600'
+                    }`}
+                  >
+                    {formatVND(Math.abs(folio.balance))}
                   </div>
-                  <span className="text-[10px] text-red-600/70 font-semibold mt-0.5 block">
-                    Quyết toán xuất hóa đơn tổng
+                  <span
+                    className={`text-[10px] font-semibold mt-0.5 block ${
+                      folio.balance < 0 ? 'text-amber-700/80' : 'text-red-600/70'
+                    }`}
+                  >
+                    {folio.balance < 0 ? 'Chờ Kế toán duyệt lệnh hoàn tiền' : 'Quyết toán xuất hóa đơn tổng'}
                   </span>
                 </div>
               </div>
@@ -1001,11 +1132,30 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   variant="outline"
                   size="md"
                   isLoading={isExportingXml}
+                  disabled={folio.status === 'OPEN' || isContractTerminated}
+                  title={
+                    isContractTerminated
+                      ? 'Hợp đồng đã hủy/No-Show: không xuất Hóa đơn GTGT dịch vụ phòng'
+                      : folio.status === 'OPEN'
+                      ? 'Vui lòng Khóa Sổ Chờ Quyết Toán trước khi tạo Hóa đơn GTGT B2B & XML'
+                      : 'Tạo/đồng bộ đủ đầu mục Công ty chịu và tải tệp XML chuẩn NĐ 123/2020 & NĐ 70/2025'
+                  }
                   onClick={handleExportMasterInvoiceXml}
                   leftIcon={<FileCode2 className="w-4 h-4 text-red-600" />}
                 >
                   Xuất HĐ GTGT B2B & XML (NĐ 123/70)
                 </Button>
+                {!isContractTerminated && folio.b2bInvoiceId && folio.b2bEinvoiceStatus !== 'ISSUED' && (
+                  <Button
+                    variant="outline"
+                    size="md"
+                    isLoading={isIssuingInvoice}
+                    onClick={handleIssueMasterInvoice}
+                    leftIcon={<ShieldCheck className="w-4 h-4 text-emerald-600" />}
+                  >
+                    Phát Hành Chính Thức (ISSUED)
+                  </Button>
+                )}
               </div>
 
             <div className="flex items-center gap-3">
@@ -1020,7 +1170,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                 </Button>
               )}
 
-              {folio.status === 'LOCKED_FOR_SETTLEMENT' && (
+              {!isContractTerminated && folio.status === 'LOCKED_FOR_SETTLEMENT' && (
                 <>
                   <Button
                     variant="outline"
@@ -1046,6 +1196,17 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                     Xác Nhận Quyết Toán & Xuất Hóa Đơn
                   </Button>
                 </>
+              )}
+
+              {folio.status === 'SETTLED' && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => setIsCloseConfirmOpen(true)}
+                  leftIcon={<Lock className="w-4 h-4" />}
+                >
+                  Đóng Sổ Hoàn Tất (CLOSED)
+                </Button>
               )}
 
               <Button variant="secondary" size="md" onClick={onClose}>
@@ -1086,12 +1247,24 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
         isOpen={isSettleConfirmOpen}
         onClose={() => setIsSettleConfirmOpen(false)}
         onConfirm={handleConfirmSettle}
-        title="Xác Nhận Quyết Toán Đoàn & Đóng Sổ?"
+        title="Xác Nhận Quyết Toán Đoàn & Thu Đủ Công Nợ?"
         description={`Bạn đang xác nhận doanh nghiệp đối tác đã thanh toán đủ số dư nợ còn lại ${formatVND(
           folio?.balance
-        )}. Hệ thống sẽ hoàn tất quyết toán hợp đồng đoàn.`}
+        )}. Hệ thống sẽ chuyển sổ cái sang SETTLED (sau khi 100% phòng Check-out & xuất HĐ B2B sẽ đóng vĩnh viễn CLOSED).`}
         confirmText="Xác nhận Quyết toán"
         variant="primary"
+        isLoading={isActionLoading}
+      />
+
+      {/* Confirm Close Permanently Modal */}
+      <ConfirmModal
+        isOpen={isCloseConfirmOpen}
+        onClose={() => setIsCloseConfirmOpen(false)}
+        onConfirm={handleConfirmCloseFolio}
+        title="Đóng Sổ Master Folio Vĩnh Viễn (CLOSED)?"
+        description="Sau khi chuyển CLOSED, toàn bộ sổ cái Master Folio sẽ khóa chỉ đọc (Read-only) phục vụ lưu trữ kiểm toán. Yêu cầu toàn bộ phòng trong đoàn đã kết thúc lưu trú và công nợ bằng 0."
+        confirmText="Đóng Sổ Vĩnh Viễn"
+        variant="danger"
         isLoading={isActionLoading}
       />
     </div>

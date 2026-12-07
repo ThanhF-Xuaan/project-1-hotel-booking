@@ -17,40 +17,95 @@ import Select from '../../../core/components/ui/Select';
 import { ConfirmModal } from '../../../core/components/ui/Modal';
 import { operationService } from '../services/operation.service';
 import type { NightAuditResponse } from '../types/operation.types';
+import hotelService from '../../organization/services/hotel.service';
+import type { HotelDto } from '../../organization/types/organization.types';
+
+const toLocalDateInputValue = (d: Date): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const extractApiErrorMessage = (err: unknown, fallback: string): string => {
+  if (typeof err === 'object' && err !== null) {
+    const axiosErr = err as { response?: { data?: { message?: string }; status?: number }; message?: string };
+    if (axiosErr.response?.data?.message) return axiosErr.response.data.message;
+    if (axiosErr.response?.status === 403) {
+      return 'Bạn không có quyền thực hiện Đóng ngày (yêu cầu FINANCE, PROPERTY_MANAGER hoặc CHAIN_ADMIN).';
+    }
+    if (axiosErr.message) return axiosErr.message;
+  }
+  return fallback;
+};
 
 export const NightAuditPage: React.FC = () => {
-  const [hotelId, setHotelId] = useState<number>(1);
-  const [auditDate, setAuditDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [hotels, setHotels] = useState<HotelDto[]>([]);
+  const [isLoadingHotels, setIsLoadingHotels] = useState(true);
+  const [hotelId, setHotelId] = useState<number>(0);
+  const [auditDate, setAuditDate] = useState<string>(() => toLocalDateInputValue(new Date()));
   const [auditSummary, setAuditSummary] = useState<NightAuditResponse | null>(null);
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [executionResult, setExecutionResult] = useState<NightAuditResponse | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await hotelService.filter({ page: 0, pageSize: 100, status: 'ACTIVE' });
+        if (cancelled) return;
+        const list = res.result?.content || [];
+        setHotels(list);
+        if (list.length > 0) {
+          setHotelId((prev) => (prev > 0 ? prev : list[0].id));
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(extractApiErrorMessage(err, 'Không thể tải danh sách khách sạn cơ sở.'));
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingHotels(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fetchSummary = useCallback(async () => {
+    if (!hotelId || !auditDate) return;
     setIsLoadingSummary(true);
     setExecutionResult(null);
+    setErrorMessage(null);
     try {
       const data = await operationService.getAuditSummary(hotelId, auditDate);
       setAuditSummary(data);
     } catch (err) {
       console.error('Failed to load night audit summary:', err);
+      setAuditSummary(null);
+      setErrorMessage(extractApiErrorMessage(err, 'Không thể tải số liệu kiểm toán đêm.'));
     } finally {
       setIsLoadingSummary(false);
     }
   }, [hotelId, auditDate]);
 
   useEffect(() => {
+    if (!hotelId || !auditDate) return;
     const timer = setTimeout(() => {
       void fetchSummary();
     }, 0);
     return () => clearTimeout(timer);
-  }, [fetchSummary]);
+  }, [fetchSummary, hotelId, auditDate]);
 
   const handleExecuteNightAudit = async () => {
+    if (!hotelId || !auditDate) return;
     setIsExecuting(true);
+    setErrorMessage(null);
     try {
       const result = await operationService.executeNightAudit({
         hotelId,
@@ -61,10 +116,17 @@ export const NightAuditPage: React.FC = () => {
       setIsConfirmModalOpen(false);
     } catch (err) {
       console.error('Execute night audit failed:', err);
+      setErrorMessage(
+        extractApiErrorMessage(err, 'Thực hiện Đóng Ngày (Night Audit) thất bại. Vui lòng thử lại.')
+      );
+      setIsConfirmModalOpen(false);
     } finally {
       setIsExecuting(false);
     }
   };
+
+  const isCompletedForDate = auditSummary?.status === 'COMPLETED';
+  const hotelOptions = hotels.map((h) => ({ value: h.id, label: h.name }));
 
   const formatVND = (amount: number) =>
     new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
@@ -94,11 +156,12 @@ export const NightAuditPage: React.FC = () => {
           <Select<number>
             value={hotelId}
             onChange={(val) => setHotelId(Number(val))}
-            options={[
-              { value: 1, label: 'Khách sạn Grand Hà Nội' },
-              { value: 2, label: 'Khách sạn Premier Đà Nẵng' },
-              { value: 3, label: 'Khách sạn Boutique Sài Gòn' },
-            ]}
+            options={
+              hotelOptions.length > 0
+                ? hotelOptions
+                : [{ value: 0, label: isLoadingHotels ? 'Đang tải khách sạn...' : 'Chưa có khách sạn' }]
+            }
+            disabled={isLoadingHotels || hotelOptions.length === 0}
             size="lg"
           />
         </div>
@@ -108,17 +171,48 @@ export const NightAuditPage: React.FC = () => {
             label="Ngày đối soát (Audit Date)"
             type="date"
             value={auditDate}
+            max={toLocalDateInputValue(new Date())}
             onChange={(e) => setAuditDate(e.target.value)}
             leftIcon={<Calendar className="w-4 h-4 text-neutral-400" />}
           />
         </div>
 
-        <div className="flex items-end pt-5">
-          <Button variant="secondary" onClick={fetchSummary} disabled={isLoadingSummary} className="h-12">
+        <div className="flex items-end gap-3 pt-5">
+          <Button
+            variant="secondary"
+            onClick={fetchSummary}
+            disabled={isLoadingSummary || !hotelId}
+            className="h-12"
+          >
             {isLoadingSummary ? 'Đang tính toán...' : 'Xem trước số liệu'}
           </Button>
+          {auditSummary && (
+            <span
+              className={`h-12 px-3.5 rounded-xl border text-xs font-bold inline-flex items-center ${
+                isCompletedForDate
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {isCompletedForDate ? 'Đã chốt sổ (COMPLETED)' : 'Chờ chốt sổ (PREVIEW)'}
+            </span>
+          )}
         </div>
       </div>
+
+      {/* API / Validation Error Banner */}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="p-4 bg-red-50 border border-red-300 rounded-2xl text-red-900 shadow-xs flex items-start gap-2.5 text-sm"
+        >
+          <AlertOctagon className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-red-800">Không thể hoàn tất thao tác Night Audit</div>
+            <div className="mt-0.5">{errorMessage}</div>
+          </div>
+        </div>
+      )}
 
       {/* Success Notification upon execution */}
       {executionResult && (
@@ -219,11 +313,15 @@ export const NightAuditPage: React.FC = () => {
         <div className="pt-2 flex justify-end">
           <Button
             onClick={() => setIsConfirmModalOpen(true)}
-            disabled={isExecuting}
+            disabled={isExecuting || !hotelId || isCompletedForDate}
             className="flex items-center gap-2 px-6 py-3.5 text-base font-bold"
           >
             <PlayCircle className="w-5 h-5" />
-            {isExecuting ? 'Đang thực hiện đóng ngày...' : 'Thực hiện Đóng Ngày (Night Audit)'}
+            {isExecuting
+              ? 'Đang thực hiện đóng ngày...'
+              : isCompletedForDate
+              ? `Ngày ${auditDate} Đã Khóa Sổ`
+              : 'Thực hiện Đóng Ngày (Night Audit)'}
           </Button>
         </div>
       </div>
@@ -233,6 +331,10 @@ export const NightAuditPage: React.FC = () => {
         isOpen={isConfirmModalOpen}
         onClose={() => setIsConfirmModalOpen(false)}
         onConfirm={handleExecuteNightAudit}
+        variant="primary"
+        confirmText="Xác nhận Đóng Ngày"
+        isLoading={isExecuting}
+        icon={<Moon className="w-6 h-6 text-red-600" />}
         title="Xác nhận Đóng Ngày & Khóa Sổ Doanh Thu"
         description={`Bạn có chắc chắn muốn thực hiện quy trình Night Audit cho ngày ${auditDate}? Hành động này sẽ tự động chuyển các đơn chưa check-in thành No-show và chốt sổ doanh thu ngày.`}
       />

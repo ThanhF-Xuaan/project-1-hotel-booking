@@ -1,12 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import {
   Search,
   Building2,
   Calendar,
   CheckCircle2,
   AlertCircle,
-  XCircle,
   ArrowLeft,
   Users,
   CreditCard,
@@ -14,16 +13,31 @@ import {
   ExternalLink,
   Loader2,
   RotateCcw,
+  MapPin,
+  ShieldCheck,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
 import { getApiErrorMessage } from '../../../core/api/error';
 import { groupBookingService } from '../../booking/services/groupBooking.service';
-import { CancelGroupContractModal } from '../../booking/components/CancelGroupContractModal';
 import type { GroupContractResponse } from '../../booking/types/groupBooking.types';
+
+interface PolicyTierDisplay {
+  minDays: number;
+  maxDays?: number | null;
+  penaltyPercent: number;
+  description?: string;
+}
+
+const DEFAULT_GIT_POLICY_TIERS: PolicyTierDisplay[] = [
+  { minDays: 30, maxDays: null, penaltyPercent: 0, description: 'Hủy từ 30 ngày trở lên trước check-in: Miễn phí (hoàn 100% cọc)' },
+  { minDays: 6, maxDays: 29, penaltyPercent: 50, description: 'Hủy từ 6 đến 29 ngày trước check-in: Phạt 50% tiền cọc' },
+  { minDays: 0, maxDays: 5, penaltyPercent: 100, description: 'Hủy dưới 6 ngày hoặc No-Show: Phạt 100% tiền cọc (Điều 328 BLDS)' },
+];
 
 export const GroupBookingLookupPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const urlContractNumber = searchParams.get('contractNumber') || '';
@@ -34,8 +48,6 @@ export const GroupBookingLookupPage: React.FC = () => {
   const [contract, setContract] = useState<GroupContractResponse | null>(null);
   const [isSearching, setIsSearching] = useState(Boolean(urlContractNumber));
   const [searchError, setSearchError] = useState('');
-  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
-  const [cancelSuccess, setCancelSuccess] = useState(false);
 
   // VNPAY Sandbox 50% Deposit Gateway State
   const [isCreatingPayment, setIsCreatingPayment] = useState(false);
@@ -95,7 +107,6 @@ export const GroupBookingLookupPage: React.FC = () => {
     setIsSearching(true);
     setSearchError('');
     setContract(null);
-    setCancelSuccess(false);
 
     try {
       const res = await groupBookingService.getPublicContractByNumber(
@@ -121,6 +132,36 @@ export const GroupBookingLookupPage: React.FC = () => {
 
   const formatVND = (amount?: number) =>
     new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
+
+  const formatDateTimeVn = (iso?: string) => {
+    if (!iso) return 'N/A';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const policyInfo = useMemo(() => {
+    const raw = contract?.cancellationPolicySnapshot;
+    if (!raw) {
+      return { name: 'Chính sách Hủy Khách đoàn Tiêu chuẩn (GIT)', tiers: DEFAULT_GIT_POLICY_TIERS };
+    }
+    try {
+      const parsed = JSON.parse(raw) as { name?: string; tiers?: PolicyTierDisplay[] };
+      const tiers = Array.isArray(parsed.tiers) && parsed.tiers.length > 0 ? parsed.tiers : DEFAULT_GIT_POLICY_TIERS;
+      return {
+        name: parsed.name || 'Chính sách Hủy Khách đoàn (GIT)',
+        tiers,
+      };
+    } catch {
+      return { name: 'Chính sách Hủy Khách đoàn (GIT)', tiers: DEFAULT_GIT_POLICY_TIERS };
+    }
+  }, [contract?.cancellationPolicySnapshot]);
 
   const refreshContract = useCallback(async () => {
     if (!contractNumber.trim()) return;
@@ -299,12 +340,11 @@ export const GroupBookingLookupPage: React.FC = () => {
     }
   };
 
-  const isCancellable =
+  const isActiveContract =
     contract &&
     contract.status !== 'CANCELLED' &&
     contract.status !== 'CANCELLED_NO_DEPOSIT' &&
     contract.status !== 'NO_SHOW' &&
-    contract.status !== 'IN_HOUSE' &&
     contract.status !== 'SETTLED' &&
     contract.status !== 'COMPLETED';
 
@@ -312,7 +352,7 @@ export const GroupBookingLookupPage: React.FC = () => {
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-6">
       <div className="flex items-center justify-between">
         <button
-          onClick={() => navigate('/')}
+          onClick={() => navigate(location.pathname.startsWith('/portal') ? '/portal/search' : '/')}
           className="flex items-center gap-1.5 text-xs font-bold text-neutral-600 hover:text-neutral-900 transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" /> Về trang chủ
@@ -331,7 +371,7 @@ export const GroupBookingLookupPage: React.FC = () => {
             Tra Cứu Hợp Đồng Khách Đoàn
           </h1>
           <p className="text-xs text-neutral-500 leading-relaxed">
-            Kiểm tra tiến độ thực hiện hợp đồng, xác nhận đặt cọc 50%, hạn chót Cut-off Date nộp Rooming List và quản lý hủy đoàn trực tuyến.
+            Kiểm tra tiến độ thực hiện hợp đồng, xác nhận đặt cọc 50% và hạn chót Cut-off Date nộp Rooming List trực tuyến.
           </p>
         </div>
 
@@ -381,19 +421,6 @@ export const GroupBookingLookupPage: React.FC = () => {
           </div>
         )}
 
-        {/* Cancel Success Alert */}
-        {cancelSuccess && (
-          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl max-w-xl mx-auto flex items-start gap-3 text-emerald-800 text-xs">
-            <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 mt-0.5" />
-            <div>
-              <p className="font-bold text-sm">Yêu cầu hủy hợp đồng đoàn đã được tiếp nhận</p>
-              <p className="mt-0.5">
-                Hệ thống đã giải phóng kho phòng và chuyển hồ sơ hoàn cọc (nếu có) tới Bộ phận Kế toán thẩm duyệt.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Contract Result View */}
         {contract && (
           <div className="border-t border-neutral-200 pt-6 space-y-6 animate-in fade-in duration-200">
@@ -409,21 +436,22 @@ export const GroupBookingLookupPage: React.FC = () => {
                 <div className="text-xs text-neutral-500 mt-1">
                   Đoàn: <strong className="text-neutral-800">{contract.groupName}</strong> ({contract.companyName || 'Doanh nghiệp'})
                 </div>
-                {contract.companyTaxCode && (
-                  <div className="text-[11px] text-neutral-500">MST: {contract.companyTaxCode}</div>
-                )}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-neutral-500 mt-1">
+                  {contract.companyTaxCode && <span>MST: {contract.companyTaxCode}</span>}
+                  {contract.hotelName && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-neutral-700">
+                      <MapPin className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                      {contract.hotelName}
+                    </span>
+                  )}
+                </div>
               </div>
 
-              {isCancellable && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setIsCancelModalOpen(true)}
-                  className="border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold"
-                >
-                  <XCircle className="w-4 h-4 mr-1.5 text-red-600" />
-                  Yêu Cầu Hủy Hợp Đồng Đoàn
-                </Button>
+              {isActiveContract && (
+                <div className="text-[11px] text-neutral-600 bg-white border border-neutral-200 rounded-xl px-3.5 py-2 max-w-sm leading-relaxed">
+                  Cần thay đổi lịch hoặc hủy hợp đồng? Vui lòng liên hệ trực tiếp{' '}
+                  <strong className="text-neutral-900">Bộ phận Kinh doanh (Sales B2B) / Lễ tân</strong> để được xác nhận văn bản và đối soát theo chính sách hợp đồng.
+                </div>
               )}
             </div>
 
@@ -450,8 +478,61 @@ export const GroupBookingLookupPage: React.FC = () => {
               <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200">
                 <span className="text-neutral-500 block mb-1">Hạn Cut-off Date</span>
                 <span className="font-bold text-neutral-900 flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-amber-600" /> {contract.cutoffDate || 'N/A'}
+                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" /> {formatDateTimeVn(contract.cutoffDate)}
                 </span>
+              </div>
+            </div>
+
+            {/* Cut-off Date & Cancellation Policy Table */}
+            <div className="bg-neutral-50 rounded-2xl border border-neutral-200 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-700 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-red-600" />
+                  <span>Bảng Chính Sách Cut-off Date &amp; Điều Khoản Hủy ({policyInfo.name})</span>
+                </h3>
+                {contract.depositDueDate && (
+                  <span className="text-[11px] font-semibold text-neutral-600 bg-white border border-neutral-200 px-2.5 py-1 rounded-lg">
+                    Hạn đặt cọc 50%: <strong className="text-red-600">{formatDateTimeVn(contract.depositDueDate)}</strong>
+                  </span>
+                )}
+              </div>
+              <div className="overflow-x-auto border border-neutral-200 rounded-xl bg-white">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-neutral-100 text-neutral-700 font-bold border-b border-neutral-200">
+                    <tr>
+                      <th className="p-3">Mốc thời gian trước ngày nhận phòng</th>
+                      <th className="p-3 text-center">Mức phạt trên tiền cọc</th>
+                      <th className="p-3">Diễn giải áp dụng</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200">
+                    {policyInfo.tiers.map((tier, idx) => (
+                      <tr key={idx} className="hover:bg-neutral-50">
+                        <td className="p-3 font-semibold text-neutral-900 whitespace-nowrap">
+                          {tier.maxDays == null
+                            ? `Từ ${tier.minDays} ngày trở lên`
+                            : `${tier.minDays} – ${tier.maxDays} ngày`}
+                        </td>
+                        <td className="p-3 text-center font-black whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] ${
+                              Number(tier.penaltyPercent) === 0
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : Number(tier.penaltyPercent) >= 100
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {Number(tier.penaltyPercent)}%
+                          </span>
+                        </td>
+                        <td className="p-3 text-neutral-600">
+                          {tier.description || `Phạt ${tier.penaltyPercent}% giá trị tiền cọc`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -627,26 +708,6 @@ export const GroupBookingLookupPage: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* Cancel Modal */}
-      {isCancelModalOpen && contract && (
-        <CancelGroupContractModal
-          isOpen={isCancelModalOpen}
-          onClose={() => setIsCancelModalOpen(false)}
-          target={{
-            contractId: contract.id,
-            contractNumber: contract.contractNumber,
-            companyName: contract.companyName,
-            isPublic: true,
-            verificationCode: taxCode.trim(),
-          }}
-          onSuccess={(res) => {
-            setContract(res);
-            setCancelSuccess(true);
-            setIsCancelModalOpen(false);
-          }}
-        />
-      )}
     </div>
   );
 };

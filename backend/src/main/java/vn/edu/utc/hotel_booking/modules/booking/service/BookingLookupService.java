@@ -138,4 +138,15 @@ public interface BookingLookupService {
             java.time.LocalDate startDate,
             java.time.LocalDate endDate
     );
+
+    /**
+     * Đồng bộ lại số lượng khách (adultCount, childCount, infantCount, guestCount) trên BookingRoom
+     * dựa theo tập StayGuest đang hoạt động của phòng đó.
+     */
+    default void syncBookingRoomGuestCounts(
+            Long bookingRoomId,
+            java.util.Collection<vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+    }
 }

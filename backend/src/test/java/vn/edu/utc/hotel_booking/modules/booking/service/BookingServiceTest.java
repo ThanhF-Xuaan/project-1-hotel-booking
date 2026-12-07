@@ -873,6 +873,32 @@ class BookingServiceTest {
     }
 
     @Test
+    @DisplayName("processNoShowBookings - Bỏ qua đơn khách đoàn (BookingType.GROUP) để tránh đè quy trình GroupContract")
+    void processNoShowBookings_SkipsGroupBooking() {
+        LocalDate auditDate = LocalDate.of(2026, 10, 17);
+        BookingDetail detail = BookingDetail.builder()
+                .checkInDate(auditDate)
+                .checkOutDate(auditDate.plusDays(2))
+                .bookingRooms(List.of(BookingRoom.builder().id(60L).status(BookingRoomStatus.EXPECTED).build()))
+                .build();
+        Booking groupBooking = Booking.builder()
+                .id(202L)
+                .bookingType(BookingType.GIT)
+                .status(BookingStatus.CONFIRMED)
+                .bookingDetails(List.of(detail))
+                .build();
+
+        when(bookingRepository.findByHotelIdAndStatusWithDetails((short) 1, BookingStatus.CONFIRMED))
+                .thenReturn(List.of(groupBooking));
+
+        int result = bookingService.processNoShowBookings((short) 1, auditDate);
+
+        assertThat(result).isEqualTo(0);
+        assertThat(groupBooking.getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    @Test
     @DisplayName("checkIn ném ngoại lệ ROOM_NOT_YET_ASSIGNED khi phòng chưa được gán phòng vật lý")
     void checkIn_WithoutRoomInstance_ThrowsException() {
         BookingRoom unassignedRoom = BookingRoom.builder()
@@ -946,7 +972,7 @@ class BookingServiceTest {
         assertThat(bookingRoom.getActualCheckInAt()).isNotNull();
 
         verify(bookingRoomService).save(bookingRoom);
-        verify(roomSlotService).occupySlots(eq(10), eq(detail.getCheckInDate()), eq(detail.getCheckOutDate()));
+        verify(roomSlotService).occupySlots(eq(readyRoom), eq(detail.getCheckInDate()), eq(detail.getCheckOutDate()), eq(99L));
         verify(roomInstanceService).updateRoomStatusEntity(eq(10), eq("OCCUPIED"));
         verify(stayGuestService).syncLodgingQueueForBookingRoom(99L);
     }
@@ -1462,7 +1488,7 @@ class BookingServiceTest {
         // Kiểm tra chuyển trạng thái phòng sang OCCUPIED
         verify(roomInstanceService).updateRoomStatusEntity(roomInstanceId, "OCCUPIED");
         verify(roomSlotService).createOrReserveSlots(eq(readyRoom), eq(checkIn), eq(checkOut), any());
-        verify(roomSlotService).occupySlots(eq(roomInstanceId), eq(checkIn), eq(checkOut));
+        verify(roomSlotService).occupySlots(eq(readyRoom), eq(checkIn), eq(checkOut), any());
 
         // Kiểm tra tạo stay guest và đồng bộ BCA
         verify(stayGuestService).createOrCheckIn(any());
@@ -3217,5 +3243,318 @@ class BookingServiceTest {
         assertThatThrownBy(() -> bookingService.batchCheckIn(100L, req))
                 .isInstanceOf(AppException.class)
                 .satisfies(ex -> assertThat(ex.getMessage()).contains("Khách quốc tế"));
+    }
+
+    @Test
+    @DisplayName("batchCheckOut - Phòng đầu đã CHECKED_OUT/Folio CLOSED, phòng kế tiếp check-out bình thường không đụng Folio đã đóng")
+    void batchCheckOut_WhenPreviousRoomAlreadyClosed_ChecksOutRemainingRoomCleanly() {
+        var mfService = mock(vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", mfService);
+        try {
+            GroupContract contract = GroupContract.builder()
+                    .id(80L).contractNumber("GC-20261202-01").status(GroupContractStatus.IN_HOUSE).build();
+            testBooking.setGroupContract(contract);
+
+            RoomInstance r1 = RoomInstance.builder().id(101).roomNumber("101C").currentStatus("DIRTY").build();
+            RoomInstance r2 = RoomInstance.builder().id(102).roomNumber("102C").currentStatus("OCCUPIED").build();
+            BookingDetail detail = BookingDetail.builder()
+                    .id(51L).booking(testBooking).checkInDate(LocalDate.now().minusDays(1)).checkOutDate(LocalDate.now())
+                    .bookingRooms(new ArrayList<>()).build();
+            BookingRoom br1Closed = BookingRoom.builder().id(901L).bookingDetail(detail).roomInstance(r1).status(BookingRoomStatus.CHECKED_OUT).build();
+            BookingRoom br2Open = BookingRoom.builder().id(902L).bookingDetail(detail).roomInstance(r2).status(BookingRoomStatus.CHECKED_IN).build();
+            detail.getBookingRooms().add(br1Closed);
+            detail.getBookingRooms().add(br2Open);
+            testBooking.getBookingDetails().add(detail);
+
+            var mfResp = vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse.builder()
+                    .id(902L)
+                    .subFolios(List.of(
+                            vn.edu.utc.hotel_booking.modules.finance.dto.response.SubFolioSummaryDto.builder()
+                                    .bookingRoomId(901L).coveredByMasterAmount(new BigDecimal("604250")).personalDebitAmount(BigDecimal.ZERO).build(),
+                            vn.edu.utc.hotel_booking.modules.finance.dto.response.SubFolioSummaryDto.builder()
+                                    .bookingRoomId(902L).coveredByMasterAmount(BigDecimal.ZERO).personalDebitAmount(BigDecimal.ZERO).build()
+                    ))
+                    .build();
+
+            when(bookingRepository.findById(100L)).thenReturn(Optional.of(testBooking));
+            when(mfService.getMasterFolioByContractId(80L)).thenReturn(mfResp);
+            when(bookingRoomService.save(any(BookingRoom.class))).thenAnswer(inv -> inv.getArgument(0));
+            Folio subFolio902 = Folio.builder().id(9020L).status(vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.OPEN).build();
+            when(folioLedgerService.findFolioByBookingRoomId(902L)).thenReturn(Optional.of(subFolio902));
+
+            var req = vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest.builder()
+                    .bookingRoomIds(List.of(902L))
+                    .allowPartial(true)
+                    .lateCheckoutDecision("NONE")
+                    .build();
+
+            var result = bookingService.batchCheckOut(100L, req);
+
+            assertThat(result.getSucceededCount()).isEqualTo(1);
+            assertThat(result.getFailedCount()).isEqualTo(0);
+            assertThat(br2Open.getStatus()).isEqualTo(BookingRoomStatus.CHECKED_OUT);
+            verify(folioLedgerService).updateFolioStatus(9020L, vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.CLOSED);
+            verify(folioLedgerService, never()).findFolioByBookingRoomId(901L);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", null);
+        }
+    }
+
+    @Test
+    @DisplayName("TC_GIT_018/030: checkOut lẻ 1 phòng thuộc hợp đồng đoàn KHÔNG đóng nhầm ServiceOrder/Invoice của cả đoàn")
+    void checkOut_GroupContractRoom_OnlyClosesOwnSubFolioAndSyncsContract() {
+        var mfService = mock(vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", mfService);
+        try {
+            GroupContract contract = GroupContract.builder()
+                    .id(81L).contractNumber("GC-20261202-02").status(GroupContractStatus.IN_HOUSE).build();
+            testBooking.setGroupContract(contract);
+
+            RoomInstance r1 = RoomInstance.builder().id(103).roomNumber("103C").currentStatus("OCCUPIED").build();
+            BookingDetail detail = BookingDetail.builder()
+                    .id(52L).booking(testBooking).checkInDate(LocalDate.now().minusDays(1)).checkOutDate(LocalDate.now())
+                    .bookingRooms(new ArrayList<>()).build();
+            BookingRoom br1 = BookingRoom.builder().id(903L).bookingDetail(detail).roomInstance(r1).status(BookingRoomStatus.CHECKED_IN).build();
+            detail.getBookingRooms().add(br1);
+            testBooking.getBookingDetails().add(detail);
+
+            when(bookingRoomService.getEntityById(903L)).thenReturn(br1);
+            when(bookingMapper.toResponse(testBooking)).thenReturn(BookingResponse.builder().id(testBooking.getId()).build());
+            Folio subFolio903 = Folio.builder().id(9030L).status(vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.OPEN).build();
+            when(folioLedgerService.findFolioByBookingRoomId(903L)).thenReturn(Optional.of(subFolio903));
+
+            BookingResponse response = bookingService.checkOut(903L);
+
+            assertThat(response).isNotNull();
+            assertThat(br1.getStatus()).isEqualTo(BookingRoomStatus.CHECKED_OUT);
+            verify(serviceOrderService, never()).markOrdersPaidForBooking(any());
+            verify(invoiceService, never()).settleAndCloseInvoice(any());
+            verify(folioLedgerService, never()).closeFolio(any());
+            verify(folioLedgerService).updateFolioStatus(9030L, vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.CLOSED);
+            verify(mfService).syncContractAndAutoCloseIfEligible(81L);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", null);
+        }
+    }
+
+    @Test
+    @DisplayName("VAT 2027 & Giao thoa ngày: createBooking lưu BookingDailyRate đúng VAT từng đêm (31/12 = 8%, 01/01/2027 = 10%)")
+    void createBooking_CrossYearStay_PersistsPerNightVatRatesFromPriceEngine() {
+        LocalDate checkIn = LocalDate.of(2026, 12, 31);
+        LocalDate checkOut = LocalDate.of(2027, 1, 2);
+
+        HotelRoomType roomType = HotelRoomType.builder()
+                .id(10)
+                .hotel(testHotel)
+                .taxCategoryId(1)
+                .roomType(vn.edu.utc.hotel_booking.modules.inventory.entity.RoomType.builder().name("Deluxe").build())
+                .build();
+        var roomTax = vn.edu.utc.hotel_booking.modules.pricing.entity.TaxCategory.builder().id(1).categoryCode("ROOM").build();
+
+        PriceBreakdownDto breakdown = PriceBreakdownDto.builder()
+                .dailyPrices(List.of(
+                        DailyPriceDto.builder()
+                                .date(LocalDate.of(2026, 12, 31))
+                                .baseRate(new BigDecimal("1000000.00"))
+                                .netAmount(new BigDecimal("1000000.00"))
+                                .vatPercent(new BigDecimal("8.00"))
+                                .vatAmount(new BigDecimal("84000.00"))
+                                .build(),
+                        DailyPriceDto.builder()
+                                .date(LocalDate.of(2027, 1, 1))
+                                .baseRate(new BigDecimal("1000000.00"))
+                                .netAmount(new BigDecimal("1000000.00"))
+                                .vatPercent(new BigDecimal("10.00"))
+                                .vatAmount(new BigDecimal("105000.00"))
+                                .build()
+                ))
+                .build();
+
+        BookingCreateRequest req = BookingCreateRequest.builder()
+                .hotelId((short) 1)
+                .guestId(10L)
+                .serviceFeeRate(BigDecimal.valueOf(5))
+                .rooms(List.of(BookingCreateRequest.RoomItemRequest.builder()
+                        .hotelRoomTypeId(10)
+                        .checkInDate(checkIn)
+                        .checkOutDate(checkOut)
+                        .quantity((short) 1)
+                        .adultCount((short) 2)
+                        .childCount((short) 0)
+                        .build()))
+                .build();
+
+        when(hotelService.getEntityById((short) 1)).thenReturn(testHotel);
+        when(guestService.getEntityById(10L)).thenReturn(testGuest);
+        when(hotelRoomTypeService.getEntityById(10)).thenReturn(roomType);
+        when(taxCategoryService.getEntityById(1)).thenReturn(roomTax);
+        when(priceEngine.calculatePrice(any())).thenReturn(breakdown);
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> {
+            Booking b = inv.getArgument(0);
+            b.setId(555L);
+            return b;
+        });
+        when(bookingMapper.toResponse(any(Booking.class))).thenReturn(BookingResponse.builder().id(555L).build());
+
+        bookingService.createBooking(req);
+
+        org.mockito.ArgumentCaptor<Booking> bookingCaptor = org.mockito.ArgumentCaptor.forClass(Booking.class);
+        verify(bookingRepository).save(bookingCaptor.capture());
+        Booking saved = bookingCaptor.getValue();
+        List<BookingDailyRate> rates = saved.getBookingDetails().get(0).getBookingRooms().get(0).getDailyRates();
+        assertThat(rates).hasSize(2);
+        assertThat(rates.get(0).getStayDate()).isEqualTo(LocalDate.of(2026, 12, 31));
+        assertThat(rates.get(0).getVatPercent()).isEqualByComparingTo("8.00");
+        assertThat(rates.get(0).getVatAmount()).isEqualByComparingTo("84000.00");
+        assertThat(rates.get(1).getStayDate()).isEqualTo(LocalDate.of(2027, 1, 1));
+        assertThat(rates.get(1).getVatPercent()).isEqualByComparingTo("10.00");
+        assertThat(rates.get(1).getVatAmount()).isEqualByComparingTo("105000.00");
+        assertThat(saved.getTotalVatAmount()).isEqualByComparingTo("189000.00");
+    }
+
+    @Test
+    @DisplayName("TC_GIT_027: Khách quốc tế có Hộ chiếu nhưng thiếu Visa / Ngày nhập cảnh / Cửa khẩu bị chặn khi enforceLegalCheck=true")
+    void batchCheckIn_ForeignGuestMissingVisaOrEntryFields_IsBlocked() {
+        RoomInstance r1 = RoomInstance.builder().id(10).roomNumber("308").currentStatus("READY").build();
+        BookingDetail detail = BookingDetail.builder()
+                .id(50L).booking(testBooking).checkInDate(LocalDate.now()).checkOutDate(LocalDate.now().plusDays(2))
+                .bookingRooms(new ArrayList<>()).build();
+        StayGuest foreignMissingEntry = StayGuest.builder()
+                .id(3L)
+                .fullName("Tan Wei Ming")
+                .dateOfBirth(LocalDate.of(1992, 5, 10))
+                .gender(Gender.MALE)
+                .nationality("Singapore")
+                .documentType(vn.edu.utc.hotel_booking.modules.operation.entity.enums.DocumentType.PASSPORT)
+                .documentNumber("E12345678")
+                .visaNumber(null)
+                .entryDate(null)
+                .entryPort(null)
+                .build();
+        BookingRoom br1 = BookingRoom.builder()
+                .id(98L).bookingDetail(detail).roomInstance(r1).status(BookingRoomStatus.EXPECTED)
+                .stayGuests(List.of(foreignMissingEntry)).build();
+        detail.getBookingRooms().add(br1);
+        testBooking.getBookingDetails().add(detail);
+
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(testBooking));
+
+        var req = vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest.builder()
+                .allowPartial(false)
+                .enforceLegalCheck(true)
+                .build();
+
+        assertThatThrownBy(() -> bookingService.batchCheckIn(100L, req))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> {
+                    assertThat(ex.getMessage()).contains("Ngày nhập cảnh");
+                    assertThat(ex.getMessage()).contains("Cửa khẩu nhập cảnh");
+                });
+    }
+
+    @Test
+    @DisplayName("batchCheckIn - Hợp đồng bị khóa lockCheckin và không có Manager override sẽ bị chặn")
+    void batchCheckIn_LockCheckinWithoutManagerOverride_ThrowsInvalidStatus() {
+        GroupContract contract = GroupContract.builder()
+                .id(77L)
+                .contractNumber("GC-20261210-01")
+                .status(GroupContractStatus.DEPOSIT_PAID)
+                .lockCheckin(true)
+                .build();
+        testBooking.setGroupContract(contract);
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(testBooking));
+
+        var req = vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest.builder()
+                .allowPartial(true)
+                .overrideLockCheckin(false)
+                .build();
+
+        assertThatThrownBy(() -> bookingService.batchCheckIn(100L, req))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.GROUP_CONTRACT_INVALID_STATUS)
+                .hasMessageContaining("LOCK_CHECKIN");
+    }
+
+    @Test
+    @DisplayName("batchCheckOut - Phụ thu LATE_CHECKOUT vào Master Folio khi dư nợ > 0 sẽ mở khóa SETTLED -> LOCKED_FOR_SETTLEMENT")
+    void batchCheckOut_LateCheckoutApplyToMaster_ReopensSettledFolio() {
+        var mfService = mock(vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService.class);
+        var gcRepo = mock(vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", mfService);
+        org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "groupContractRepository", gcRepo);
+        try {
+            GroupContract contract = GroupContract.builder()
+                    .id(80L).contractNumber("GC-20261210-80").status(GroupContractStatus.IN_HOUSE).build();
+            testBooking.setGroupContract(contract);
+
+            LocalDate yesterday = LocalDate.now().minusDays(1);
+            RoomInstance r1 = RoomInstance.builder().id(10).roomNumber("301").currentStatus("OCCUPIED").build();
+            BookingDetail detail = BookingDetail.builder()
+                    .id(50L).booking(testBooking).checkInDate(yesterday.minusDays(1)).checkOutDate(yesterday)
+                    .bookingRooms(new ArrayList<>()).build();
+            BookingDailyRate rate = BookingDailyRate.builder().stayDate(yesterday.minusDays(1))
+                    .basePrice(new BigDecimal("1000000.00")).netPrice(new BigDecimal("1000000.00"))
+                    .vatPercent(new BigDecimal("8.00")).serviceFeeRate(new BigDecimal("5.00"))
+                    .serviceFeeAmount(BigDecimal.ZERO).vatAmount(BigDecimal.ZERO).build();
+            BookingRoom br1 = BookingRoom.builder()
+                    .id(95L).bookingDetail(detail).roomInstance(r1).status(BookingRoomStatus.CHECKED_IN)
+                    .dailyRates(List.of(rate)).build();
+            detail.getBookingRooms().add(br1);
+            testBooking.getBookingDetails().add(detail);
+
+            BookingCharge savedCharge = BookingCharge.builder()
+                    .id(601L).bookingRoom(br1).chargeType(BookingChargeType.LATE_CHECKOUT)
+                    .itemName("Phụ thu trả phòng muộn").subtotal(new BigDecimal("1000000.00"))
+                    .serviceFeeAmount(new BigDecimal("50000.00")).vatAmount(new BigDecimal("84000.00"))
+                    .totalAmount(new BigDecimal("1134000.00")).build();
+            BookingChargeResponse chargeResp = BookingChargeResponse.builder()
+                    .id(601L).bookingRoomId(95L).itemName("Phụ thu trả phòng muộn")
+                    .totalAmount(new BigDecimal("1134000.00")).build();
+            var mfEntity = vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio.builder()
+                    .id(902L)
+                    .status(vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus.SETTLED)
+                    .balance(new BigDecimal("1134000.00"))
+                    .build();
+            var mfSettledBeforeRefresh = vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioResponse.builder()
+                    .id(902L)
+                    .status(vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus.SETTLED)
+                    .balance(new BigDecimal("1134000.00"))
+                    .subFolios(List.of(
+                            vn.edu.utc.hotel_booking.modules.finance.dto.response.SubFolioSummaryDto.builder()
+                                    .bookingRoomId(95L).personalDebitAmount(BigDecimal.ZERO).build()
+                    ))
+                    .build();
+
+            when(bookingRepository.findById(100L)).thenReturn(Optional.of(testBooking));
+            when(bookingRoomService.getEntityById(95L)).thenReturn(br1);
+            when(bookingChargeService.createCharge(eq(br1), any(BookingChargeCreateRequest.class))).thenReturn(savedCharge);
+            when(bookingRepository.save(testBooking)).thenReturn(testBooking);
+            when(bookingMapper.toChargeResponse(savedCharge)).thenReturn(chargeResp);
+            when(mfService.getByContractId(80L)).thenReturn(Optional.of(mfEntity));
+            when(mfService.getMasterFolioByContractId(80L)).thenReturn(mfSettledBeforeRefresh);
+            when(bookingRoomService.save(any(BookingRoom.class))).thenAnswer(inv -> inv.getArgument(0));
+            Folio subFolio95 = Folio.builder().id(950L).folioNumber("FOL-301")
+                    .status(vn.edu.utc.hotel_booking.modules.finance.entity.FolioStatus.OPEN).build();
+            when(folioLedgerService.findFolioByBookingRoomId(95L)).thenReturn(Optional.of(subFolio95));
+
+            var req = vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest.builder()
+                    .allowPartial(true)
+                    .lateCheckoutDecision("APPLY")
+                    .surchargeRoutingTarget("MASTER")
+                    .build();
+
+            var result = bookingService.batchCheckOut(100L, req);
+
+            assertThat(result.getSucceededCount()).isEqualTo(1);
+            assertThat(result.getSurchargeActionApplied()).isEqualTo("APPLIED");
+            assertThat(result.getTotalSurchargeAdded()).isEqualByComparingTo("1134000.00");
+            verify(mfService).adjustItemRouting(eq(902L), any(), any());
+            verify(mfService).updateMasterFolioStatus(eq(902L), argThat(u ->
+                    u.getStatus() == vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus.LOCKED_FOR_SETTLEMENT));
+            assertThat(contract.getStatus()).isEqualTo(GroupContractStatus.IN_HOUSE);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "masterFolioService", null);
+            org.springframework.test.util.ReflectionTestUtils.setField(bookingService, "groupContractRepository", null);
+        }
     }
 }

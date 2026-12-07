@@ -24,8 +24,10 @@ import vn.edu.utc.hotel_booking.modules.booking.dto.policy.ResolvedBookingPolici
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractQuoteRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractQuoteResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupRoomBlockResponse;
 import vn.edu.utc.hotel_booking.modules.booking.entity.*;
@@ -48,9 +50,13 @@ import vn.edu.utc.hotel_booking.modules.identity.entity.Staff;
 import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
 import vn.edu.utc.hotel_booking.modules.identity.service.CompanyService;
 import vn.edu.utc.hotel_booking.modules.identity.service.StaffLookupService;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAvailabilitySearchDto;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAvailabilityResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.service.HotelRoomTypeService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInstanceService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomSlotService;
 import vn.edu.utc.hotel_booking.modules.operation.service.StayGuestService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.service.HotelService;
@@ -91,7 +97,12 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Slf4j
@@ -111,6 +122,8 @@ public class GroupContractServiceImpl implements GroupContractService {
     BookingRepository bookingRepository;
     StayGuestService stayGuestService;
     RoomAvailabilityService roomAvailabilityService;
+    RoomSlotService roomSlotService;
+    RoomInstanceService roomInstanceService;
     VatRuleService vatRuleService;
     TaxCategoryService taxCategoryService;
     AuditLogService auditLogService;
@@ -122,6 +135,39 @@ public class GroupContractServiceImpl implements GroupContractService {
     FinanceCashLedgerService financeCashLedgerService;
     BookingPolicyResolverService bookingPolicyResolverService;
     ObjectMapper objectMapper;
+
+    @Override
+    @Transactional(readOnly = true)
+    public GroupContractQuoteResponse quoteContract(GroupContractQuoteRequest request) {
+        if (request == null || request.getCheckInDate() == null || request.getCheckOutDate() == null
+                || !request.getCheckOutDate().isAfter(request.getCheckInDate())) {
+            throw new AppException(ErrorCode.INVALID_BOOKING_DATES);
+        }
+        if (request.getRoomBlocks() == null || request.getRoomBlocks().isEmpty()) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Danh sách phân bổ block phòng không được để trống");
+        }
+
+        Map<Integer, HotelRoomType> resolvedRoomTypes = new HashMap<>();
+        for (GroupContractCreateRequest.ContractRoomBlockItem block : request.getRoomBlocks()) {
+            if (block.getHotelRoomTypeId() != null && hotelRoomTypeService != null
+                    && !resolvedRoomTypes.containsKey(block.getHotelRoomTypeId())) {
+                HotelRoomType rt = hotelRoomTypeService.getEntityById(block.getHotelRoomTypeId());
+                if (rt != null) {
+                    resolvedRoomTypes.put(block.getHotelRoomTypeId(), rt);
+                }
+            }
+        }
+
+        return calculateContractFinancialQuote(
+                request.getCheckInDate(),
+                request.getCheckOutDate(),
+                request.getRoomBlocks(),
+                resolvedRoomTypes,
+                request.getServiceFeeRate(),
+                request.getDepositRate(),
+                request.getVatRate()
+        );
+    }
 
     @Override
     @Transactional
@@ -140,18 +186,6 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         Hotel hotel = hotelService.getEntityById(request.getHotelId());
-
-        if (roomAvailabilityService != null) {
-            int availableRooms = roomAvailabilityService.getHotelMinAvailableRooms(
-                    hotel.getId(), request.getCheckInDate(), request.getCheckOutDate());
-            if (availableRooms < request.getTotalRooms()) {
-                throw new AppException(
-                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
-                        String.format("Khách sạn chỉ còn tối đa %d phòng trống từ %s đến %s (yêu cầu %d phòng)",
-                                availableRooms, request.getCheckInDate(), request.getCheckOutDate(), request.getTotalRooms())
-                );
-            }
-        }
         Company company = companyService.getEntityById(request.getCompanyId());
         Staff salesStaff = staffLookupService.getStaffEntityById(currentStaffId);
         if (salesStaff == null) {
@@ -163,23 +197,50 @@ public class GroupContractServiceImpl implements GroupContractService {
             nights = 1;
         }
 
-        BigDecimal subtotal = BigDecimal.ZERO;
-        Integer firstTaxCategoryId = null;
         int totalBlockedRoomsInRequest = 0;
+        Map<Integer, HotelRoomType> resolvedRoomTypes = new HashMap<>();
         if (request.getRoomBlocks() != null) {
+            Set<Integer> seenRoomTypeIds = new HashSet<>();
             for (GroupContractCreateRequest.ContractRoomBlockItem block : request.getRoomBlocks()) {
-                totalBlockedRoomsInRequest += (block.getBlockedRooms() != null ? block.getBlockedRooms() : 0);
-                BigDecimal blockCost = block.getNegotiatedRatePerNight()
-                        .multiply(BigDecimal.valueOf(block.getBlockedRooms()))
-                        .multiply(BigDecimal.valueOf(nights));
-                subtotal = subtotal.add(blockCost);
-
-                if (firstTaxCategoryId == null) {
-                    HotelRoomType rt = hotelRoomTypeService.getEntityById(block.getHotelRoomTypeId());
-                    if (rt != null && rt.getTaxCategoryId() != null) {
-                        firstTaxCategoryId = rt.getTaxCategoryId();
-                    }
+                if (block.getHotelRoomTypeId() == null) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "ID hạng phòng không được để trống");
                 }
+                if (!seenRoomTypeIds.add(block.getHotelRoomTypeId())) {
+                    throw new AppException(
+                            ErrorCode.INVALID_REQUEST_DATA,
+                            "Không được chọn trùng loại phòng trong cùng hợp đồng. Vui lòng gộp số lượng vào một dòng."
+                    );
+                }
+
+                int requestedRooms = block.getBlockedRooms() != null ? block.getBlockedRooms() : 0;
+                if (requestedRooms <= 0) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Số phòng block của mỗi hạng phòng phải lớn hơn hoặc bằng 1");
+                }
+
+                HotelRoomType rt = hotelRoomTypeService.getEntityById(block.getHotelRoomTypeId());
+                if (rt == null) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Không tìm thấy hạng phòng #" + block.getHotelRoomTypeId());
+                }
+                if (rt.getHotel() != null && hotel != null && !rt.getHotel().getId().equals(hotel.getId())) {
+                    throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Hạng phòng đã chọn không thuộc khách sạn của hợp đồng");
+                }
+                if (rt.getStatus() != null && !"ACTIVE".equalsIgnoreCase(rt.getStatus())) {
+                    throw new AppException(
+                            ErrorCode.INVALID_REQUEST_DATA,
+                            String.format("Hạng phòng %s hiện không ở trạng thái hoạt động", resolveRoomTypeDisplayName(rt, block.getHotelRoomTypeId()))
+                    );
+                }
+
+                validateRoomBlockInventory(
+                        rt,
+                        block.getHotelRoomTypeId(),
+                        requestedRooms,
+                        request.getCheckInDate(),
+                        request.getCheckOutDate()
+                );
+
+                resolvedRoomTypes.put(block.getHotelRoomTypeId(), rt);
+                totalBlockedRoomsInRequest += requestedRooms;
             }
             if (totalBlockedRoomsInRequest != request.getTotalRooms()) {
                 throw new AppException(
@@ -190,33 +251,41 @@ public class GroupContractServiceImpl implements GroupContractService {
             }
         }
 
-        BigDecimal serviceFeeRate = request.getServiceFeeRate() != null ? request.getServiceFeeRate() : BigDecimal.valueOf(5.00);
-        BigDecimal serviceFeeAmount = subtotal.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        if (roomAvailabilityService != null && hotel != null) {
+            int availableRooms = roomAvailabilityService.getHotelMinAvailableRooms(
+                    hotel.getId(), request.getCheckInDate(), request.getCheckOutDate());
+            if (availableRooms < request.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                        String.format("Khách sạn chỉ còn tối đa %d phòng trống từ %s đến %s (yêu cầu %d phòng)",
+                                availableRooms, request.getCheckInDate(), request.getCheckOutDate(), request.getTotalRooms())
+                );
+            }
+        }
 
-        BigDecimal vatBase = subtotal.add(serviceFeeAmount);
-        BigDecimal vatRate = resolveEffectiveVatRate(firstTaxCategoryId, request.getVatRate());
-        BigDecimal vatAmount = vatBase.multiply(vatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-
-        BigDecimal totalContractValue = vatBase.add(vatAmount);
-        BigDecimal depositAmount = totalContractValue.multiply(depositRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        GroupContractQuoteResponse quote = calculateContractFinancialQuote(
+                request.getCheckInDate(),
+                request.getCheckOutDate(),
+                request.getRoomBlocks(),
+                resolvedRoomTypes,
+                request.getServiceFeeRate(),
+                depositRate,
+                request.getVatRate()
+        );
+        BigDecimal subtotal = quote.getSubtotalAmount();
+        BigDecimal serviceFeeRate = quote.getServiceFeeRate();
+        BigDecimal serviceFeeAmount = quote.getServiceFeeAmount();
+        BigDecimal vatAmount = quote.getVatAmount();
+        BigDecimal vatRate = quote.getVatRate();
+        BigDecimal totalContractValue = quote.getTotalContractValue();
+        BigDecimal depositAmount = quote.getDepositAmount();
 
         ZoneOffset vnZone = ZoneOffset.ofHours(7);
         OffsetDateTime now = OffsetDateTime.now(vnZone);
-        OffsetDateTime checkInStart = request.getCheckInDate().atStartOfDay().atOffset(vnZone);
-
-        // Giữ chỗ phòng tối đa 3 ngày để chờ chuyển khoản đặt cọc (không vượt quá thời điểm check-in)
-        OffsetDateTime rawDepositDue = now.plusDays(3);
-        OffsetDateTime depositDueDate = rawDepositDue.isAfter(checkInStart)
-                ? (checkInStart.isAfter(now) ? checkInStart : now)
-                : rawDepositDue;
-
-        // Hạn chốt danh sách phòng (Cutoff date: 7 ngày trước check-in, không rơi về quá khứ)
-        OffsetDateTime rawCutoff = request.getCheckInDate().minusDays(7).atStartOfDay().atOffset(vnZone);
-        OffsetDateTime cutoffDate = rawCutoff.isBefore(now) ? now : rawCutoff;
-
-        // Hạn thanh toán toàn bộ hợp đồng (3 ngày trước check-in, không rơi về quá khứ)
-        OffsetDateTime rawFinalDue = request.getCheckInDate().minusDays(3).atStartOfDay().atOffset(vnZone);
-        OffsetDateTime finalPaymentDueDate = rawFinalDue.isBefore(now) ? now : rawFinalDue;
+        ContractDeadlines deadlines = resolveContractDeadlines(request.getCheckInDate(), now, vnZone);
+        OffsetDateTime depositDueDate = deadlines.depositDueDate();
+        OffsetDateTime cutoffDate = deadlines.cutoffDate();
+        OffsetDateTime finalPaymentDueDate = deadlines.finalPaymentDueDate();
 
         String contractNumber = generateContractNumber();
         ResolvedBookingPolicies resolvedGitPolicies = safeResolveGitPolicies(hotel != null ? hotel.getId() : null);
@@ -259,7 +328,10 @@ public class GroupContractServiceImpl implements GroupContractService {
         List<GroupRoomBlock> roomBlocks = new ArrayList<>();
         if (request.getRoomBlocks() != null) {
             for (GroupContractCreateRequest.ContractRoomBlockItem item : request.getRoomBlocks()) {
-                HotelRoomType roomType = hotelRoomTypeService.getEntityById(item.getHotelRoomTypeId());
+                HotelRoomType roomType = resolvedRoomTypes.get(item.getHotelRoomTypeId());
+                if (roomType == null) {
+                    roomType = hotelRoomTypeService.getEntityById(item.getHotelRoomTypeId());
+                }
 
                 GroupRoomBlock block = GroupRoomBlock.builder()
                         .contract(contract)
@@ -320,17 +392,270 @@ public class GroupContractServiceImpl implements GroupContractService {
         return mapToResponse(savedContract, null);
     }
 
-    private BigDecimal resolveEffectiveVatRate(Integer taxCategoryId, BigDecimal fallbackRate) {
-        Integer resolvedCategoryId = taxCategoryId;
-        if (resolvedCategoryId == null && taxCategoryService != null) {
-            List<TaxCategoryResponse> activeCategories = taxCategoryService.getAllActive();
-            if (activeCategories != null && !activeCategories.isEmpty()) {
-                resolvedCategoryId = activeCategories.get(0).getId();
+    public record ContractDeadlines(
+            OffsetDateTime depositDueDate,
+            OffsetDateTime cutoffDate,
+            OffsetDateTime finalPaymentDueDate
+    ) {
+    }
+
+    public static ContractDeadlines resolveContractDeadlines(LocalDate checkInDate, OffsetDateTime now, ZoneOffset vnZone) {
+        OffsetDateTime checkInStart = checkInDate.atStartOfDay().atOffset(vnZone);
+        OffsetDateTime checkInTime = checkInDate.atTime(14, 0).atOffset(vnZone);
+        OffsetDateTime minGraceWindow = now.plusHours(4);
+        OffsetDateTime effectiveCheckInCeiling = checkInTime.isAfter(minGraceWindow) ? checkInTime : minGraceWindow;
+
+        // 1. Giữ chỗ đặt cọc tối đa 3 ngày, không vượt quá check-in (nhưng luôn dành tối thiểu 4h nếu tạo trong ngày)
+        OffsetDateTime rawDepositDue = now.plusDays(3);
+        OffsetDateTime depositDueDate;
+        if (!rawDepositDue.isAfter(checkInStart)) {
+            depositDueDate = rawDepositDue;
+        } else if (checkInStart.isAfter(minGraceWindow)) {
+            depositDueDate = checkInStart;
+        } else {
+            depositDueDate = effectiveCheckInCeiling;
+        }
+
+        // 2. Cut-off Date: chuẩn là 7 ngày trước check-in; nếu tạo sát ngày/trung bình không gán về quá khứ hoặc trước hạn cọc
+        OffsetDateTime rawCutoff = checkInDate.minusDays(7).atStartOfDay().atOffset(vnZone);
+        OffsetDateTime minCutoffFloor = depositDueDate.plusHours(12);
+        OffsetDateTime baselineCutoff = rawCutoff.isAfter(minCutoffFloor) ? rawCutoff : minCutoffFloor;
+        OffsetDateTime cutoffDate = baselineCutoff.isAfter(effectiveCheckInCeiling)
+                ? effectiveCheckInCeiling
+                : baselineCutoff;
+
+        // 3. Hạn thanh toán toàn bộ: chuẩn là 3 ngày trước check-in; nếu sát ngày co về cửa sổ check-in (>= depositDueDate)
+        OffsetDateTime rawFinalDue = checkInDate.minusDays(3).atStartOfDay().atOffset(vnZone);
+        OffsetDateTime finalPaymentDueDate;
+        if (!rawFinalDue.isBefore(depositDueDate)) {
+            finalPaymentDueDate = rawFinalDue;
+        } else {
+            finalPaymentDueDate = effectiveCheckInCeiling.isAfter(depositDueDate)
+                    ? effectiveCheckInCeiling
+                    : depositDueDate;
+        }
+
+        return new ContractDeadlines(depositDueDate, cutoffDate, finalPaymentDueDate);
+    }
+
+    private void validateRoomBlockInventory(
+            HotelRoomType roomType,
+            Integer hotelRoomTypeId,
+            int requestedRooms,
+            LocalDate checkInDate,
+            LocalDate checkOutDate
+    ) {
+        String roomTypeName = resolveRoomTypeDisplayName(roomType, hotelRoomTypeId);
+        Integer physicalQuantity = roomType != null ? roomType.getTotalQuantity() : null;
+        if (physicalQuantity != null && requestedRooms > physicalQuantity) {
+            throw new AppException(
+                    ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                    String.format("Hạng phòng %s chỉ có tổng cộng %d phòng vật lý (yêu cầu %d phòng)",
+                            roomTypeName, physicalQuantity, requestedRooms)
+            );
+        }
+
+        if (roomAvailabilityService != null && hotelRoomTypeId != null && checkInDate != null && checkOutDate != null
+                && checkOutDate.isAfter(checkInDate)) {
+            int roomTypeAvailable = getRoomTypeMinAvailableRooms(hotelRoomTypeId, checkInDate, checkOutDate);
+            if (roomTypeAvailable < requestedRooms) {
+                throw new AppException(
+                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                        String.format("Hạng phòng %s chỉ còn tối đa %d phòng khả dụng từ %s đến %s (yêu cầu %d phòng)",
+                                roomTypeName, roomTypeAvailable, checkInDate, checkOutDate, requestedRooms)
+                );
             }
         }
+    }
+
+    private int getRoomTypeMinAvailableRooms(Integer hotelRoomTypeId, LocalDate checkInDate, LocalDate checkOutDate) {
+        LocalDate lastNight = checkOutDate.minusDays(1);
+        List<RoomAvailabilityResponse> availList = roomAvailabilityService.getAvailability(
+                RoomAvailabilitySearchDto.builder()
+                        .hotelRoomTypeId(hotelRoomTypeId)
+                        .startDate(checkInDate)
+                        .endDate(lastNight)
+                        .build()
+        );
+        if (availList == null || availList.isEmpty()) {
+            return 0;
+        }
+        long expectedNights = ChronoUnit.DAYS.between(checkInDate, checkOutDate);
+        if (availList.size() < expectedNights) {
+            return 0;
+        }
+        return availList.stream()
+                .mapToInt(item -> item.getAvailableCount() != null ? item.getAvailableCount() : 0)
+                .min()
+                .orElse(0);
+    }
+
+    private String resolveRoomTypeDisplayName(HotelRoomType roomType, Integer fallbackId) {
+        if (roomType != null && roomType.getRoomType() != null && StringUtils.hasText(roomType.getRoomType().getName())) {
+            return roomType.getRoomType().getName();
+        }
+        return "#" + fallbackId;
+    }
+
+    private GroupContractQuoteResponse calculateContractFinancialQuote(
+            LocalDate checkInDate,
+            LocalDate checkOutDate,
+            List<GroupContractCreateRequest.ContractRoomBlockItem> roomBlocks,
+            Map<Integer, HotelRoomType> resolvedRoomTypes,
+            BigDecimal rawServiceFeeRate,
+            BigDecimal rawDepositRate,
+            BigDecimal fallbackVatRate
+    ) {
+        long safeNights = Math.max(1L, ChronoUnit.DAYS.between(checkInDate, checkOutDate));
+        LocalDate start = checkInDate != null ? checkInDate : LocalDate.now(ZoneOffset.ofHours(7));
+        BigDecimal serviceFeeRate = rawServiceFeeRate != null ? rawServiceFeeRate : BigDecimal.valueOf(5.00);
+        BigDecimal depositRate = rawDepositRate != null ? rawDepositRate : BigDecimal.valueOf(50.00);
+
+        List<GroupContractCreateRequest.ContractRoomBlockItem> safeBlocks = roomBlocks != null ? roomBlocks : List.of();
+        int totalRooms = 0;
+        BigDecimal totalSubtotal = BigDecimal.ZERO;
+        List<BigDecimal> blockSubtotals = new ArrayList<>(safeBlocks.size());
+        List<Integer> blockTaxCategoryIds = new ArrayList<>(safeBlocks.size());
+        Integer firstTaxCategoryId = null;
+
+        for (GroupContractCreateRequest.ContractRoomBlockItem block : safeBlocks) {
+            int rooms = block.getBlockedRooms() != null ? Math.max(0, block.getBlockedRooms()) : 0;
+            BigDecimal rate = block.getNegotiatedRatePerNight() != null ? block.getNegotiatedRatePerNight() : BigDecimal.ZERO;
+            BigDecimal blockSub = rate.multiply(BigDecimal.valueOf(rooms)).multiply(BigDecimal.valueOf(safeNights));
+            totalRooms += rooms;
+            totalSubtotal = totalSubtotal.add(blockSub);
+            blockSubtotals.add(blockSub);
+
+            HotelRoomType rt = (resolvedRoomTypes != null && block.getHotelRoomTypeId() != null)
+                    ? resolvedRoomTypes.get(block.getHotelRoomTypeId())
+                    : null;
+            Integer catId = resolveTaxCategoryId(rt != null ? rt.getTaxCategoryId() : null);
+            if (firstTaxCategoryId == null && catId != null) {
+                firstTaxCategoryId = catId;
+            }
+            blockTaxCategoryIds.add(catId);
+        }
+
+        BigDecimal totalServiceFee = totalSubtotal.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        BigDecimal totalTaxableBase = totalSubtotal.add(totalServiceFee);
+
+        Map<LocalDate, BigDecimal[]> nightlyBuckets = new LinkedHashMap<>();
+        for (long i = 0; i < safeNights; i++) {
+            nightlyBuckets.put(start.plusDays(i), new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
+        }
+
+        BigDecimal remainingTotalSub = totalSubtotal;
+        BigDecimal remainingTotalFee = totalServiceFee;
+        BigDecimal remainingTotalBase = totalTaxableBase;
+
+        for (int bIdx = 0; bIdx < safeBlocks.size(); bIdx++) {
+            BigDecimal blockSub = blockSubtotals.get(bIdx);
+            BigDecimal blockFee;
+            BigDecimal blockBase;
+            if (bIdx == safeBlocks.size() - 1) {
+                blockSub = remainingTotalSub;
+                blockFee = remainingTotalFee;
+                blockBase = remainingTotalBase;
+            } else if (totalSubtotal.compareTo(BigDecimal.ZERO) > 0) {
+                blockFee = totalServiceFee.multiply(blockSub).divide(totalSubtotal, 2, RoundingMode.HALF_UP);
+                blockBase = blockSub.add(blockFee);
+                remainingTotalSub = remainingTotalSub.subtract(blockSub);
+                remainingTotalFee = remainingTotalFee.subtract(blockFee);
+                remainingTotalBase = remainingTotalBase.subtract(blockBase);
+            } else {
+                blockFee = BigDecimal.ZERO;
+                blockBase = BigDecimal.ZERO;
+            }
+
+            Integer taxCatId = blockTaxCategoryIds.get(bIdx);
+            BigDecimal remSub = blockSub;
+            BigDecimal remFee = blockFee;
+            BigDecimal remBase = blockBase;
+            BigDecimal perNightSub = blockSub.divide(BigDecimal.valueOf(safeNights), 2, RoundingMode.DOWN);
+            BigDecimal perNightFee = blockFee.divide(BigDecimal.valueOf(safeNights), 2, RoundingMode.DOWN);
+            BigDecimal perNightBase = blockBase.divide(BigDecimal.valueOf(safeNights), 2, RoundingMode.DOWN);
+
+            for (long i = 0; i < safeNights; i++) {
+                LocalDate stayDate = start.plusDays(i);
+                boolean isLastNight = (i == safeNights - 1);
+                BigDecimal nSub = isLastNight ? remSub : perNightSub;
+                BigDecimal nFee = isLastNight ? remFee : perNightFee;
+                BigDecimal nBase = isLastNight ? remBase : perNightBase;
+                remSub = remSub.subtract(nSub);
+                remFee = remFee.subtract(nFee);
+                remBase = remBase.subtract(nBase);
+
+                BigDecimal nightVatRate = resolveEffectiveVatRate(taxCatId, stayDate, fallbackVatRate);
+                BigDecimal nVat = nBase.compareTo(BigDecimal.ZERO) > 0
+                        ? nBase.multiply(nightVatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO;
+
+                BigDecimal[] acc = nightlyBuckets.get(stayDate);
+                acc[0] = acc[0].add(nSub);
+                acc[1] = acc[1].add(nFee);
+                acc[2] = acc[2].add(nBase);
+                acc[3] = acc[3].add(nVat);
+            }
+        }
+
+        BigDecimal totalVat = BigDecimal.ZERO;
+        List<GroupContractQuoteResponse.NightlyVatBreakdownItem> breakdown = new ArrayList<>();
+        for (Map.Entry<LocalDate, BigDecimal[]> entry : nightlyBuckets.entrySet()) {
+            LocalDate stayDate = entry.getKey();
+            BigDecimal[] acc = entry.getValue();
+            totalVat = totalVat.add(acc[3]);
+            BigDecimal nEffectiveRate = acc[2].compareTo(BigDecimal.ZERO) > 0
+                    ? acc[3].multiply(BigDecimal.valueOf(100)).divide(acc[2], 2, RoundingMode.HALF_UP)
+                    : resolveEffectiveVatRate(firstTaxCategoryId, stayDate, fallbackVatRate);
+            breakdown.add(GroupContractQuoteResponse.NightlyVatBreakdownItem.builder()
+                    .stayDate(stayDate)
+                    .subtotalAmount(acc[0])
+                    .serviceFeeAmount(acc[1])
+                    .taxableAmount(acc[2])
+                    .vatRate(nEffectiveRate)
+                    .vatAmount(acc[3])
+                    .build());
+        }
+
+        BigDecimal effectiveVatRate = totalTaxableBase.compareTo(BigDecimal.ZERO) > 0
+                ? totalVat.multiply(BigDecimal.valueOf(100)).divide(totalTaxableBase, 2, RoundingMode.HALF_UP)
+                : resolveEffectiveVatRate(firstTaxCategoryId, start, fallbackVatRate);
+        BigDecimal totalContractValue = totalTaxableBase.add(totalVat);
+        BigDecimal depositAmount = totalContractValue.multiply(depositRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+
+        return GroupContractQuoteResponse.builder()
+                .nights((int) safeNights)
+                .totalRooms(totalRooms)
+                .subtotalAmount(totalSubtotal)
+                .serviceFeeRate(serviceFeeRate)
+                .serviceFeeAmount(totalServiceFee)
+                .vatRate(effectiveVatRate)
+                .vatAmount(totalVat)
+                .totalContractValue(totalContractValue)
+                .depositRate(depositRate)
+                .depositAmount(depositAmount)
+                .nightlyBreakdown(breakdown)
+                .build();
+    }
+
+    private Integer resolveTaxCategoryId(Integer taxCategoryId) {
+        if (taxCategoryId != null) {
+            return taxCategoryId;
+        }
+        if (taxCategoryService != null) {
+            List<TaxCategoryResponse> activeCategories = taxCategoryService.getAllActive();
+            if (activeCategories != null && !activeCategories.isEmpty()) {
+                return activeCategories.get(0).getId();
+            }
+        }
+        return null;
+    }
+
+    private BigDecimal resolveEffectiveVatRate(Integer taxCategoryId, LocalDate effectiveDate, BigDecimal fallbackRate) {
+        Integer resolvedCategoryId = resolveTaxCategoryId(taxCategoryId);
         if (resolvedCategoryId != null && vatRuleService != null) {
-            LocalDate today = LocalDate.now(ZoneOffset.ofHours(7));
-            BigDecimal dbVat = vatRuleService.getActiveVatPercent(resolvedCategoryId, today);
+            LocalDate date = effectiveDate != null ? effectiveDate : LocalDate.now(ZoneOffset.ofHours(7));
+            BigDecimal dbVat = vatRuleService.getActiveVatPercent(resolvedCategoryId, date);
             if (dbVat != null && dbVat.compareTo(BigDecimal.ZERO) > 0) {
                 return dbVat;
             }
@@ -370,6 +695,27 @@ public class GroupContractServiceImpl implements GroupContractService {
         // Kiểm tra số tiền cọc tối thiểu >= 50% theo Điều 328 BLDS 2015
         if (request.getAmount().compareTo(contract.getDepositAmount()) < 0) {
             throw new AppException(ErrorCode.GROUP_CONTRACT_DEPOSIT_INSUFFICIENT);
+        }
+
+        if (contract.getRoomBlocks() != null && contract.getHotel() != null) {
+            Map<Integer, Integer> requestedByRoomType = new HashMap<>();
+            Map<Integer, HotelRoomType> blockRoomTypes = new HashMap<>();
+            for (GroupRoomBlock block : contract.getRoomBlocks()) {
+                if (block.getHotelRoomType() != null && block.getTotalBlockedRooms() != null && block.getTotalBlockedRooms() > 0) {
+                    Integer rtId = block.getHotelRoomType().getId();
+                    requestedByRoomType.merge(rtId, block.getTotalBlockedRooms(), Integer::sum);
+                    blockRoomTypes.putIfAbsent(rtId, block.getHotelRoomType());
+                }
+            }
+            for (Map.Entry<Integer, Integer> entry : requestedByRoomType.entrySet()) {
+                validateRoomBlockInventory(
+                        blockRoomTypes.get(entry.getKey()),
+                        entry.getKey(),
+                        entry.getValue(),
+                        contract.getCheckInDate(),
+                        contract.getCheckOutDate()
+                );
+            }
         }
 
         if (roomAvailabilityService != null && contract.getHotel() != null) {
@@ -462,29 +808,27 @@ public class GroupContractServiceImpl implements GroupContractService {
         contract.setRefundAmount(refundAmount);
         contract.setRefundBankName(request != null && StringUtils.hasText(request.getBankName()) ? request.getBankName().trim() : null);
         contract.setRefundBankAccount(request != null && StringUtils.hasText(request.getBankAccountNumber()) ? request.getBankAccountNumber().trim() : null);
-        contract.setRefundAccountHolder(request != null && StringUtils.hasText(request.getAccountHolderName()) ? request.getAccountHolderName().trim() : null);
+        String contractEntityName = resolveContractEntityName(contract);
+        String fallbackAccountHolder = request != null && StringUtils.hasText(request.getAccountHolderName())
+                ? request.getAccountHolderName().trim() : null;
+        String resolvedAccountHolder = refundAmount.compareTo(BigDecimal.ZERO) > 0
+                ? (StringUtils.hasText(contractEntityName) ? contractEntityName : fallbackAccountHolder)
+                : fallbackAccountHolder;
+        contract.setRefundAccountHolder(resolvedAccountHolder);
         contract.setCancelledAt(now);
         contract.setCancelledBy(safeActor);
 
         // Giải phóng các block phòng và ngày giữ chỗ
-        if (contract.getRoomBlocks() != null) {
-            for (GroupRoomBlock block : contract.getRoomBlocks()) {
-                block.setStatus(GroupRoomBlockStatus.CANCELLED);
-                if (block.getDailyBlocks() != null) {
-                    for (GroupRoomBlockDaily daily : block.getDailyBlocks()) {
-                        daily.setBlockedQuantity(0);
-                    }
-                }
-            }
-        }
+        releaseAllContractRoomBlocks(contract);
 
-        // Rút hàng đợi lưu trú Công an (BCA Lodging Queue) cho toàn bộ khách trong đoàn
-        cancelBcaLodgingQueueForContract(contract.getId());
+        // Rút hàng đợi lưu trú Công an (BCA) & giải phóng slot/phòng vật lý gắn với hợp đồng
+        terminateBookingsAndLodgingForContract(contract.getId(), false);
 
         GroupContract saved = groupContractRepository.save(contract);
 
         if (refundAmount.compareTo(BigDecimal.ZERO) > 0 && paymentRepository != null) {
             Payment refundPayment = Payment.builder()
+                    .hotel(saved.getHotel())
                     .groupContract(saved)
                     .totalAmount(refundAmount)
                     .paymentPurpose(PaymentPurpose.REFUND)
@@ -492,6 +836,7 @@ public class GroupContractServiceImpl implements GroupContractService {
                     .paymentProvider(saved.getRefundBankName())
                     .transactionReference("REFUND-" + saved.getContractNumber())
                     .status(PaymentStatus.PENDING)
+                    .rawCallbackPayload(buildContractRefundPayloadJson(saved))
                     .build();
             paymentRepository.save(refundPayment);
         }
@@ -504,7 +849,7 @@ public class GroupContractServiceImpl implements GroupContractService {
         if (auditLogService != null) {
             auditLogService.recordLog(
                     null,
-                    "ONLINE_CORPORATE_PORTAL".equals(safeActor) ? "PUBLIC_PORTAL_CONTRACT_CANCEL" : "GROUP_CONTRACT_CANCELLED",
+                    "GROUP_CONTRACT_CANCELLED",
                     "GROUP_CONTRACT",
                     String.valueOf(saved.getId()),
                     null,
@@ -525,30 +870,6 @@ public class GroupContractServiceImpl implements GroupContractService {
     public GroupContractCancelPreviewResponse previewCancelContract(Long id) {
         GroupContract contract = getEntityById(id);
         return buildCancelPreview(contract);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber) {
-        return previewPublicCancelContract(contractNumber, null);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber, String taxCodeOrPhone) {
-        GroupContract contract = groupContractRepository.findByContractNumber(contractNumber)
-                .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn: " + contractNumber));
-        verifyPublicContractAccess(contract, taxCodeOrPhone);
-        return buildCancelPreview(contract);
-    }
-
-    @Override
-    @Transactional
-    public GroupContractResponse cancelPublicContract(String contractNumber, GroupContractCancelRequest request) {
-        GroupContract contract = groupContractRepository.findByContractNumber(contractNumber)
-                .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn: " + contractNumber));
-        verifyPublicContractAccess(contract, request != null ? request.getVerificationCode() : null);
-        return cancelContract(contract.getId(), request, "ONLINE_CORPORATE_PORTAL");
     }
 
     @Override
@@ -579,19 +900,10 @@ public class GroupContractServiceImpl implements GroupContractService {
         contract.setCancelledBy(safeActor);
 
         // Tịch thu toàn bộ cọc theo Điều 328 BLDS 2015 và giải phóng block phòng
-        if (contract.getRoomBlocks() != null) {
-            for (GroupRoomBlock block : contract.getRoomBlocks()) {
-                block.setStatus(GroupRoomBlockStatus.CANCELLED);
-                if (block.getDailyBlocks() != null) {
-                    for (GroupRoomBlockDaily daily : block.getDailyBlocks()) {
-                        daily.setBlockedQuantity(0);
-                    }
-                }
-            }
-        }
+        releaseAllContractRoomBlocks(contract);
 
-        // Rút hàng đợi lưu trú Công an (BCA Lodging Queue)
-        cancelBcaLodgingQueueForContract(contract.getId());
+        // Chuyển booking/bookingRooms sang NO_SHOW, rút hàng đợi BCA và nhả room_slots/phòng vật lý
+        terminateBookingsAndLodgingForContract(contract.getId(), true);
 
         GroupContract saved = groupContractRepository.save(contract);
 
@@ -667,7 +979,10 @@ public class GroupContractServiceImpl implements GroupContractService {
                 GroupContractStatus.DEPOSIT_PAID,
                 GroupContractStatus.ROOMING_LIST_ATTACHED
         );
-        List<GroupContract> overdueContracts = groupContractRepository.findByStatusInAndCheckInDateBefore(activeStatuses, LocalDate.now());
+        List<GroupContract> overdueContracts = groupContractRepository.findByStatusInAndCheckInDateBefore(
+                activeStatuses,
+                LocalDate.now(ZoneOffset.ofHours(7))
+        );
         int count = 0;
         for (GroupContract contract : overdueContracts) {
             try {
@@ -681,7 +996,7 @@ public class GroupContractServiceImpl implements GroupContractService {
     }
 
     private GroupContractCancelPreviewResponse buildCancelPreview(GroupContract contract) {
-        LocalDate cancelDate = LocalDate.now();
+        LocalDate cancelDate = LocalDate.now(ZoneOffset.ofHours(7));
         LocalDate checkInDate = contract.getCheckInDate() != null ? contract.getCheckInDate() : cancelDate;
         long daysUntilCheckIn = ChronoUnit.DAYS.between(cancelDate, checkInDate);
 
@@ -755,7 +1070,7 @@ public class GroupContractServiceImpl implements GroupContractService {
         return GroupContractCancelPreviewResponse.builder()
                 .contractId(contract.getId())
                 .contractNumber(contract.getContractNumber())
-                .companyName(contract.getCompany() != null ? contract.getCompany().getName() : contract.getGroupName())
+                .companyName(resolveContractEntityName(contract))
                 .totalRooms(contract.getTotalRooms())
                 .checkInDate(checkInDate)
                 .checkOutDate(contract.getCheckOutDate())
@@ -774,29 +1089,99 @@ public class GroupContractServiceImpl implements GroupContractService {
                 .build();
     }
 
-    private void cancelBcaLodgingQueueForContract(Long contractId) {
-        try {
-            List<vn.edu.utc.hotel_booking.modules.booking.entity.Booking> contractBookings = bookingRepository.findByGroupContractId(contractId);
-            if (contractBookings != null) {
-                for (vn.edu.utc.hotel_booking.modules.booking.entity.Booking booking : contractBookings) {
-                    booking.setStatus(vn.edu.utc.hotel_booking.modules.booking.entity.BookingStatus.CANCELLED);
-                    if (booking.getBookingDetails() != null) {
-                        for (vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail detail : booking.getBookingDetails()) {
-                            if (detail.getBookingRooms() != null) {
-                                for (vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom room : detail.getBookingRooms()) {
-                                    room.setStatus(vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus.CANCELLED);
-                                    if (room.getId() != null) {
-                                        stayGuestService.cancelLodgingQueueForBookingRoom(room.getId());
-                                    }
-                                }
+    private String buildContractRefundPayloadJson(GroupContract contract) {
+        if (contract == null) {
+            return null;
+        }
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("source", "GROUP_CONTRACT_CANCEL");
+        payload.put("contractId", contract.getId());
+        payload.put("contractNumber", contract.getContractNumber());
+        payload.put("bankName", contract.getRefundBankName());
+        payload.put("bankAccountNumber", contract.getRefundBankAccount());
+        payload.put("accountHolderName", contract.getRefundAccountHolder());
+        payload.put("reason", contract.getCancellationReason());
+        if (objectMapper != null) {
+            try {
+                return objectMapper.writeValueAsString(payload);
+            } catch (Exception e) {
+                log.warn("Không thể serialize rawCallbackPayload hoàn cọc cho hợp đồng {}: {}",
+                        contract.getContractNumber(), e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private String resolveContractEntityName(GroupContract contract) {
+        if (contract == null) {
+            return null;
+        }
+        if (contract.getCompany() != null && StringUtils.hasText(contract.getCompany().getName())) {
+            return contract.getCompany().getName().trim();
+        }
+        return StringUtils.hasText(contract.getGroupName()) ? contract.getGroupName().trim() : null;
+    }
+
+    /** Giải phóng toàn bộ quỹ phòng block của hợp đồng về kho công khai và đồng bộ số lượng đã nhả. */
+    private void releaseAllContractRoomBlocks(GroupContract contract) {
+        if (contract == null || contract.getRoomBlocks() == null) {
+            return;
+        }
+        for (GroupRoomBlock block : contract.getRoomBlocks()) {
+            int totalBlocked = block.getTotalBlockedRooms() != null ? block.getTotalBlockedRooms() : 0;
+            block.setStatus(GroupRoomBlockStatus.CANCELLED);
+            block.setReleasedRooms(totalBlocked);
+            block.setAllocatedRooms(0);
+            if (block.getDailyBlocks() != null) {
+                for (GroupRoomBlockDaily daily : block.getDailyBlocks()) {
+                    int qtyToRelease = daily.getBlockedQuantity() != null ? daily.getBlockedQuantity() : 0;
+                    int prevReleased = daily.getReleasedQuantity() != null ? daily.getReleasedQuantity() : 0;
+                    daily.setReleasedQuantity(prevReleased + qtyToRelease);
+                    daily.setBlockedQuantity(0);
+                    daily.setPickedUpQuantity(0);
+                    daily.setStatus(GroupRoomBlockDailyStatus.RELEASED);
+                }
+            }
+        }
+    }
+
+    private void terminateBookingsAndLodgingForContract(Long contractId, boolean isNoShow) {
+        if (bookingRepository == null || contractId == null) {
+            return;
+        }
+        BookingStatus targetBookingStatus = isNoShow ? BookingStatus.NO_SHOW : BookingStatus.CANCELLED;
+        BookingRoomStatus targetRoomStatus = isNoShow ? BookingRoomStatus.NO_SHOW : BookingRoomStatus.CANCELLED;
+        List<Booking> contractBookings = bookingRepository.findByGroupContractId(contractId);
+        if (contractBookings == null) {
+            return;
+        }
+        for (Booking booking : contractBookings) {
+            booking.setStatus(targetBookingStatus);
+            if (booking.getBookingDetails() != null) {
+                for (BookingDetail detail : booking.getBookingDetails()) {
+                    if (detail.getBookingRooms() == null) {
+                        continue;
+                    }
+                    for (BookingRoom room : detail.getBookingRooms()) {
+                        room.setStatus(targetRoomStatus);
+                        if (room.getId() != null && stayGuestService != null) {
+                            stayGuestService.cancelLodgingQueueForBookingRoom(room.getId());
+                        }
+                        if (room.getRoomInstance() != null) {
+                            Integer roomInstanceId = room.getRoomInstance().getId();
+                            if (roomSlotService != null && detail.getCheckInDate() != null && detail.getCheckOutDate() != null) {
+                                roomSlotService.releaseSlots(roomInstanceId, detail.getCheckInDate(), detail.getCheckOutDate());
+                            }
+                            String riStatus = room.getRoomInstance().getCurrentStatus();
+                            if (roomInstanceService != null
+                                    && ("RESERVED".equalsIgnoreCase(riStatus) || "BLOCKED".equalsIgnoreCase(riStatus))) {
+                                roomInstanceService.updateRoomStatusEntity(roomInstanceId, "READY");
                             }
                         }
                     }
-                    bookingRepository.save(booking);
                 }
             }
-        } catch (Exception e) {
-            log.warn("Không thể hủy hàng đợi BCA cho hợp đồng đoàn {}: {}", contractId, e.getMessage());
+            bookingRepository.save(booking);
         }
     }
 
@@ -1044,8 +1429,16 @@ public class GroupContractServiceImpl implements GroupContractService {
             contract.setCancellationReason("Hệ thống tự động hủy do quá hạn đặt cọc 50% theo Điều 328 BLDS 2015");
 
             for (GroupRoomBlock block : contract.getRoomBlocks()) {
+                int totalBlocked = block.getTotalBlockedRooms() != null ? block.getTotalBlockedRooms() : 0;
                 block.setStatus(GroupRoomBlockStatus.CANCELLED);
+                block.setReleasedRooms(totalBlocked);
+                block.setAllocatedRooms(0);
                 for (GroupRoomBlockDaily daily : block.getDailyBlocks()) {
+                    int qtyToRelease = daily.getBlockedQuantity() != null ? daily.getBlockedQuantity() : 0;
+                    int prevReleased = daily.getReleasedQuantity() != null ? daily.getReleasedQuantity() : 0;
+                    daily.setReleasedQuantity(prevReleased + qtyToRelease);
+                    daily.setBlockedQuantity(0);
+                    daily.setPickedUpQuantity(0);
                     daily.setStatus(GroupRoomBlockDailyStatus.EXPIRED);
                 }
             }
@@ -1183,9 +1576,11 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         RoomingListImportResultResponse result = bookingService.confirmRoomingList(linkedBooking.getId(), request);
-        if (result != null && result.getImportedCount() != null && result.getImportedCount() > 0
-                && contract.getStatus() == GroupContractStatus.DEPOSIT_PAID) {
-            contract.setStatus(GroupContractStatus.ROOMING_LIST_ATTACHED);
+        if (result != null && result.getImportedCount() != null && result.getImportedCount() > 0) {
+            if (contract.getStatus() == GroupContractStatus.DEPOSIT_PAID) {
+                contract.setStatus(GroupContractStatus.ROOMING_LIST_ATTACHED);
+            }
+            syncContractAllocatedAndPickedUpRooms(contract, linkedBooking);
             groupContractRepository.save(contract);
         }
         return result;
@@ -1354,7 +1749,10 @@ public class GroupContractServiceImpl implements GroupContractService {
         } else {
             ensureBookingRoomsForBooking(linkedBooking);
         }
-        return bookingService.batchAssignRooms(linkedBooking.getId(), request);
+        GroupCheckInPreviewResponse preview = bookingService.batchAssignRooms(linkedBooking.getId(), request);
+        syncContractAllocatedAndPickedUpRooms(contract, linkedBooking);
+        groupContractRepository.save(contract);
+        return preview;
     }
 
     @Override
@@ -1377,6 +1775,8 @@ public class GroupContractServiceImpl implements GroupContractService {
         }
 
         GroupCheckInResultResponse result = bookingService.batchCheckIn(linkedBooking.getId(), request);
+        syncContractAllocatedAndPickedUpRooms(contract, linkedBooking);
+        groupContractRepository.save(contract);
         if (auditLogService != null) {
             String username = SecurityUtils.getCurrentUsername().orElse("STAFF");
             auditLogService.recordLog(
@@ -1452,6 +1852,54 @@ public class GroupContractServiceImpl implements GroupContractService {
             );
         }
         return result;
+    }
+
+    private void syncContractAllocatedAndPickedUpRooms(GroupContract contract, Booking booking) {
+        if (contract == null || contract.getRoomBlocks() == null || booking == null || booking.getBookingDetails() == null) {
+            return;
+        }
+        Booking freshBooking = (bookingRepository != null && booking.getId() != null)
+                ? bookingRepository.findById(booking.getId()).orElse(booking)
+                : booking;
+        if (freshBooking.getBookingDetails() == null) {
+            return;
+        }
+        Map<Integer, Integer> pickedUpByRoomType = new HashMap<>();
+        for (BookingDetail bd : freshBooking.getBookingDetails()) {
+            if (bd.getHotelRoomType() == null || bd.getHotelRoomType().getId() == null || bd.getBookingRooms() == null) {
+                continue;
+            }
+            int pickedCount = 0;
+            for (BookingRoom br : bd.getBookingRooms()) {
+                if (br.getStatus() == BookingRoomStatus.CANCELLED || br.getStatus() == BookingRoomStatus.NO_SHOW) {
+                    continue;
+                }
+                boolean hasAssignedRoom = br.getRoomInstance() != null;
+                boolean isCheckedInOrOut = br.getStatus() == BookingRoomStatus.CHECKED_IN
+                        || br.getStatus() == BookingRoomStatus.CHECKED_OUT;
+                if (hasAssignedRoom || isCheckedInOrOut) {
+                    pickedCount++;
+                }
+            }
+            pickedUpByRoomType.merge(bd.getHotelRoomType().getId(), pickedCount, Integer::sum);
+        }
+        for (GroupRoomBlock block : contract.getRoomBlocks()) {
+            if (block.getHotelRoomType() == null || block.getHotelRoomType().getId() == null) {
+                continue;
+            }
+            int picked = pickedUpByRoomType.getOrDefault(block.getHotelRoomType().getId(), 0);
+            int maxBlock = block.getTotalBlockedRooms() != null ? block.getTotalBlockedRooms() : picked;
+            int bounded = Math.min(maxBlock, picked);
+            block.setAllocatedRooms(bounded);
+            if (block.getDailyBlocks() != null) {
+                for (GroupRoomBlockDaily daily : block.getDailyBlocks()) {
+                    if (daily.getStatus() == GroupRoomBlockDailyStatus.ACTIVE) {
+                        int dailyCap = daily.getBlockedQuantity() != null ? daily.getBlockedQuantity() : bounded;
+                        daily.setPickedUpQuantity(Math.min(dailyCap, bounded));
+                    }
+                }
+            }
+        }
     }
 
     private ResolvedBookingPolicies safeResolveGitPolicies(Short hotelId) {

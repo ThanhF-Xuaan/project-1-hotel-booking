@@ -129,4 +129,24 @@ public interface MasterFolioService {
             String actor
     ) {
     }
+
+    /**
+     * Đồng bộ trạng thái hoàn tất hợp đồng và tự động đóng Master Folio (SETTLED -> CLOSED)
+     * khi công nợ = 0, toàn bộ phòng đã kết thúc lưu trú và đã có Hóa đơn GTGT B2B.
+     */
+    default void syncContractAndAutoCloseIfEligible(Long contractId) {
+    }
+
+    /**
+     * Khóa sổ tự động trong Night Audit cho các Master Folio đã SETTLED và toàn bộ phòng trong hợp đồng đã kết thúc.
+     */
+    default int closeSettledMasterFoliosForHotel(Short hotelId) {
+        return 0;
+    }
+
+    /**
+     * Cập nhật bút toán hoàn cọc trên Master Folio sau khi Kế toán phê duyệt phiếu hoàn tiền hợp đồng đoàn.
+     */
+    default void syncRefundSettledOnContract(Long contractId, String paymentMethod, String referenceCode) {
+    }
 }

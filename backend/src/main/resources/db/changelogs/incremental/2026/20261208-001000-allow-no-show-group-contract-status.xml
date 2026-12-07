@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261208-001000-allow-no-show-group-contract-status" author="utc-hotel-team">
+        <comment>Bo sung trang thai NO_SHOW vao chk_group_contract_status cua bang group_contracts</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261208-001000-allow-no-show-group-contract-status.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE group_contracts DROP CONSTRAINT IF EXISTS chk_group_contract_status;
+                ALTER TABLE group_contracts ADD CONSTRAINT chk_group_contract_status CHECK (
+                    status IN ('DRAFT', 'TENTATIVE', 'DEPOSIT_PAID', 'ROOMING_LIST_ATTACHED', 'IN_HOUSE', 'SETTLED', 'COMPLETED', 'CANCELLED_NO_DEPOSIT', 'CANCELLED')
+                );
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

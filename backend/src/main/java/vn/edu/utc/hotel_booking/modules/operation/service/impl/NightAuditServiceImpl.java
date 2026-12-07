@@ -3,6 +3,8 @@ package vn.edu.utc.hotel_booking.modules.operation.service.impl;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
@@ -10,6 +12,8 @@ import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.common.util.SecurityUtils;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingService;
+import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
+import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityGenerationService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInstanceService;
 import vn.edu.utc.hotel_booking.modules.operation.dto.request.NightAuditRequest;
@@ -25,6 +29,7 @@ import java.math.BigDecimal;
 import lombok.extern.slf4j.Slf4j;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Optional;
 
 @Slf4j
@@ -34,6 +39,8 @@ import java.util.Optional;
 @Transactional(readOnly = true)
 public class NightAuditServiceImpl implements NightAuditService {
 
+    private static final ZoneOffset VN_OFFSET = ZoneOffset.ofHours(7);
+
     HotelService hotelService;
     BookingService bookingService;
     BookingLookupService bookingLookupService;
@@ -41,12 +48,23 @@ public class NightAuditServiceImpl implements NightAuditService {
     ServiceOrderService serviceOrderService;
     RoomAvailabilityGenerationService roomAvailabilityGenerationService;
     NightAuditRepository nightAuditRepository;
+    MasterFolioService masterFolioService;
+
+    @lombok.experimental.NonFinal
+    @Autowired(required = false)
+    @Lazy
+    GroupContractService groupContractService;
 
     @Override
     @Transactional
     public NightAuditResponse executeNightAudit(NightAuditRequest request) {
         Short hotelId = request.getHotelId();
         LocalDate auditDate = request.getAuditDate();
+
+        if (auditDate != null && auditDate.isAfter(LocalDate.now(VN_OFFSET))) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Không thể chốt sổ Night Audit cho ngày tương lai (" + auditDate + ")");
+        }
 
         // 1. Kiểm tra chống chạy trùng đối soát đêm cho cùng một ngày kinh doanh
         if (nightAuditRepository.existsByHotelIdAndAuditDate(hotelId, auditDate)) {
@@ -57,8 +75,15 @@ public class NightAuditServiceImpl implements NightAuditService {
         // 2. Xác thực khách sạn qua HotelService
         Hotel hotel = hotelService.getEntityById(hotelId);
 
-        // 3. Ủy quyền xử lý No-Show sang BookingService (Domain Expert)
+        // 3. Ủy quyền xử lý No-Show sang BookingService (FIT) và GroupContractService (GIT quá hạn)
         int noShowCount = bookingService.processNoShowBookings(hotelId, auditDate);
+        if (groupContractService != null) {
+            try {
+                groupContractService.executeGroupNoShowNightAudit();
+            } catch (Exception ex) {
+                log.warn("Không thể quét No-Show hợp đồng đoàn trong Night Audit khách sạn {}: {}", hotelId, ex.getMessage());
+            }
+        }
 
         // 4. Đếm số lượng phòng có khách đang ở qua RoomInstanceService (SQL count index)
         int occupiedRooms = roomInstanceService.countOccupiedRooms(hotelId);
@@ -86,12 +111,24 @@ public class NightAuditServiceImpl implements NightAuditService {
                 .totalDailyRevenue(grandTotalRevenue)
                 .status("COMPLETED")
                 .executedBy(executedBy)
-                .executedAt(OffsetDateTime.now())
+                .executedAt(OffsetDateTime.now(VN_OFFSET))
                 .build();
 
         NightAudit savedAudit = nightAuditRepository.save(audit);
 
-        // 10. Tự động cuộn và đảm bảo chân trời tồn kho 365 ngày cho khách sạn
+        // 10. Tự động đóng sổ vĩnh viễn các Master Folio đã SETTLED và 100% phòng đã kết thúc lưu trú
+        if (masterFolioService != null) {
+            try {
+                int closedFolios = masterFolioService.closeSettledMasterFoliosForHotel(hotelId);
+                if (closedFolios > 0) {
+                    log.info("[NightAudit] Đã tự động đóng {} Master Folio đã SETTLED cho khách sạn {}", closedFolios, hotelId);
+                }
+            } catch (Exception ex) {
+                log.warn("Không thể tự động đóng Master Folio sau đối soát ca đêm cho khách sạn {}: {}", hotelId, ex.getMessage());
+            }
+        }
+
+        // 11. Tự động cuộn và đảm bảo chân trời tồn kho 365 ngày cho khách sạn
         try {
             roomAvailabilityGenerationService.rollHorizonForHotel(hotelId, 365);
         } catch (Exception ex) {
@@ -147,7 +184,7 @@ public class NightAuditServiceImpl implements NightAuditService {
                 .totalDailyRoomRevenue(totalRoomRevenue)
                 .totalDailyServiceRevenue(totalServiceRevenue)
                 .totalDailyRevenue(grandTotalRevenue)
-                .auditTimestamp(OffsetDateTime.now())
+                .auditTimestamp(OffsetDateTime.now(VN_OFFSET))
                 .status("PREVIEW")
                 .build();
     }

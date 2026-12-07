@@ -9,6 +9,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlot;
+import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomInstanceRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomSlotRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.service.impl.RoomSlotServiceImpl;
 
@@ -25,6 +26,9 @@ class RoomSlotServiceImplTest {
     @Mock
     RoomSlotRepository roomSlotRepository;
 
+    @Mock
+    RoomInstanceRepository roomInstanceRepository;
+
     @InjectMocks
     RoomSlotServiceImpl roomSlotService;
 
@@ -32,6 +36,7 @@ class RoomSlotServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        org.springframework.test.util.ReflectionTestUtils.setField(roomSlotService, "roomInstanceRepository", roomInstanceRepository);
         sampleRoom = RoomInstance.builder()
                 .id(101)
                 .roomNumber("101")
@@ -287,5 +292,62 @@ class RoomSlotServiceImplTest {
 
         boolean blocked = roomSlotService.hasBlockingSlotForCheckIn(101, d1, checkOut, 55L);
         assertThat(blocked).isTrue();
+    }
+
+    @Test
+    @DisplayName("markSlotsDirty - Check-out đúng ngày trả phòng (today == checkOut) phải tạo slot DIRTY cho ngày today và giữ OCCUPIED hôm qua")
+    void markSlotsDirty_CheckoutOnCheckOutDate_CreatesDirtySlotForToday() {
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        LocalDate today = LocalDate.now();
+
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today)).thenReturn(Optional.empty());
+        when(roomInstanceRepository.findById(101)).thenReturn(Optional.of(sampleRoom));
+
+        roomSlotService.markSlotsDirty(101, yesterday, today);
+
+        verify(roomSlotRepository, never()).findByRoomInstanceIdAndSlotDate(101, yesterday);
+        verify(roomSlotRepository).save(argThat(slot ->
+                slot.getSlotDate().equals(today)
+                        && "DIRTY".equals(slot.getStatus())
+                        && slot.getBookingRoomId() == null
+        ));
+    }
+
+    @Test
+    @DisplayName("markSlotsDirty - Check-out đúng ngày trả phòng không ghi đè slot RESERVED của khách kế tiếp check-in hôm nay")
+    void markSlotsDirty_CheckoutOnCheckOutDate_DoesNotOverwriteNextReservedSlotToday() {
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        LocalDate today = LocalDate.now();
+        RoomSlot nextGuestSlot = RoomSlot.builder()
+                .id(88L)
+                .roomInstance(sampleRoom)
+                .slotDate(today)
+                .status("RESERVED")
+                .bookingRoomId(999L)
+                .build();
+
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today)).thenReturn(Optional.of(nextGuestSlot));
+
+        roomSlotService.markSlotsDirty(101, yesterday, today);
+
+        assertThat(nextGuestSlot.getStatus()).isEqualTo("RESERVED");
+        assertThat(nextGuestSlot.getBookingRoomId()).isEqualTo(999L);
+        verify(roomSlotRepository, never()).save(any(RoomSlot.class));
+    }
+
+    @Test
+    @DisplayName("updateTodaySlotStatus - Tạo slot mới cho hôm nay khi sparse data chưa có bản ghi với CLEANING/DIRTY")
+    void updateTodaySlotStatus_CreatesSlotWhenMissingForDirtyOrCleaning() {
+        LocalDate today = LocalDate.now();
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today)).thenReturn(Optional.empty());
+        when(roomInstanceRepository.findById(101)).thenReturn(Optional.of(sampleRoom));
+
+        roomSlotService.updateTodaySlotStatus(101, "CLEANING");
+
+        verify(roomSlotRepository).save(argThat(slot ->
+                slot.getSlotDate().equals(today)
+                        && "CLEANING".equals(slot.getStatus())
+                        && slot.getBookingRoomId() == null
+        ));
     }
 }

@@ -1,3 +1,5 @@
+import type { EinvoiceStatus, InvoiceStatus } from './finance.types';
+
 export type MasterFolioStatus = 'OPEN' | 'LOCKED_FOR_SETTLEMENT' | 'SETTLED' | 'CLOSED';
 
 export type ChargeCategory =
@@ -99,6 +101,7 @@ export interface MasterFolioResponse {
   folioNumber: string;
   contractId: number;
   contractNumber?: string;
+  contractStatus?: string;
   hotelId: number;
   hotelName?: string;
   companyId: number;
@@ -117,6 +120,11 @@ export interface MasterFolioResponse {
   status: MasterFolioStatus;
   closedAt?: string;
   createdAt?: string;
+  b2bInvoiceId?: number;
+  b2bInvoiceNumber?: string;
+  b2bInvoiceStatus?: InvoiceStatus;
+  b2bEinvoiceStatus?: EinvoiceStatus;
+  b2bInvoiceDetailCount?: number;
   routingRules: BillingRoutingRuleResponse[];
   debits: MasterFolioLineItemDto[];
   subFolios: SubFolioSummaryDto[];

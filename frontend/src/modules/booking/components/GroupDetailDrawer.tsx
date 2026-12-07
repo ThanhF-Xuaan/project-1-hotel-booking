@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -16,6 +16,8 @@ import {
   ExternalLink,
   KeyRound,
   LogOut,
+  UserX,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   GroupContractResponse,
@@ -23,6 +25,7 @@ import type {
 } from '../types/groupBooking.types';
 import { groupBookingService } from '../services/groupBooking.service';
 import { ConfirmModal } from '../../../core/components/ui/ConfirmModal';
+import { ToastContainer, type ToastMessage } from '../../../core/components/ui/Toast';
 import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 import { RoomingListImportModal } from './RoomingListImportModal';
 import { CancelGroupContractModal } from './CancelGroupContractModal';
@@ -34,6 +37,7 @@ interface GroupDetailDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onRefresh: () => Promise<void>;
+  onNotify?: (type: 'success' | 'error', message: string, title?: string) => void;
 }
 
 export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
@@ -41,6 +45,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   isOpen,
   onClose,
   onRefresh,
+  onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'INFO' | 'BLOCKS'>('INFO');
   const [roomBlocks, setRoomBlocks] = useState<GroupRoomBlockResponse[]>([]);
@@ -62,10 +67,28 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   const [showNoShowModal, setShowNoShowModal] = useState(false);
   const [noShowReason, setNoShowReason] = useState('Đoàn không đến nhận phòng theo lịch hẹn');
   const [isSubmittingNoShow, setIsSubmittingNoShow] = useState(false);
+  const [noShowError, setNoShowError] = useState<string | null>(null);
 
   // Cut-off Release confirm modal
   const [releaseBlockId, setReleaseBlockId] = useState<number | null>(null);
   const [isReleasing, setIsReleasing] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [fallbackToasts, setFallbackToasts] = useState<ToastMessage[]>([]);
+
+  const notify = useCallback(
+    (type: 'success' | 'error', message: string, title?: string) => {
+      if (onNotify) {
+        onNotify(type, message, title);
+        return;
+      }
+      setFallbackToasts((prev) => [...prev, { id: Date.now() + Math.random(), type, title, message }]);
+    },
+    [onNotify]
+  );
+
+  const dismissFallbackToast = useCallback((id: number) => {
+    setFallbackToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
   const [isMasterFolioOpen, setIsMasterFolioOpen] = useState(false);
   const [isRoomingListOpen, setIsRoomingListOpen] = useState(false);
   const [isGroupCheckInOpen, setIsGroupCheckInOpen] = useState(false);
@@ -149,8 +172,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
       ? Math.min(100, Math.round((contract.depositPaidAmount / contract.depositAmount) * 100))
       : 0;
 
+  const nowDate = new Date();
+  const isDepositExpired = contract.depositDueDate
+    ? new Date(contract.depositDueDate) < nowDate
+    : false;
   const isCutoffPassed = contract.cutoffDate
-    ? new Date(contract.cutoffDate) < new Date()
+    ? new Date(contract.cutoffDate) < nowDate
     : false;
 
   const handleCreateVnPayStaff = async () => {
@@ -209,7 +236,11 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         transactionReference: transactionRef.trim(),
         notes: depositNotes.trim() || undefined,
       });
-      alert('Xác nhận đặt cọc 50% thành công! Hệ thống đã kích hoạt Room Block DEFINITE và tạo MasterFolio.');
+      notify(
+        'success',
+        'Hệ thống đã kích hoạt Room Block DEFINITE và tạo Master Folio.',
+        'Xác nhận đặt cọc 50% thành công'
+      );
       await onRefresh();
       setTransactionRef('');
     } catch (err: unknown) {
@@ -224,24 +255,32 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
   };
 
   const handleReleaseBlock = (blockId: number) => {
+    setReleaseError(null);
     setReleaseBlockId(blockId);
   };
 
   const handleConfirmReleaseBlock = async () => {
     if (!releaseBlockId || !contract?.id) return;
+    setReleaseError(null);
     try {
       setIsReleasing(true);
       await groupBookingService.releaseCutoff(contract.id, releaseBlockId);
       const updated = await groupBookingService.getRoomBlocks(contract.id);
       setRoomBlocks(updated.result || []);
-      await onRefresh();
       setReleaseBlockId(null);
+      await onRefresh();
+      notify(
+        'success',
+        'Các phòng chưa gán đã được giải phóng về lại quỹ phòng bán công khai.',
+        'Giải phóng quỹ phòng thành công'
+      );
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
         (err as { message?: string })?.message ||
         'Lỗi khi giải phóng phòng';
-      alert(msg);
+      setReleaseError(msg);
+      notify('error', msg, 'Không thể giải phóng phòng');
     } finally {
       setIsReleasing(false);
     }
@@ -249,19 +288,29 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
 
   const handleConfirmNoShow = async () => {
     if (!contract?.id) return;
+    if (!noShowReason.trim()) {
+      setNoShowError('Vui lòng nhập lý do ghi nhận No-Show trước khi xác nhận.');
+      return;
+    }
+    setNoShowError(null);
     try {
       setIsSubmittingNoShow(true);
-      await groupBookingService.markNoShow(contract.id, noShowReason);
-      alert('Đã ghi nhận khách đoàn vắng mặt (No-Show)! Hệ thống đã thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA.');
+      await groupBookingService.markNoShow(contract.id, noShowReason.trim());
       setShowNoShowModal(false);
       await onRefresh();
       onClose();
+      notify(
+        'success',
+        `Hợp đồng ${contract.contractNumber} đã thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA.`,
+        'Đã ghi nhận khách đoàn vắng mặt (No-Show)'
+      );
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
         (err as { message?: string })?.message ||
         'Lỗi khi đánh dấu No-Show khách đoàn';
-      alert(msg);
+      setNoShowError(msg);
+      notify('error', msg, 'Không thể ghi nhận No-Show');
     } finally {
       setIsSubmittingNoShow(false);
     }
@@ -278,13 +327,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                 {contract.contractNumber}
               </span>
               <span
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg uppercase ${contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED'
+                className={`px-2.5 py-1 text-xs font-bold rounded-lg uppercase whitespace-nowrap ${contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED'
                   ? 'bg-green-500/20 text-green-400 border border-green-500/30'
                   : contract.status === 'TENTATIVE'
                     ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                     : contract.status === 'IN_HOUSE'
                       ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                      : 'bg-neutral-700 text-neutral-300'
+                      : contract.status === 'NO_SHOW'
+                        ? 'bg-neutral-800 text-neutral-100 border border-neutral-600'
+                        : contract.status === 'CANCELLED' || contract.status === 'CANCELLED_NO_DEPOSIT'
+                          ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                          : 'bg-neutral-700 text-neutral-300'
                   }`}
               >
                 {contract.status === 'DEPOSIT_PAID'
@@ -295,7 +348,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                       ? 'Đã nộp danh sách'
                       : contract.status === 'IN_HOUSE'
                         ? 'Đang lưu trú'
-                        : contract.status}
+                        : contract.status === 'NO_SHOW'
+                          ? 'Vắng mặt (No-Show)'
+                          : contract.status === 'SETTLED'
+                            ? 'Đã quyết toán'
+                            : contract.status === 'COMPLETED'
+                              ? 'Hoàn thành'
+                              : contract.status === 'CANCELLED_NO_DEPOSIT'
+                                ? 'Hủy (Quá hạn cọc)'
+                                : contract.status === 'CANCELLED'
+                                  ? 'Đã hủy'
+                                  : contract.status}
               </span>
             </div>
             <h2 className="text-xl font-black text-white mt-2 tracking-tight">
@@ -365,30 +428,82 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         <div className="flex-1 overflow-y-auto scrollbar-none p-6 space-y-6">
           {activeTab === 'INFO' ? (
             <div className="space-y-6">
-              {/* Alert: Cutoff status */}
+              {/* Alert: Deposit due / Cutoff status */}
               {contract.status === 'TENTATIVE' && (
                 <div
-                  className={`p-4 rounded-xl border flex items-start gap-3 ${isCutoffPassed
+                  className={`p-4 rounded-xl border flex items-start gap-3 ${isDepositExpired
                     ? 'bg-red-50 border-red-300 text-red-800'
                     : 'bg-amber-50 border-amber-300 text-amber-800'
                     }`}
                 >
-                  {isCutoffPassed ? (
+                  {isDepositExpired ? (
                     <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
                   ) : (
                     <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                   )}
                   <div>
                     <h4 className="text-xs font-black uppercase tracking-wider">
-                      {isCutoffPassed
-                        ? 'Cảnh báo: Đã quá hạn giữ chỗ 3 ngày!'
+                      {isDepositExpired
+                        ? 'Cảnh báo: Đã quá hạn giữ chỗ đặt cọc!'
                         : 'Lưu ý thời hạn đặt cọc 50% theo Điều 328 BLDS'}
                     </h4>
                     <p className="text-xs mt-1 leading-relaxed">
-                      Hạn chót đặt cọc: <strong>{contract.depositDueDate ? new Date(contract.depositDueDate).toLocaleDateString('vi-VN') : '3 ngày kể từ ngày tạo'}</strong>.
-                      {isCutoffPassed
-                        ? ' Hợp đồng chưa nhận được tiền cọc, vui lòng liên hệ khách hoặc hủy hợp đồng để trả phòng về Public Inventory.'
-                        : ' Vui lòng đôn đốc khách thanh toán cọc tối thiểu 50% để chuyển sang trạng thái DEFINITE.'}
+                      Hạn chót đặt cọc:{' '}
+                      <strong>
+                        {contract.depositDueDate
+                          ? new Date(contract.depositDueDate).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : '3 ngày kể từ ngày tạo'}
+                      </strong>
+                      {contract.cutoffDate && (
+                        <>
+                          {' '}· Hạn Cut-off danh sách phòng:{' '}
+                          <strong>
+                            {new Date(contract.cutoffDate).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </strong>
+                        </>
+                      )}
+                      .{' '}
+                      {isDepositExpired
+                        ? 'Hợp đồng chưa nhận được tiền cọc, vui lòng liên hệ khách hoặc hủy hợp đồng để trả phòng về Public Inventory.'
+                        : 'Vui lòng đôn đốc khách thanh toán cọc tối thiểu 50% để chuyển sang trạng thái DEPOSIT_PAID.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {contract.status === 'DEPOSIT_PAID' && isCutoffPassed && (
+                <div className="p-4 rounded-xl border bg-red-50 border-red-300 text-red-800 flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider">
+                      Cảnh báo: Đã qua mốc Cut-off Date chốt danh sách phòng!
+                    </h4>
+                    <p className="text-xs mt-1 leading-relaxed">
+                      Mốc Cut-off:{' '}
+                      <strong>
+                        {contract.cutoffDate
+                          ? new Date(contract.cutoffDate).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'N/A'}
+                      </strong>
+                      . Vui lòng hoàn tất import Rooming List hoặc giải phóng các phòng chưa sử dụng ở tab Room Blocks.
                     </p>
                   </div>
                 </div>
@@ -567,7 +682,12 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-neutral-100">
-                  <span className="text-neutral-500">Thuế GTGT / VAT ({contract.vatRate}%):</span>
+                  <span className="text-neutral-500">
+                    Thuế GTGT / VAT ({contract.vatRate}%
+                    {(Number(contract.vatRate) % 1 !== 0 || ![0, 5, 8, 10].includes(Number(contract.vatRate))) &&
+                      ' · TB nhiều mức theo đêm'}
+                    ):
+                  </span>
                   <span className="font-semibold text-neutral-800">
                     {Number(contract.vatAmount).toLocaleString('vi-VN')} đ
                   </span>
@@ -711,7 +831,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
             {(contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED') && (
               <button
                 type="button"
-                onClick={() => setShowNoShowModal(true)}
+                onClick={() => {
+                  setNoShowError(null);
+                  setShowNoShowModal(true);
+                }}
                 className="h-10 px-4 rounded-xl bg-neutral-900 hover:bg-black text-white font-bold text-xs uppercase transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs"
               >
                 <AlertTriangle className="w-4 h-4 text-amber-400" />
@@ -738,7 +861,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
             contractId: contract.id,
             contractNumber: contract.contractNumber,
             companyName: contract.companyName,
-            isPublic: false,
+            groupName: contract.groupName,
           }}
           onSuccess={async () => {
             setShowTieredCancelModal(false);
@@ -752,26 +875,48 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
       {contract && (
         <ConfirmModal
           isOpen={showNoShowModal}
-          onClose={() => setShowNoShowModal(false)}
+          onClose={() => {
+            setNoShowError(null);
+            setShowNoShowModal(false);
+          }}
           onConfirm={handleConfirmNoShow}
           title="Xác Nhận Khách Đoàn Vắng Mặt (No-Show)"
           description={`Bạn có chắc chắn muốn xác nhận No-Show cho hợp đồng ${contract.contractNumber}? Toàn bộ tiền cọc (${Number(contract.depositPaidAmount).toLocaleString('vi-VN')} đ) sẽ bị tịch thu theo Điều 328 BLDS 2015, toàn bộ phòng sẽ được giải phóng và hồ sơ tạm trú BCA sẽ bị rút khỏi hàng đợi.`}
           confirmText="Xác Nhận No-Show & Thu Cọc"
           cancelText="Đóng lại"
           variant="danger"
+          icon={<UserX className="w-6 h-6 text-red-600" />}
           isLoading={isSubmittingNoShow}
         >
-          <div>
-            <label className="block text-xs font-bold text-neutral-700 uppercase mb-1">
-              Lý do ghi nhận No-Show
-            </label>
-            <input
-              type="text"
-              value={noShowReason}
-              onChange={(e) => setNoShowReason(e.target.value)}
-              placeholder="VD: Quá 23:59 đêm check-in đoàn không đến..."
-              className="w-full h-10 px-3 border border-neutral-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-red-500 focus:outline-none"
-            />
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="group-noshow-reason"
+                className="block text-xs font-bold text-neutral-700 uppercase mb-1"
+              >
+                Lý do ghi nhận No-Show
+              </label>
+              <input
+                id="group-noshow-reason"
+                type="text"
+                value={noShowReason}
+                onChange={(e) => {
+                  setNoShowReason(e.target.value);
+                  if (noShowError) setNoShowError(null);
+                }}
+                placeholder="VD: Quá 23:59 đêm check-in đoàn không đến..."
+                className="w-full h-10 px-3 border border-neutral-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-red-500 focus:outline-none"
+              />
+            </div>
+            {noShowError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                <span>{noShowError}</span>
+              </div>
+            )}
           </div>
         </ConfirmModal>
       )}
@@ -779,7 +924,10 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
       {/* Modal Nhả Quỹ Phòng Cut-off (Áp dụng ConfirmModal biến thể warning) */}
       <ConfirmModal
         isOpen={releaseBlockId !== null}
-        onClose={() => setReleaseBlockId(null)}
+        onClose={() => {
+          setReleaseError(null);
+          setReleaseBlockId(null);
+        }}
         onConfirm={handleConfirmReleaseBlock}
         title="Giải Phóng Quỹ Phòng Cut-off"
         description="Bạn có chắc chắn muốn giải phóng các phòng chưa gán về lại quỹ phòng bán công khai (Public Inventory)? Thao tác này sẽ cập nhật số lượng phòng khả dụng của khách sạn ngay lập tức."
@@ -787,7 +935,17 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         cancelText="Hủy bỏ"
         variant="warning"
         isLoading={isReleasing}
-      />
+      >
+        {releaseError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <span>{releaseError}</span>
+          </div>
+        )}
+      </ConfirmModal>
       {/* Sổ Cái Master Folio Modal */}
       {contract && (
         <MasterFolioModal
@@ -833,6 +991,7 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
           }}
         />
       )}
+      {!onNotify && <ToastContainer toasts={fallbackToasts} onDismiss={dismissFallbackToast} />}
     </div>,
     document.body
   );

@@ -2,6 +2,8 @@ package vn.edu.utc.hotel_booking.modules.finance.dto.response;
 
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import vn.edu.utc.hotel_booking.modules.finance.entity.EinvoiceStatus;
+import vn.edu.utc.hotel_booking.modules.finance.entity.InvoiceStatus;
 import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioStatus;
 
 import java.math.BigDecimal;
@@ -21,6 +23,7 @@ public class MasterFolioResponse {
     String folioNumber;
     Long contractId;
     String contractNumber;
+    String contractStatus;
     Short hotelId;
     String hotelName;
     Long companyId;
@@ -44,6 +47,13 @@ public class MasterFolioResponse {
     MasterFolioStatus status;
     OffsetDateTime closedAt;
     OffsetDateTime createdAt;
+
+    // Tóm tắt Hóa đơn GTGT B2B gắn với Master Folio (nếu đã tạo)
+    Long b2bInvoiceId;
+    String b2bInvoiceNumber;
+    InvoiceStatus b2bInvoiceStatus;
+    EinvoiceStatus b2bEinvoiceStatus;
+    Integer b2bInvoiceDetailCount;
 
     @Builder.Default
     List<BillingRoutingRuleResponse> routingRules = new ArrayList<>();

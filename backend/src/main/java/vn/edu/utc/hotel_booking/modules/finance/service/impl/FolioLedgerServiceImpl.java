@@ -3,7 +3,9 @@ package vn.edu.utc.hotel_booking.modules.finance.service.impl;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
@@ -17,16 +19,17 @@ import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.FolioTransactionRepository;
+import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioItemAdjustmentRepository;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
+import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderDetail;
 import vn.edu.utc.hotel_booking.modules.operation.repository.NightAuditRepository;
+import vn.edu.utc.hotel_booking.modules.operation.repository.ServiceOrderDetailRepository;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 @Service
 @RequiredArgsConstructor
@@ -38,6 +41,14 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
     FolioTransactionRepository folioTransactionRepository;
     BookingLookupService bookingLookupService;
     NightAuditRepository nightAuditRepository;
+
+    @NonFinal
+    @Autowired(required = false)
+    MasterFolioItemAdjustmentRepository masterFolioItemAdjustmentRepository;
+
+    @NonFinal
+    @Autowired(required = false)
+    ServiceOrderDetailRepository serviceOrderDetailRepository;
 
     private static final java.time.ZoneOffset VN_OFFSET = java.time.ZoneOffset.ofHours(7);
 
@@ -287,46 +298,54 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
         Folio folio = folioOpt.get();
         List<FolioTransaction> transactions = folioTransactionRepository.findByFolioIdOrderByPostedAtAsc(folio.getId());
 
-        List<SettlementLineItemDto> lineItems = new ArrayList<>();
+        List<FolioTransaction> debitTxs = new ArrayList<>();
         List<PaymentResponse> paymentHistory = new ArrayList<>();
+        Map<String, BigDecimal> masterCoveredByKey = new HashMap<>();
+        List<FolioTransaction> unmatchedMasterCredits = new ArrayList<>();
+        Map<String, BigDecimal> voidedByKey = new HashMap<>();
 
-        BigDecimal totalRoomCharges = BigDecimal.ZERO;
-        BigDecimal totalSurcharges = BigDecimal.ZERO;
-        BigDecimal totalServiceCharges = BigDecimal.ZERO;
-        BigDecimal totalNoShowPenalty = BigDecimal.ZERO;
+        BigDecimal reverseTransferTotal = BigDecimal.ZERO;
+        BigDecimal rawMasterCovered = BigDecimal.ZERO;
+        BigDecimal totalCustomerPaid = BigDecimal.ZERO;
 
         for (FolioTransaction tx : transactions) {
             if ("DEBIT".equalsIgnoreCase(tx.getTransactionType())) {
-                SettlementLineItemDto lineItem = SettlementLineItemDto.builder()
-                        .lineType(tx.getCategory())
-                        .referenceId(tx.getSourceId())
-                        .description(tx.getDescription())
-                        .quantity(tx.getQuantity())
-                        .unitPrice(tx.getUnitPrice())
-                        .subtotal(tx.getSubtotal())
-                        .serviceFeeRate(tx.getServiceFeeRate())
-                        .serviceFeeAmount(tx.getServiceFeeAmount())
-                        .vatRate(tx.getVatRate())
-                        .vatAmount(tx.getVatAmount())
-                        .totalAmount(tx.getAmount())
-                        .paymentMethod(tx.getPaymentMethod())
-                        .build();
-
-                lineItems.add(lineItem);
-
-                if ("ROOM_RATE".equalsIgnoreCase(tx.getCategory())) {
-                    totalRoomCharges = totalRoomCharges.add(tx.getAmount());
-                } else if ("PENALTY".equalsIgnoreCase(tx.getCategory())) {
-                    totalNoShowPenalty = totalNoShowPenalty.add(tx.getAmount());
-                } else if ("SURCHARGE".equalsIgnoreCase(tx.getCategory()) || tx.getCategory().contains("CHECKIN") || tx.getCategory().contains("CHECKOUT")) {
-                    totalSurcharges = totalSurcharges.add(tx.getAmount());
-                } else {
-                    totalServiceCharges = totalServiceCharges.add(tx.getAmount());
-                }
-            } else if ("CREDIT".equalsIgnoreCase(tx.getTransactionType())) {
                 if (isInternalRoutingTransfer(tx)) {
+                    // Điều chuyển ngược từ Master về Sub-Folio: trừ khỏi phần Master bảo lãnh thay vì tạo dòng trùng
+                    BigDecimal amt = safePositive(tx.getAmount());
+                    reverseTransferTotal = reverseTransferTotal.add(amt);
+                    rawMasterCovered = rawMasterCovered.subtract(amt);
+                    String targetKey = resolveMasterTransferKey(tx);
+                    if (targetKey != null) {
+                        masterCoveredByKey.computeIfPresent(targetKey, (k, v) -> v.subtract(amt).max(BigDecimal.ZERO));
+                    }
                     continue;
                 }
+                debitTxs.add(tx);
+            } else if ("CREDIT".equalsIgnoreCase(tx.getTransactionType())) {
+                BigDecimal creditAmt = tx.getAmount() != null ? tx.getAmount() : BigDecimal.ZERO;
+                if (isInternalRoutingTransfer(tx)) {
+                    rawMasterCovered = rawMasterCovered.add(creditAmt);
+                    String targetKey = resolveMasterTransferKey(tx);
+                    if (targetKey != null) {
+                        masterCoveredByKey.merge(targetKey, creditAmt, BigDecimal::add);
+                    } else {
+                        unmatchedMasterCredits.add(tx);
+                    }
+                    continue;
+                }
+
+                if (("SERVICE_ORDER_VOID".equalsIgnoreCase(tx.getSourceType())
+                        || "BOOKING_CHARGE_VOID".equalsIgnoreCase(tx.getSourceType()))
+                        && tx.getSourceId() != null) {
+                    String voidPrefix = "SERVICE_ORDER_VOID".equalsIgnoreCase(tx.getSourceType())
+                            ? "SERVICE_ORDER:"
+                            : "BOOKING_CHARGE:";
+                    voidedByKey.merge(voidPrefix + tx.getSourceId(), creditAmt, BigDecimal::add);
+                    continue;
+                }
+
+                totalCustomerPaid = totalCustomerPaid.add(creditAmt);
                 PaymentMethod pm = PaymentMethod.CASH;
                 if (tx.getPaymentMethod() != null) {
                     try {
@@ -334,23 +353,151 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                     } catch (IllegalArgumentException ignored) {}
                 }
 
-                PaymentResponse pResp = PaymentResponse.builder()
+                paymentHistory.add(PaymentResponse.builder()
                         .paymentMethod(pm)
                         .paymentPurpose(PaymentPurpose.FULL_PAYMENT)
                         .transactionReference(tx.getDescription())
-                        .totalAmount(tx.getAmount())
+                        .totalAmount(creditAmt)
                         .status(PaymentStatus.SUCCESS)
                         .paidAt(tx.getPostedAt())
-                        .build();
-
-                paymentHistory.add(pResp);
+                        .build());
             }
         }
 
-        BigDecimal grandTotal = folio.getTotalDebits();
-        BigDecimal totalPaid = folio.getTotalCredits();
-        BigDecimal balanceDue = folio.getBalance().compareTo(BigDecimal.ZERO) > 0 ? folio.getBalance() : BigDecimal.ZERO;
-        BigDecimal netOverpaymentAmount = folio.getBalance().compareTo(BigDecimal.ZERO) < 0 ? folio.getBalance().abs() : BigDecimal.ZERO;
+        BigDecimal totalRoomCharges = BigDecimal.ZERO;
+        BigDecimal totalSurcharges = BigDecimal.ZERO;
+        BigDecimal totalServiceCharges = BigDecimal.ZERO;
+        BigDecimal totalNoShowPenalty = BigDecimal.ZERO;
+
+        int lineCount = debitTxs.size();
+        BigDecimal[] lineTotals = new BigDecimal[lineCount];
+        BigDecimal[] lineVoided = new BigDecimal[lineCount];
+        BigDecimal[] lineMasterCovered = new BigDecimal[lineCount];
+        BigDecimal[] linePaid = new BigDecimal[lineCount];
+
+        for (int i = 0; i < lineCount; i++) {
+            FolioTransaction tx = debitTxs.get(i);
+            BigDecimal lineTotal = safePositive(tx.getAmount());
+            lineTotals[i] = lineTotal;
+            String key = buildTransactionSourceKey(tx.getSourceType(), tx.getSourceId());
+
+            BigDecimal voidAmt = consumeMappedAmount(voidedByKey, key, lineTotal);
+            lineVoided[i] = voidAmt;
+
+            BigDecimal maxMasterCap = lineTotal.subtract(voidAmt).max(BigDecimal.ZERO);
+            BigDecimal masterAmt = consumeMappedAmount(masterCoveredByKey, key, maxMasterCap);
+            lineMasterCovered[i] = masterAmt;
+            linePaid[i] = BigDecimal.ZERO;
+        }
+
+        // Fallback matching theo mô tả nếu có khoản điều chuyển nội bộ chưa xác định qua sourceId
+        for (FolioTransaction creditTx : unmatchedMasterCredits) {
+            BigDecimal creditRemaining = safePositive(creditTx.getAmount());
+            if (creditRemaining.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            String needle = extractTransferDescriptionNeedle(creditTx.getDescription());
+            if (needle.isEmpty()) {
+                continue;
+            }
+            String lowerNeedle = needle.toLowerCase(Locale.ROOT);
+            for (int i = 0; i < lineCount && creditRemaining.compareTo(BigDecimal.ZERO) > 0; i++) {
+                String debitDesc = debitTxs.get(i).getDescription() != null
+                        ? debitTxs.get(i).getDescription().toLowerCase(Locale.ROOT)
+                        : "";
+                if (!debitDesc.contains(lowerNeedle)) {
+                    continue;
+                }
+                BigDecimal uncovered = lineTotals[i].subtract(lineVoided[i]).subtract(lineMasterCovered[i]).max(BigDecimal.ZERO);
+                if (uncovered.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                BigDecimal alloc = creditRemaining.min(uncovered);
+                lineMasterCovered[i] = lineMasterCovered[i].add(alloc);
+                creditRemaining = creditRemaining.subtract(alloc);
+            }
+        }
+
+        // Phân bổ tiền khách đã thanh toán trực tiếp: ưu tiên đơn POS thanh toán ngay (CASH/VNPAY/CREDIT_CARD), sau đó FIFO
+        BigDecimal remainingCustomerCredit = totalCustomerPaid.max(BigDecimal.ZERO);
+        for (int pass = 0; pass < 2 && remainingCustomerCredit.compareTo(BigDecimal.ZERO) > 0; pass++) {
+            for (int i = 0; i < lineCount && remainingCustomerCredit.compareTo(BigDecimal.ZERO) > 0; i++) {
+                boolean isDirectMethod = isDirectCustomerPaymentMethod(debitTxs.get(i).getPaymentMethod());
+                if ((pass == 0 && !isDirectMethod) || (pass == 1 && isDirectMethod)) {
+                    continue;
+                }
+                BigDecimal uncovered = lineTotals[i]
+                        .subtract(lineVoided[i])
+                        .subtract(lineMasterCovered[i])
+                        .subtract(linePaid[i])
+                        .max(BigDecimal.ZERO);
+                if (uncovered.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                BigDecimal alloc = remainingCustomerCredit.min(uncovered);
+                linePaid[i] = linePaid[i].add(alloc);
+                remainingCustomerCredit = remainingCustomerCredit.subtract(alloc);
+            }
+        }
+
+        List<SettlementLineItemDto> lineItems = new ArrayList<>();
+        for (int i = 0; i < lineCount; i++) {
+            FolioTransaction tx = debitTxs.get(i);
+            BigDecimal lineTotal = lineTotals[i];
+            BigDecimal voidAmt = lineVoided[i];
+            BigDecimal masterAmt = lineMasterCovered[i];
+            BigDecimal paidAmt = linePaid[i];
+            BigDecimal remainingAmt = lineTotal
+                    .subtract(voidAmt)
+                    .subtract(masterAmt)
+                    .subtract(paidAmt)
+                    .max(BigDecimal.ZERO);
+
+            String settlementStatus = resolveLineSettlementStatus(lineTotal, voidAmt, masterAmt, paidAmt, remainingAmt);
+            String paymentStatus = ("PAID".equals(settlementStatus) || "MASTER".equals(settlementStatus) || "PARTIAL_MASTER_PAID".equals(settlementStatus))
+                    ? "PAID"
+                    : "UNPAID";
+
+            lineItems.add(SettlementLineItemDto.builder()
+                    .lineType(tx.getCategory())
+                    .referenceId(tx.getSourceId())
+                    .description(tx.getDescription())
+                    .quantity(tx.getQuantity())
+                    .unitPrice(tx.getUnitPrice())
+                    .subtotal(tx.getSubtotal())
+                    .serviceFeeRate(tx.getServiceFeeRate())
+                    .serviceFeeAmount(tx.getServiceFeeAmount())
+                    .vatRate(tx.getVatRate())
+                    .vatAmount(tx.getVatAmount())
+                    .totalAmount(lineTotal)
+                    .paymentMethod(tx.getPaymentMethod())
+                    .paymentStatus(paymentStatus)
+                    .masterCoveredAmount(masterAmt)
+                    .paidAmount(paidAmt)
+                    .remainingAmount(remainingAmt)
+                    .settlementStatus(settlementStatus)
+                    .build());
+
+            if ("ROOM_RATE".equalsIgnoreCase(tx.getCategory())) {
+                totalRoomCharges = totalRoomCharges.add(lineTotal);
+            } else if ("PENALTY".equalsIgnoreCase(tx.getCategory())) {
+                totalNoShowPenalty = totalNoShowPenalty.add(lineTotal);
+            } else if ("SURCHARGE".equalsIgnoreCase(tx.getCategory()) || tx.getCategory().contains("CHECKIN") || tx.getCategory().contains("CHECKOUT")) {
+                totalSurcharges = totalSurcharges.add(lineTotal);
+            } else {
+                totalServiceCharges = totalServiceCharges.add(lineTotal);
+            }
+        }
+
+        BigDecimal rawTotalDebits = folio.getTotalDebits() != null ? folio.getTotalDebits() : BigDecimal.ZERO;
+        BigDecimal rawTotalCredits = folio.getTotalCredits() != null ? folio.getTotalCredits() : BigDecimal.ZERO;
+        BigDecimal grandTotal = rawTotalDebits.subtract(reverseTransferTotal).max(BigDecimal.ZERO);
+        BigDecimal totalPaid = rawTotalCredits.subtract(reverseTransferTotal).max(BigDecimal.ZERO);
+        BigDecimal masterCoveredAmount = rawMasterCovered.max(BigDecimal.ZERO);
+        BigDecimal customerPaidAmount = totalCustomerPaid.max(BigDecimal.ZERO);
+        BigDecimal folioBalance = folio.getBalance() != null ? folio.getBalance() : grandTotal.subtract(totalPaid);
+        BigDecimal balanceDue = folioBalance.compareTo(BigDecimal.ZERO) > 0 ? folioBalance : BigDecimal.ZERO;
+        BigDecimal netOverpaymentAmount = folioBalance.compareTo(BigDecimal.ZERO) < 0 ? folioBalance.abs() : BigDecimal.ZERO;
         boolean canCheckOut = balanceDue.compareTo(BigDecimal.ZERO) <= 0;
 
         String roomNumber = bookingRoom.getRoomInstance() != null ? bookingRoom.getRoomInstance().getRoomNumber() : "N/A";
@@ -372,12 +519,134 @@ public class FolioLedgerServiceImpl implements FolioLedgerService {
                 .totalServiceCharges(totalServiceCharges)
                 .grandTotal(grandTotal)
                 .totalPaid(totalPaid)
+                .masterCoveredAmount(masterCoveredAmount)
+                .customerPaidAmount(customerPaidAmount)
                 .balanceDue(balanceDue)
                 .netOverpaymentAmount(netOverpaymentAmount)
                 .canCheckOut(canCheckOut)
                 .lineItems(lineItems)
                 .paymentHistory(paymentHistory)
                 .build();
+    }
+
+    private String resolveMasterTransferKey(FolioTransaction tx) {
+        if (tx == null || tx.getSourceId() == null) {
+            return null;
+        }
+        String srcType = tx.getSourceType() != null ? tx.getSourceType().toUpperCase(Locale.ROOT) : "";
+        Long srcId = tx.getSourceId();
+        if ("DAILY_RATE".equals(srcType) || "MASTER_ROUTING_DEFAULT".equals(srcType)) {
+            return "DAILY_RATE:" + srcId;
+        }
+        if ("MASTER_CAP_ROUTING".equals(srcType)) {
+            return resolveServiceOrderKeyFromDetailId(srcId);
+        }
+        if ("MASTER_ROUTING".equals(srcType) && masterFolioItemAdjustmentRepository != null) {
+            Optional<MasterFolioItemAdjustment> adjOpt = masterFolioItemAdjustmentRepository.findById(srcId);
+            if (adjOpt.isPresent()) {
+                MasterFolioItemAdjustment adj = adjOpt.get();
+                if (adj.getReferenceId() == null || adj.getItemType() == null) {
+                    return null;
+                }
+                String itemType = adj.getItemType().toUpperCase(Locale.ROOT);
+                if ("DAILY_RATE".equals(itemType) || "BOOKING_CHARGE".equals(itemType)) {
+                    return itemType + ":" + adj.getReferenceId();
+                }
+                if ("SERVICE_ORDER_DETAIL".equals(itemType)) {
+                    return resolveServiceOrderKeyFromDetailId(adj.getReferenceId());
+                }
+            }
+        }
+        return null;
+    }
+
+    private String resolveServiceOrderKeyFromDetailId(Long detailId) {
+        if (detailId == null || serviceOrderDetailRepository == null) {
+            return null;
+        }
+        return serviceOrderDetailRepository.findById(detailId)
+                .map(ServiceOrderDetail::getServiceOrder)
+                .map(so -> so.getId() != null ? "SERVICE_ORDER:" + so.getId() : null)
+                .orElse(null);
+    }
+
+    private String buildTransactionSourceKey(String sourceType, Long sourceId) {
+        if (sourceType == null || sourceId == null) {
+            return null;
+        }
+        return sourceType.toUpperCase(Locale.ROOT) + ":" + sourceId;
+    }
+
+    private BigDecimal consumeMappedAmount(Map<String, BigDecimal> map, String key, BigDecimal cap) {
+        if (key == null || cap == null || cap.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal available = map.get(key);
+        if (available == null || available.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal used = available.min(cap);
+        BigDecimal left = available.subtract(used);
+        if (left.compareTo(BigDecimal.ZERO) > 0) {
+            map.put(key, left);
+        } else {
+            map.remove(key);
+        }
+        return used;
+    }
+
+    private String extractTransferDescriptionNeedle(String desc) {
+        if (desc == null || desc.isBlank()) {
+            return "";
+        }
+        String trimmed = desc.trim();
+        int colonIdx = trimmed.indexOf(": ");
+        String candidate = colonIdx >= 0 ? trimmed.substring(colonIdx + 2).trim() : trimmed;
+        return candidate.replace(" [Vượt hạn mức đoàn]", "").trim();
+    }
+
+    private boolean isDirectCustomerPaymentMethod(String paymentMethod) {
+        if (paymentMethod == null || paymentMethod.isBlank()) {
+            return false;
+        }
+        return !"POST_TO_ROOM".equalsIgnoreCase(paymentMethod)
+                && !"INTERNAL_TRANSFER".equalsIgnoreCase(paymentMethod);
+    }
+
+    private String resolveLineSettlementStatus(
+            BigDecimal total,
+            BigDecimal voided,
+            BigDecimal masterCovered,
+            BigDecimal paid,
+            BigDecimal remaining
+    ) {
+        if (total.compareTo(BigDecimal.ZERO) > 0 && voided.compareTo(total) >= 0) {
+            return "VOIDED";
+        }
+        boolean hasMaster = masterCovered.compareTo(BigDecimal.ZERO) > 0;
+        boolean hasPaid = paid.compareTo(BigDecimal.ZERO) > 0;
+        boolean hasRemaining = remaining.compareTo(BigDecimal.ZERO) > 0;
+
+        if (hasMaster && !hasRemaining && !hasPaid) {
+            return "MASTER";
+        }
+        if (hasMaster && !hasRemaining && hasPaid) {
+            return "PARTIAL_MASTER_PAID";
+        }
+        if (hasMaster && hasRemaining) {
+            return "PARTIAL_MASTER";
+        }
+        if (hasPaid && !hasRemaining) {
+            return "PAID";
+        }
+        if (hasPaid && hasRemaining) {
+            return "PARTIAL_PAID";
+        }
+        return "UNPAID";
+    }
+
+    private BigDecimal safePositive(BigDecimal value) {
+        return value != null && value.compareTo(BigDecimal.ZERO) > 0 ? value : BigDecimal.ZERO;
     }
 
     @Override

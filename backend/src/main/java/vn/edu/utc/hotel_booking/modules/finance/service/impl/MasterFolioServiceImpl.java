@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.*;
@@ -23,6 +24,7 @@ import vn.edu.utc.hotel_booking.modules.finance.dto.response.MasterFolioTransact
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.SubFolioSummaryDto;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.repository.BillingRoutingRuleRepository;
+import vn.edu.utc.hotel_booking.modules.finance.repository.InvoiceRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioItemAdjustmentRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioRepository;
 import vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioTransactionRepository;
@@ -35,6 +37,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.response.ServiceOrderRespo
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentMethod;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType;
+import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderStatus;
 import vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent;
 import vn.edu.utc.hotel_booking.modules.operation.event.RoomServiceOrderPostedEvent;
 import vn.edu.utc.hotel_booking.modules.operation.service.ServiceOrderService;
@@ -62,6 +65,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
     FolioLedgerService folioLedgerService;
     GroupContractRepository groupContractRepository;
     NightAuditRepository nightAuditRepository;
+    InvoiceRepository invoiceRepository;
     vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService financeCashLedgerService;
 
     @Override
@@ -412,6 +416,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         String ledgerType = request.getAdjustedTarget() == RoutingTarget.MASTER ? "DEBIT" : "CREDIT";
         String ledgerCategory = request.getChargeCategory() != null ? request.getChargeCategory().name() : "ADJUSTMENT";
         String ledgerPrefix = request.getAdjustedTarget() == RoutingTarget.MASTER ? "Điều chuyển vào Master Folio: " : "Điều chuyển về Sub-Folio: ";
+        RoutingItemBreakdown breakdown = resolveRoutingItemBreakdown(masterFolio, bookingRoom, request);
         recordTransactionIdempotent(
                 masterFolio,
                 ledgerType,
@@ -419,13 +424,13 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                 "MASTER_ROUTING",
                 adjustment.getId(),
                 ledgerPrefix + request.getItemDescription(),
-                1,
-                request.getAmount(),
-                request.getAmount(),
-                BigDecimal.ZERO,
-                BigDecimal.ZERO,
-                BigDecimal.ZERO,
-                BigDecimal.ZERO,
+                breakdown.quantity(),
+                breakdown.unitPrice(),
+                breakdown.subtotal(),
+                breakdown.serviceFeeRate(),
+                breakdown.serviceFeeAmount(),
+                breakdown.vatRate(),
+                breakdown.vatAmount(),
                 request.getAmount(),
                 "INTERNAL_TRANSFER",
                 request.getItemType() + ":" + request.getReferenceId(),
@@ -566,7 +571,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                     event.subtotal(),
                     event.serviceFeeRate(),
                     event.serviceFeeAmount(),
-                    BigDecimal.ZERO,
+                    event.effectiveVatRate(),
                     event.vatAmount(),
                     event.totalAmount(),
                     event.paymentMethod() != null ? event.paymentMethod().name() : "POST_TO_MASTER",
@@ -593,7 +598,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                     event.subtotal(),
                     event.serviceFeeRate(),
                     event.serviceFeeAmount(),
-                    BigDecimal.ZERO,
+                    event.effectiveVatRate(),
                     event.vatAmount(),
                     event.totalAmount(),
                     event.paymentMethod() != null ? event.paymentMethod().name() : "POST_TO_MASTER",
@@ -701,8 +706,34 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         MasterFolioStatus oldStatus = masterFolio.getStatus();
         MasterFolioStatus newStatus = request.getStatus();
 
+        if (newStatus == MasterFolioStatus.CLOSED && oldStatus != MasterFolioStatus.CLOSED) {
+            assertBusinessDateOpen(masterFolio);
+            buildMasterFolioResponse(masterFolio);
+            BigDecimal currentBalance = masterFolio.getBalance() != null ? masterFolio.getBalance() : BigDecimal.ZERO;
+            if (currentBalance.compareTo(BigDecimal.ZERO) > 0) {
+                throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                        "Không thể đóng sổ vĩnh viễn (CLOSED): Master Folio còn dư nợ "
+                                + String.format("%,.0f", currentBalance) + " đ chưa quyết toán.");
+            }
+            if (currentBalance.compareTo(BigDecimal.ZERO) < 0) {
+                throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                        "Không thể đóng sổ vĩnh viễn (CLOSED): Master Folio còn khoản tiền cọc chờ hoàn trả "
+                                + String.format("%,.0f", currentBalance.abs()) + " đ cho doanh nghiệp. Vui lòng duyệt hoàn tiền trước.");
+            }
+            GroupContract contract = masterFolio.getContract();
+            boolean terminatedContract = contract != null && (
+                    contract.getStatus() == GroupContractStatus.CANCELLED
+                            || contract.getStatus() == GroupContractStatus.CANCELLED_NO_DEPOSIT
+                            || contract.getStatus() == GroupContractStatus.NO_SHOW
+            );
+            if (!terminatedContract && contract != null && hasUnfinishedRooms(contract.getId())) {
+                throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                        "Chỉ được đóng sổ vĩnh viễn (CLOSED) sau khi 100% phòng của đoàn đã kết thúc lưu trú (CHECKED_OUT/NO_SHOW/CANCELLED).");
+            }
+        }
+
         masterFolio.setStatus(newStatus);
-        if (newStatus == MasterFolioStatus.CLOSED) {
+        if (newStatus == MasterFolioStatus.CLOSED && masterFolio.getClosedAt() == null) {
             masterFolio.setClosedAt(OffsetDateTime.now());
         }
 
@@ -741,9 +772,11 @@ public class MasterFolioServiceImpl implements MasterFolioService {
 
         List<Booking> bookings = bookingLookupService.getBookingsByContractId(masterFolio.getContract().getId());
 
+        boolean isReadOnlyTx = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
         List<MasterFolioLineItemDto> masterDebits = new ArrayList<>();
         List<SubFolioSummaryDto> subFolios = new ArrayList<>();
         Map<Long, SubFolioSummaryDto.SubFolioSummaryDtoBuilder> subFolioBuilders = new LinkedHashMap<>();
+        Map<Long, BookingRoomStatus> roomStatusById = new HashMap<>();
         Map<Long, BigDecimal> roomCoveredMap = new HashMap<>();
         Map<Long, BigDecimal> roomPersonalDebitMap = new HashMap<>();
         Map<Long, List<MasterFolioLineItemDto>> roomPersonalItemsMap = new HashMap<>();
@@ -956,6 +989,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                             }
 
                             if (br.getId() != null) {
+                                roomStatusById.put(br.getId(), br.getStatus());
                                 subFolioBuilders.put(br.getId(), SubFolioSummaryDto.builder()
                                         .bookingId(booking.getId())
                                         .bookingNumber(booking.getBookingNumber())
@@ -976,10 +1010,10 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                 List<ServiceOrderResponse> orders = serviceOrderService.getOrdersByBookingId(booking.getId());
                 if (orders != null) {
                     for (ServiceOrderResponse order : orders) {
-                        if (order.getPaymentMethod() != null && order.getPaymentMethod() != ServiceOrderPaymentMethod.POST_TO_ROOM) {
+                        if (order.getStatus() == ServiceOrderStatus.CANCELLED) {
                             continue;
                         }
-                        if (order.getPaymentStatus() == ServiceOrderPaymentStatus.PAID) {
+                        if (order.getPaymentMethod() != null && order.getPaymentMethod() != ServiceOrderPaymentMethod.POST_TO_ROOM) {
                             continue;
                         }
 
@@ -1048,8 +1082,13 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                                         roomCoveredMap.merge(targetRoomId, mTotal, BigDecimal::add);
                                     }
 
-                                    // Đồng bộ bút toán tách hạn mức vào sổ cái Master Folio & Sub-Folio phòng khi chưa điều chuyển thủ công
-                                    if (isRoomBoundOrder && !alloc.isManuallyAdjusted() && item.getId() != null) {
+                                    // Đồng bộ bút toán tách hạn mức vào sổ cái Master Folio & Sub-Folio phòng khi chưa điều chuyển thủ công,
+                                    // không ở transaction readOnly, và phòng chưa Check-out / Cancelled / No-Show
+                                    BookingRoomStatus targetRoomStatus = targetRoomId != null ? roomStatusById.get(targetRoomId) : null;
+                                    boolean roomStillOpenForSync = targetRoomStatus != BookingRoomStatus.CHECKED_OUT
+                                            && targetRoomStatus != BookingRoomStatus.CANCELLED
+                                            && targetRoomStatus != BookingRoomStatus.NO_SHOW;
+                                    if (!isReadOnlyTx && isRoomBoundOrder && !alloc.isManuallyAdjusted() && item.getId() != null && roomStillOpenForSync) {
                                         syncMasterCapAllocationToLedgers(
                                                 masterFolio,
                                                 booking.getId(),
@@ -1143,6 +1182,9 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                     ? masterFolio.getContract().getGroupName()
                     : "Đoàn hội nghị";
             for (ServiceOrderResponse order : contractOrders) {
+                if (order.getStatus() == ServiceOrderStatus.CANCELLED) {
+                    continue;
+                }
                 if (order.getPaymentMethod() != ServiceOrderPaymentMethod.POST_TO_MASTER) {
                     continue;
                 }
@@ -1203,20 +1245,20 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         BigDecimal totalPaid = masterFolio.getTotalPaid() != null ? masterFolio.getTotalPaid() : depositCredited;
         BigDecimal balance = calculatedTotal.subtract(totalPaid);
 
-        if (!frozenMasterFolio) {
-            // Cap nhat cache tren MasterFolio entity khi so cai chua dong
+        if (frozenMasterFolio) {
+            totalSubtotal = masterFolio.getSubtotalAmount() != null ? masterFolio.getSubtotalAmount() : totalSubtotal;
+            totalServiceFee = masterFolio.getServiceFeeAmount() != null ? masterFolio.getServiceFeeAmount() : totalServiceFee;
+            totalVat = masterFolio.getTotalVatAmount() != null ? masterFolio.getTotalVatAmount() : totalVat;
+            calculatedTotal = masterFolio.getTotalAmount() != null ? masterFolio.getTotalAmount() : calculatedTotal;
+            balance = masterFolio.getBalance() != null ? masterFolio.getBalance() : balance;
+        } else if (!isReadOnlyTx) {
+            // Cap nhat cache tren MasterFolio entity khi so cai chua dong và không ở transaction readOnly
             masterFolio.setSubtotalAmount(totalSubtotal);
             masterFolio.setServiceFeeAmount(totalServiceFee);
             masterFolio.setTotalVatAmount(totalVat);
             masterFolio.setTotalAmount(calculatedTotal);
             masterFolio.setBalance(balance);
             masterFolioRepository.save(masterFolio);
-        } else {
-            totalSubtotal = masterFolio.getSubtotalAmount() != null ? masterFolio.getSubtotalAmount() : totalSubtotal;
-            totalServiceFee = masterFolio.getServiceFeeAmount() != null ? masterFolio.getServiceFeeAmount() : totalServiceFee;
-            totalVat = masterFolio.getTotalVatAmount() != null ? masterFolio.getTotalVatAmount() : totalVat;
-            calculatedTotal = masterFolio.getTotalAmount() != null ? masterFolio.getTotalAmount() : calculatedTotal;
-            balance = masterFolio.getBalance() != null ? masterFolio.getBalance() : balance;
         }
 
         List<MasterFolioTransactionDto> transactionDtos = masterFolioTransactionRepository != null && masterFolio.getId() != null
@@ -1243,11 +1285,20 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                         .toList()
                 : List.of();
 
+        Invoice b2bInvoice = null;
+        if (invoiceRepository != null && masterFolio.getId() != null) {
+            List<Invoice> invs = invoiceRepository.findByMasterFolioId(masterFolio.getId());
+            if (invs != null && !invs.isEmpty()) {
+                b2bInvoice = invs.get(0);
+            }
+        }
+
         return MasterFolioResponse.builder()
                 .id(masterFolio.getId())
                 .folioNumber(masterFolio.getFolioNumber())
                 .contractId(masterFolio.getContract() != null ? masterFolio.getContract().getId() : null)
                 .contractNumber(masterFolio.getContract() != null ? masterFolio.getContract().getContractNumber() : null)
+                .contractStatus(cStatus != null ? cStatus.name() : null)
                 .hotelId(masterFolio.getHotel() != null ? masterFolio.getHotel().getId() : null)
                 .hotelName(masterFolio.getHotel() != null ? masterFolio.getHotel().getName() : null)
                 .companyId(masterFolio.getCompany() != null ? masterFolio.getCompany().getId() : null)
@@ -1266,6 +1317,11 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                 .status(masterFolio.getStatus())
                 .closedAt(masterFolio.getClosedAt())
                 .createdAt(masterFolio.getCreatedAt())
+                .b2bInvoiceId(b2bInvoice != null ? b2bInvoice.getId() : null)
+                .b2bInvoiceNumber(b2bInvoice != null ? b2bInvoice.getInvoiceNumber() : null)
+                .b2bInvoiceStatus(b2bInvoice != null ? b2bInvoice.getStatus() : null)
+                .b2bEinvoiceStatus(b2bInvoice != null ? b2bInvoice.getEinvoiceStatus() : null)
+                .b2bInvoiceDetailCount(b2bInvoice != null && b2bInvoice.getDetails() != null ? b2bInvoice.getDetails().size() : null)
                 .routingRules(ruleResponses)
                 .debits(masterDebits)
                 .subFolios(subFolios)
@@ -1322,6 +1378,131 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         masterFolioTransactionRepository.save(tx);
     }
 
+    private record RoutingItemBreakdown(
+            int quantity,
+            BigDecimal unitPrice,
+            BigDecimal subtotal,
+            BigDecimal serviceFeeRate,
+            BigDecimal serviceFeeAmount,
+            BigDecimal vatRate,
+            BigDecimal vatAmount
+    ) {}
+
+    private RoutingItemBreakdown resolveRoutingItemBreakdown(
+            MasterFolio masterFolio,
+            BookingRoom bookingRoom,
+            MasterFolioAdjustmentRequest request
+    ) {
+        BigDecimal targetTotal = request.getAmount() != null ? request.getAmount() : BigDecimal.ZERO;
+        RoutingItemBreakdown fallback = new RoutingItemBreakdown(
+                1, targetTotal, targetTotal, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO
+        );
+        if (request.getReferenceId() == null || request.getItemType() == null) {
+            return fallback;
+        }
+        String type = request.getItemType().trim().toUpperCase();
+        Long refId = request.getReferenceId();
+
+        if ("BOOKING_CHARGE".equals(type) && bookingRoom != null && bookingRoom.getCharges() != null) {
+            for (BookingCharge charge : bookingRoom.getCharges()) {
+                if (refId.equals(charge.getId())) {
+                    return scaleRoutingBreakdown(
+                            charge.getQuantity() != null ? charge.getQuantity() : 1,
+                            charge.getUnitPrice(),
+                            charge.getSubtotal(),
+                            charge.getServiceFeeRate(),
+                            charge.getServiceFeeAmount(),
+                            charge.getVatRate(),
+                            charge.getVatAmount(),
+                            charge.getTotalAmount(),
+                            targetTotal
+                    );
+                }
+            }
+        }
+
+        if ("SERVICE_ORDER_DETAIL".equals(type) && serviceOrderService != null) {
+            Long bookingId = (bookingRoom != null && bookingRoom.getBookingDetail() != null && bookingRoom.getBookingDetail().getBooking() != null)
+                    ? bookingRoom.getBookingDetail().getBooking().getId()
+                    : null;
+            List<ServiceOrderResponse> candidates = new ArrayList<>();
+            if (bookingId != null) {
+                List<ServiceOrderResponse> bOrders = serviceOrderService.getOrdersByBookingId(bookingId);
+                if (bOrders != null) candidates.addAll(bOrders);
+            }
+            if (masterFolio != null && masterFolio.getContract() != null && masterFolio.getContract().getId() != null) {
+                List<ServiceOrderResponse> cOrders = serviceOrderService.getOrdersByContractId(masterFolio.getContract().getId());
+                if (cOrders != null) candidates.addAll(cOrders);
+            }
+            for (ServiceOrderResponse order : candidates) {
+                if (order.getDetails() == null) continue;
+                for (ServiceOrderDetailResponse detail : order.getDetails()) {
+                    if (refId.equals(detail.getId())) {
+                        return scaleRoutingBreakdown(
+                                detail.getQuantity() != null ? detail.getQuantity() : 1,
+                                detail.getUnitPrice(),
+                                detail.getSubtotal(),
+                                detail.getServiceFeeRate(),
+                                detail.getServiceFeeAmount(),
+                                detail.getVatRate(),
+                                detail.getVatAmount(),
+                                detail.getTotalAmount(),
+                                targetTotal
+                        );
+                    }
+                }
+            }
+        }
+
+        if ("ROOM_RATE".equals(type) && bookingRoom != null && bookingRoom.getDailyRates() != null) {
+            BigDecimal feeRate = (bookingRoom.getBookingDetail() != null
+                    && bookingRoom.getBookingDetail().getBooking() != null
+                    && bookingRoom.getBookingDetail().getBooking().getServiceFeeRate() != null)
+                    ? bookingRoom.getBookingDetail().getBooking().getServiceFeeRate()
+                    : BigDecimal.ZERO;
+            for (BookingDailyRate dr : bookingRoom.getDailyRates()) {
+                if (refId.equals(dr.getId())) {
+                    BigDecimal sub = dr.getNetPrice() != null ? dr.getNetPrice() : BigDecimal.ZERO;
+                    BigDecimal fee = sub.multiply(feeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    BigDecimal taxable = sub.add(fee);
+                    BigDecimal vRate = dr.getVatPercent() != null ? dr.getVatPercent() : BigDecimal.ZERO;
+                    BigDecimal vat = taxable.multiply(vRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    BigDecimal origTotal = taxable.add(vat);
+                    return scaleRoutingBreakdown(1, sub, sub, feeRate, fee, vRate, vat, origTotal, targetTotal);
+                }
+            }
+        }
+
+        return fallback;
+    }
+
+    private RoutingItemBreakdown scaleRoutingBreakdown(
+            int qty,
+            BigDecimal unitPrice,
+            BigDecimal origSub,
+            BigDecimal feeRate,
+            BigDecimal origFee,
+            BigDecimal vatRate,
+            BigDecimal origVat,
+            BigDecimal origTotal,
+            BigDecimal targetTotal
+    ) {
+        BigDecimal safeFeeRate = feeRate != null ? feeRate : BigDecimal.ZERO;
+        BigDecimal safeVatRate = vatRate != null ? vatRate : BigDecimal.ZERO;
+        BigDecimal safeUnit = unitPrice != null ? unitPrice : targetTotal;
+        BigDecimal safeOrigTotal = origTotal != null ? origTotal : BigDecimal.ZERO;
+        if (safeOrigTotal.compareTo(BigDecimal.ZERO) <= 0 || safeOrigTotal.compareTo(targetTotal) == 0) {
+            BigDecimal safeFee = origFee != null ? origFee : BigDecimal.ZERO;
+            BigDecimal safeVat = origVat != null ? origVat : BigDecimal.ZERO;
+            BigDecimal safeSub = origSub != null ? origSub : targetTotal.subtract(safeFee).subtract(safeVat);
+            return new RoutingItemBreakdown(qty, safeUnit, safeSub, safeFeeRate, safeFee, safeVatRate, safeVat);
+        }
+        BigDecimal scaledFee = BillingAllowanceSupport.scaleAmount(targetTotal, safeOrigTotal, origFee);
+        BigDecimal scaledVat = BillingAllowanceSupport.scaleAmount(targetTotal, safeOrigTotal, origVat);
+        BigDecimal scaledSub = targetTotal.subtract(scaledFee).subtract(scaledVat);
+        return new RoutingItemBreakdown(qty, safeUnit, scaledSub, safeFeeRate, scaledFee, safeVatRate, scaledVat);
+    }
+
     private void syncMasterCapAllocationToLedgers(
             MasterFolio masterFolio,
             Long bookingId,
@@ -1334,10 +1515,23 @@ public class MasterFolioServiceImpl implements MasterFolioService {
             BigDecimal masterTotal,
             String orderNumber
     ) {
-        if (masterFolio == null || masterFolio.getId() == null || masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                || masterFolio == null || masterFolio.getId() == null
+                || masterFolio.getStatus() == MasterFolioStatus.CLOSED) {
             return;
         }
         try {
+            if (masterFolioTransactionRepository != null && item.getId() != null) {
+                Optional<MasterFolioTransaction> existingCapTx = masterFolioTransactionRepository
+                        .findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(
+                                masterFolio.getId(), "DEBIT", "MASTER_CAP_ROUTING", item.getId());
+                if (existingCapTx.isPresent()
+                        && existingCapTx.get().getAmount() != null
+                        && masterTotal != null
+                        && existingCapTx.get().getAmount().compareTo(masterTotal) == 0) {
+                    return;
+                }
+            }
             recordTransactionIdempotent(
                     masterFolio,
                     "DEBIT",
@@ -1358,8 +1552,14 @@ public class MasterFolioServiceImpl implements MasterFolioService {
                     "SYSTEM"
             );
             if (folioLedgerService != null && bookingId != null && bookingRoomId != null) {
-                Folio subFolio = folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId);
-                if (subFolio != null) {
+                // Kiểm tra trước trạng thái Sub-Folio và Night Audit để không kích hoạt RuntimeException
+                // làm đánh dấu rollbackOnly trên transaction hiện tại
+                Optional<Folio> existingSubOpt = folioLedgerService.findFolioByBookingRoomId(bookingRoomId);
+                if (existingSubOpt.isPresent() && existingSubOpt.get().getStatus() == FolioStatus.CLOSED) {
+                    return;
+                }
+                Folio subFolio = existingSubOpt.orElseGet(() -> folioLedgerService.getOrCreateFolio(bookingId, bookingRoomId));
+                if (subFolio != null && subFolio.getStatus() != FolioStatus.CLOSED && !isNightAuditLockedForSubFolio(subFolio)) {
                     folioLedgerService.postCredit(
                             subFolio.getId(),
                             "ROUTING_TRANSFER",
@@ -1375,6 +1575,14 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         } catch (Exception e) {
             log.warn("Không thể đồng bộ phân bổ hạn mức Master Folio cho detail {}: {}", item.getId(), e.getMessage());
         }
+    }
+
+    private boolean isNightAuditLockedForSubFolio(Folio subFolio) {
+        if (nightAuditRepository == null || subFolio == null || subFolio.getHotel() == null || subFolio.getHotel().getId() == null) {
+            return false;
+        }
+        LocalDate businessDate = LocalDate.now(java.time.ZoneOffset.ofHours(7));
+        return nightAuditRepository.existsByHotelIdAndAuditDate(subFolio.getHotel().getId(), businessDate);
     }
 
     private ChargeCategory resolveChargeCategory(String itemName, String itemType) {
@@ -1474,21 +1682,258 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         mf.setServiceFeeAmount(BigDecimal.ZERO);
         mf.setTotalVatAmount(BigDecimal.ZERO);
         mf.setTotalAmount(penalty);
-        mf.setBalance(BigDecimal.ZERO);
-        mf.setStatus(MasterFolioStatus.CLOSED);
-        mf.setClosedAt(OffsetDateTime.now());
-        masterFolioRepository.save(mf);
 
-        auditLogService.recordLog(
-                null,
-                "MASTER_FOLIO_TERMINATION_CLOSE",
-                "MASTER_FOLIO",
-                String.valueOf(mf.getId()),
-                null,
-                "Đóng Master Folio do chấm dứt hợp đồng. Phạt cọc: " + penalty + ", Hoàn cọc: " + refund,
-                safeActor,
-                "MasterFolioService"
-        );
+        if (refund.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal currentPaid = mf.getTotalPaid() != null
+                    ? mf.getTotalPaid()
+                    : (mf.getDepositCredited() != null ? mf.getDepositCredited() : BigDecimal.ZERO);
+            mf.setBalance(penalty.subtract(currentPaid));
+            mf.setStatus(MasterFolioStatus.LOCKED_FOR_SETTLEMENT);
+            mf.setClosedAt(null);
+            masterFolioRepository.save(mf);
+
+            auditLogService.recordLog(
+                    null,
+                    "MASTER_FOLIO_TERMINATION_LOCKED",
+                    "MASTER_FOLIO",
+                    String.valueOf(mf.getId()),
+                    null,
+                    "Khóa Master Folio chờ Kế toán duyệt chi hoàn cọc do chấm dứt hợp đồng. Phạt cọc: "
+                            + penalty + ", Hoàn cọc chờ chi: " + refund,
+                    safeActor,
+                    "MasterFolioService"
+            );
+        } else {
+            mf.setBalance(BigDecimal.ZERO);
+            mf.setStatus(MasterFolioStatus.CLOSED);
+            mf.setClosedAt(OffsetDateTime.now());
+            masterFolioRepository.save(mf);
+
+            auditLogService.recordLog(
+                    null,
+                    "MASTER_FOLIO_TERMINATION_CLOSE",
+                    "MASTER_FOLIO",
+                    String.valueOf(mf.getId()),
+                    null,
+                    "Đóng Master Folio do chấm dứt hợp đồng (không phát sinh hoàn cọc). Phạt cọc: " + penalty,
+                    safeActor,
+                    "MasterFolioService"
+            );
+        }
+    }
+
+    @Override
+    @Transactional
+    public void syncContractAndAutoCloseIfEligible(Long contractId) {
+        if (contractId == null) {
+            return;
+        }
+        masterFolioRepository.findByContractId(contractId).ifPresent(mf -> {
+            tryMarkGroupContractCompleted(mf);
+            boolean balanceCleared = mf.getBalance() == null || mf.getBalance().compareTo(BigDecimal.ZERO) <= 0;
+            if (mf.getStatus() == MasterFolioStatus.SETTLED
+                    && balanceCleared
+                    && areAllContractRoomsDone(contractId)
+                    && hasB2bInvoiceCreatedOrIssued(mf.getId())) {
+                mf.setStatus(MasterFolioStatus.CLOSED);
+                if (mf.getClosedAt() == null) {
+                    mf.setClosedAt(OffsetDateTime.now());
+                }
+                masterFolioRepository.save(mf);
+                auditLogService.recordLog(
+                        null,
+                        "MASTER_FOLIO_AUTO_CLOSE",
+                        "MASTER_FOLIO",
+                        String.valueOf(mf.getId()),
+                        MasterFolioStatus.SETTLED.name(),
+                        MasterFolioStatus.CLOSED.name(),
+                        staffUsernameOrSystem("SYSTEM"),
+                        "MasterFolioService"
+                );
+            }
+        });
+    }
+
+    @Override
+    @Transactional
+    public int closeSettledMasterFoliosForHotel(Short hotelId) {
+        if (hotelId == null) {
+            return 0;
+        }
+        List<MasterFolio> settledFolios = masterFolioRepository.findByHotelIdAndStatus(hotelId, MasterFolioStatus.SETTLED);
+        if (settledFolios == null || settledFolios.isEmpty()) {
+            return 0;
+        }
+        int closedCount = 0;
+        for (MasterFolio mf : settledFolios) {
+            if (mf.getContract() == null || mf.getContract().getId() == null) {
+                continue;
+            }
+            Long contractId = mf.getContract().getId();
+            boolean balanceCleared = mf.getBalance() == null || mf.getBalance().compareTo(BigDecimal.ZERO) == 0;
+            if (balanceCleared && areAllContractRoomsDone(contractId) && hasB2bInvoiceCreatedOrIssued(mf.getId())) {
+                tryMarkGroupContractCompleted(mf);
+                mf.setStatus(MasterFolioStatus.CLOSED);
+                if (mf.getClosedAt() == null) {
+                    mf.setClosedAt(OffsetDateTime.now());
+                }
+                masterFolioRepository.save(mf);
+                auditLogService.recordLog(
+                        null,
+                        "MASTER_FOLIO_NIGHT_AUDIT_CLOSE",
+                        "MASTER_FOLIO",
+                        String.valueOf(mf.getId()),
+                        MasterFolioStatus.SETTLED.name(),
+                        MasterFolioStatus.CLOSED.name(),
+                        "SYSTEM_NIGHT_AUDIT",
+                        "NightAuditService"
+                );
+                closedCount++;
+            }
+        }
+        return closedCount;
+    }
+
+    @Override
+    @Transactional
+    public void syncRefundSettledOnContract(Long contractId, String paymentMethod, String referenceCode) {
+        if (contractId == null || masterFolioTransactionRepository == null) {
+            return;
+        }
+        masterFolioRepository.findByContractId(contractId).ifPresent(mf -> {
+            Optional<MasterFolioTransaction> txOpt = masterFolioTransactionRepository
+                    .findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(
+                            mf.getId(),
+                            "DEBIT",
+                            "CONTRACT_TERMINATION_REFUND",
+                            contractId
+                    );
+            BigDecimal settledRefundAmount = BigDecimal.ZERO;
+            String resolvedMethod = (paymentMethod != null && !paymentMethod.isBlank())
+                    ? paymentMethod.trim().toUpperCase()
+                    : "BANK_TRANSFER";
+
+            if (txOpt.isPresent()) {
+                MasterFolioTransaction tx = txOpt.get();
+                settledRefundAmount = tx.getAmount() != null ? tx.getAmount() : BigDecimal.ZERO;
+                tx.setPaymentMethod(resolvedMethod);
+                if (referenceCode != null && !referenceCode.isBlank()) {
+                    tx.setReferenceCode(referenceCode.trim());
+                }
+                masterFolioTransactionRepository.save(tx);
+            } else if (mf.getContract() != null && mf.getContract().getRefundAmount() != null) {
+                settledRefundAmount = mf.getContract().getRefundAmount();
+            }
+
+            if (settledRefundAmount.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal currentPaid = mf.getTotalPaid() != null
+                        ? mf.getTotalPaid()
+                        : (mf.getDepositCredited() != null ? mf.getDepositCredited() : BigDecimal.ZERO);
+                BigDecimal updatedPaid = currentPaid.subtract(settledRefundAmount);
+                if (updatedPaid.compareTo(BigDecimal.ZERO) < 0) {
+                    updatedPaid = BigDecimal.ZERO;
+                }
+                BigDecimal totalAmt = mf.getTotalAmount() != null ? mf.getTotalAmount() : BigDecimal.ZERO;
+                mf.setTotalPaid(updatedPaid);
+                mf.setBalance(totalAmt.subtract(updatedPaid));
+            } else if (mf.getBalance() == null || mf.getBalance().compareTo(BigDecimal.ZERO) < 0) {
+                mf.setBalance(BigDecimal.ZERO);
+            }
+
+            boolean closedNow = false;
+            if (mf.getStatus() != MasterFolioStatus.CLOSED
+                    && (mf.getBalance() == null || mf.getBalance().compareTo(BigDecimal.ZERO) <= 0)) {
+                mf.setStatus(MasterFolioStatus.CLOSED);
+                if (mf.getClosedAt() == null) {
+                    mf.setClosedAt(OffsetDateTime.now());
+                }
+                closedNow = true;
+            }
+            masterFolioRepository.save(mf);
+
+            auditLogService.recordLog(
+                    null,
+                    "MASTER_FOLIO_REFUND_SETTLED",
+                    "MASTER_FOLIO",
+                    String.valueOf(mf.getId()),
+                    "REFUND_PENDING",
+                    resolvedMethod + (referenceCode != null ? (" (" + referenceCode + ")") : ""),
+                    staffUsernameOrSystem("FINANCE"),
+                    "MasterFolioService"
+            );
+            if (closedNow) {
+                auditLogService.recordLog(
+                        null,
+                        "MASTER_FOLIO_TERMINATION_CLOSE",
+                        "MASTER_FOLIO",
+                        String.valueOf(mf.getId()),
+                        MasterFolioStatus.LOCKED_FOR_SETTLEMENT.name(),
+                        MasterFolioStatus.CLOSED.name(),
+                        staffUsernameOrSystem("FINANCE"),
+                        "MasterFolioService"
+                );
+            }
+        });
+    }
+
+    private boolean hasB2bInvoiceCreatedOrIssued(Long masterFolioId) {
+        if (invoiceRepository == null || masterFolioId == null) {
+            return false;
+        }
+        List<Invoice> invoices = invoiceRepository.findByMasterFolioId(masterFolioId);
+        if (invoices == null || invoices.isEmpty()) {
+            return false;
+        }
+        return invoices.stream().anyMatch(inv ->
+                inv.getStatus() != InvoiceStatus.CANCELLED
+                        && (inv.getEinvoiceStatus() == EinvoiceStatus.DRAFT_XML
+                        || inv.getEinvoiceStatus() == EinvoiceStatus.ISSUED
+                        || inv.getStatus() == InvoiceStatus.PAID
+                        || inv.getStatus() == InvoiceStatus.ISSUED));
+    }
+
+    private boolean hasUnfinishedRooms(Long contractId) {
+        List<Booking> bookings = bookingLookupService.getBookingsByContractId(contractId);
+        if (bookings == null || bookings.isEmpty()) {
+            return false;
+        }
+        for (Booking b : bookings) {
+            if (b.getBookingDetails() == null) continue;
+            for (BookingDetail d : b.getBookingDetails()) {
+                if (d.getBookingRooms() == null) continue;
+                for (BookingRoom br : d.getBookingRooms()) {
+                    if (br.getStatus() != BookingRoomStatus.CHECKED_OUT
+                            && br.getStatus() != BookingRoomStatus.NO_SHOW
+                            && br.getStatus() != BookingRoomStatus.CANCELLED) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean areAllContractRoomsDone(Long contractId) {
+        List<Booking> bookings = bookingLookupService.getBookingsByContractId(contractId);
+        if (bookings == null || bookings.isEmpty()) {
+            return false;
+        }
+        boolean hasAnyRoom = false;
+        for (Booking b : bookings) {
+            if (b.getBookingDetails() == null) continue;
+            for (BookingDetail d : b.getBookingDetails()) {
+                if (d.getBookingRooms() == null) continue;
+                for (BookingRoom br : d.getBookingRooms()) {
+                    hasAnyRoom = true;
+                    if (br.getStatus() != BookingRoomStatus.CHECKED_OUT
+                            && br.getStatus() != BookingRoomStatus.NO_SHOW
+                            && br.getStatus() != BookingRoomStatus.CANCELLED) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return hasAnyRoom;
     }
 
     private void tryMarkGroupContractCompleted(MasterFolio masterFolio) {
@@ -1502,28 +1947,7 @@ public class MasterFolioServiceImpl implements MasterFolioService {
         if (contract.getStatus() != GroupContractStatus.IN_HOUSE && contract.getStatus() != GroupContractStatus.SETTLED) {
             return;
         }
-        List<Booking> bookings = bookingLookupService.getBookingsByContractId(contract.getId());
-        if (bookings == null || bookings.isEmpty()) {
-            return;
-        }
-        boolean hasAnyRoom = false;
-        boolean allDone = true;
-        for (Booking b : bookings) {
-            if (b.getBookingDetails() == null) continue;
-            for (BookingDetail d : b.getBookingDetails()) {
-                if (d.getBookingRooms() == null) continue;
-                for (BookingRoom br : d.getBookingRooms()) {
-                    hasAnyRoom = true;
-                    if (br.getStatus() != BookingRoomStatus.CHECKED_OUT
-                            && br.getStatus() != BookingRoomStatus.NO_SHOW
-                            && br.getStatus() != BookingRoomStatus.CANCELLED) {
-                        allDone = false;
-                        break;
-                    }
-                }
-            }
-        }
-        if (hasAnyRoom && allDone) {
+        if (areAllContractRoomsDone(contract.getId())) {
             contract.setStatus(GroupContractStatus.COMPLETED);
             groupContractRepository.save(contract);
         }

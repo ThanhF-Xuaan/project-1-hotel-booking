@@ -39,6 +39,13 @@ public class CheckoutSettlementResponse {
     @Builder.Default
     BigDecimal netOverpaymentAmount = BigDecimal.ZERO;
 
+    // Tách bạch phần Master Folio bảo lãnh/chuyển về công ty và phần khách cá nhân trực tiếp trả
+    @Builder.Default
+    BigDecimal masterCoveredAmount = BigDecimal.ZERO;
+
+    @Builder.Default
+    BigDecimal customerPaidAmount = BigDecimal.ZERO;
+
     // Chi tiết từng dòng chi phí
     @Builder.Default
     List<SettlementLineItemDto> lineItems = new ArrayList<>();

@@ -5,8 +5,10 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractQuoteRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomingListConfirmRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractQuoteResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListImportResultResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListPreviewResponse;
@@ -17,6 +19,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 public interface GroupContractService {
+
+    GroupContractQuoteResponse quoteContract(GroupContractQuoteRequest request);
 
     GroupContractResponse createContract(GroupContractCreateRequest request, Integer currentStaffId);
 
@@ -33,17 +37,6 @@ public interface GroupContractService {
     GroupContractResponse cancelContract(Long id, GroupContractCancelRequest request, String executedBy);
 
     vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewCancelContract(Long id);
-
-    vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewPublicCancelContract(String contractNumber);
-
-    default vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse previewPublicCancelContract(
-            String contractNumber,
-            String taxCodeOrPhone
-    ) {
-        return previewPublicCancelContract(contractNumber);
-    }
-
-    GroupContractResponse cancelPublicContract(String contractNumber, GroupContractCancelRequest request);
 
     GroupContractResponse markNoShow(Long id, String reason, String executedBy);
 

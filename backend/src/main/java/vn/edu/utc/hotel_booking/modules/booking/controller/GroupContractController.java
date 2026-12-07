@@ -13,13 +13,16 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.utc.hotel_booking.common.annotation.Auditable;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.common.util.SecurityUtils;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractQuoteRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractQuoteResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import org.springframework.web.multipart.MultipartFile;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomingListConfirmRequest;
@@ -55,6 +58,15 @@ public class GroupContractController {
     PaymentService paymentService;
     PaymentRepository paymentRepository;
     FinanceMapper financeMapper;
+
+    @PostMapping("/quote")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN')")
+    @Operation(summary = "Tính báo giá hợp đồng khách đoàn theo từng hạng phòng và từng đêm lưu trú (hỗ trợ giao thoa VAT)")
+    public ApiResponse<GroupContractQuoteResponse> quoteContract(
+            @Valid @RequestBody GroupContractQuoteRequest request
+    ) {
+        return ApiResponse.success("Báo giá hợp đồng đặt phòng đoàn", groupContractService.quoteContract(request));
+    }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -223,6 +235,12 @@ public class GroupContractController {
         return ApiResponse.success("Gán phòng hàng loạt cho đoàn thành công", groupContractService.batchAssignRooms(id, request));
     }
 
+    @Auditable(
+            actionType = "GROUP_CHECK_IN",
+            entityName = "GROUP_CONTRACT",
+            entityId = "#id.toString()",
+            description = "'Check-in toàn đoàn cho Hợp đồng ID ' + #id"
+    )
     @PostMapping("/{id}/check-in")
     @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN')")
     @Operation(summary = "Thực hiện Check-in toàn đoàn (Bulk Check-in) kèm kiểm tra điều kiện phòng, sparse RoomSlot, cọc và pháp lý BCA")
@@ -243,6 +261,12 @@ public class GroupContractController {
         return ApiResponse.success("Lấy thông tin chuẩn bị Check-out toàn đoàn thành công", groupContractService.previewCheckOut(id));
     }
 
+    @Auditable(
+            actionType = "GROUP_CHECK_OUT",
+            entityName = "GROUP_CONTRACT",
+            entityId = "#id.toString()",
+            description = "'Check-out toàn đoàn cho Hợp đồng ID ' + #id"
+    )
     @PostMapping("/{id}/check-out")
     @PreAuthorize("hasAnyRole('ROLE_RECEPTIONIST', 'ROLE_PROPERTY_MANAGER', 'ROLE_CHAIN_ADMIN')")
     @Operation(summary = "Thực hiện Check-out toàn đoàn kèm xử lý phụ thu trả phòng muộn (MASTER/SUB_FOLIO/WAIVE) và đối soát Sub-Folio")

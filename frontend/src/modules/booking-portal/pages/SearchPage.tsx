@@ -622,17 +622,24 @@ export const SearchPage: React.FC = () => {
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
             <button
               onClick={() => setIsAdvisorOpen(true)}
-              className="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl transition-colors flex items-center gap-1.5 border border-red-200 shadow-2xs cursor-pointer"
+              className="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl transition-colors flex items-center gap-1.5 border border-red-200 shadow-2xs cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-4 h-4 fill-red-500 text-red-600" />
+              <Sparkles className="w-4 h-4 fill-red-500 text-red-600 shrink-0" />
               Trợ lý AI Tìm Phòng
             </button>
             <button
               onClick={() => navigate('/portal/my-bookings')}
-              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5"
+              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <FileSearch className="w-4 h-4" />
+              <FileSearch className="w-4 h-4 shrink-0" />
               Tra cứu đơn đặt phòng
+            </button>
+            <button
+              onClick={() => navigate('/portal/group-lookup')}
+              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 border border-neutral-200 cursor-pointer whitespace-nowrap"
+            >
+              <Building2 className="w-4 h-4 shrink-0 text-red-600" />
+              Tra cứu hợp đồng đoàn
             </button>
           </div>
         </div>

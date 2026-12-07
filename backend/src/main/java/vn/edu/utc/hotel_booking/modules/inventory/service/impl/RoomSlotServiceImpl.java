@@ -138,12 +138,16 @@ public class RoomSlotServiceImpl implements RoomSlotService {
             return;
         }
         LocalDate today = LocalDate.now();
+        boolean todayHandled = false;
         LocalDate cur = checkIn;
         while (cur.isBefore(checkOut)) {
             if (cur.isBefore(today)) {
                 // Giữ nguyên lịch sử lưu trú (OCCUPIED) cho các đêm đã qua
                 cur = cur.plusDays(1);
                 continue;
+            }
+            if (cur.isEqual(today)) {
+                todayHandled = true;
             }
             Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, cur);
             if (optSlot.isPresent()) {
@@ -157,8 +161,28 @@ public class RoomSlotServiceImpl implements RoomSlotService {
                 slot.setBookingRoomId(null);
                 slot.setReservedAt(null);
                 roomSlotRepository.save(slot);
+            } else if (cur.isEqual(today)) {
+                createTodayOperationalSlot(roomInstanceId, today, "DIRTY");
             }
             cur = cur.plusDays(1);
+        }
+
+        // Check-out đúng ngày trả phòng (today >= checkOut) hoặc check-out sau kỳ [checkIn, checkOut):
+        // ngày today chính là ngày trả phòng phát sinh trạng thái DIRTY (nếu không đè lên đặt chỗ kế tiếp trong ngày)
+        if (!todayHandled && !today.isBefore(checkIn)) {
+            Optional<RoomSlot> todaySlotOpt = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, today);
+            if (todaySlotOpt.isPresent()) {
+                RoomSlot todaySlot = todaySlotOpt.get();
+                String existingStatus = todaySlot.getStatus() != null ? todaySlot.getStatus().trim().toUpperCase() : "";
+                if ("READY".equals(existingStatus) || "DIRTY".equals(existingStatus) || "CLEANING".equals(existingStatus)) {
+                    todaySlot.setStatus("DIRTY");
+                    todaySlot.setBookingRoomId(null);
+                    todaySlot.setReservedAt(null);
+                    roomSlotRepository.save(todaySlot);
+                }
+            } else {
+                createTodayOperationalSlot(roomInstanceId, today, "DIRTY");
+            }
         }
     }
 
@@ -168,22 +192,53 @@ public class RoomSlotServiceImpl implements RoomSlotService {
         if (roomInstanceId == null || status == null) {
             return;
         }
+        String normalized = status.trim().toUpperCase();
         LocalDate today = LocalDate.now();
-        roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, today).ifPresent(slot -> {
-            if (vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlotStatus.READY.name().equalsIgnoreCase(status)) {
+        Optional<RoomSlot> optSlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(roomInstanceId, today);
+        if (optSlot.isPresent()) {
+            RoomSlot slot = optSlot.get();
+            if (vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlotStatus.READY.name().equals(normalized)) {
                 String current = slot.getStatus();
                 if ("OCCUPIED".equalsIgnoreCase(current) || "RESERVED".equalsIgnoreCase(current)) {
                     // Không xóa lịch sử đang ở hoặc lượt giữ chỗ kế tiếp trong ngày khi buồng phòng bấm READY
                     return;
                 }
-                slot.setStatus(status);
+                slot.setStatus(normalized);
                 slot.setBookingRoomId(null);
                 slot.setReservedAt(null);
             } else {
-                slot.setStatus(status);
+                String current = slot.getStatus();
+                if ("OCCUPIED".equalsIgnoreCase(current) || "RESERVED".equalsIgnoreCase(current)) {
+                    return;
+                }
+                slot.setStatus(normalized);
+                if ("DIRTY".equals(normalized) || "CLEANING".equals(normalized)) {
+                    slot.setBookingRoomId(null);
+                    slot.setReservedAt(null);
+                }
             }
             roomSlotRepository.save(slot);
-        });
+        } else if ("DIRTY".equals(normalized) || "CLEANING".equals(normalized) || "MAINTENANCE".equals(normalized)) {
+            createTodayOperationalSlot(roomInstanceId, today, normalized);
+        }
+    }
+
+    private void createTodayOperationalSlot(Integer roomInstanceId, LocalDate today, String status) {
+        if (roomInstanceRepository == null) {
+            return;
+        }
+        RoomInstance roomInstance = roomInstanceRepository.findById(roomInstanceId).orElse(null);
+        if (roomInstance == null) {
+            return;
+        }
+        RoomSlot created = RoomSlot.builder()
+                .roomInstance(roomInstance)
+                .slotDate(today)
+                .status(status)
+                .bookingRoomId(null)
+                .reservedAt(null)
+                .build();
+        roomSlotRepository.save(created);
     }
 
     @Override

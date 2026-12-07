@@ -125,12 +125,18 @@ export const MyBookingsPage: React.FC = () => {
           <div className="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between">
             <button
               onClick={() => navigate('/portal/search')}
-              className="flex items-center gap-1.5 text-xs font-semibold text-neutral-600 hover:text-neutral-900"
+              className="flex items-center gap-1.5 text-xs font-semibold text-neutral-600 hover:text-neutral-900 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               Về trang tìm kiếm phòng
             </button>
-            <div className="font-bold text-neutral-900 text-sm">Cổng Tra Cứu Khách Hàng</div>
+            <button
+              type="button"
+              onClick={() => navigate('/portal/group-lookup')}
+              className="text-xs font-bold text-red-600 hover:text-red-700 hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Tra cứu Hợp đồng Khách đoàn (B2B) →
+            </button>
           </div>
         </header>
       )}

@@ -47,6 +47,12 @@ class FolioLedgerServiceTest {
     @Mock
     private vn.edu.utc.hotel_booking.modules.operation.repository.NightAuditRepository nightAuditRepository;
 
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.finance.repository.MasterFolioItemAdjustmentRepository masterFolioItemAdjustmentRepository;
+
+    @Mock
+    private vn.edu.utc.hotel_booking.modules.operation.repository.ServiceOrderDetailRepository serviceOrderDetailRepository;
+
     @InjectMocks
     private FolioLedgerServiceImpl folioLedgerService;
 
@@ -57,6 +63,11 @@ class FolioLedgerServiceTest {
 
     @BeforeEach
     void setUp() {
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                folioLedgerService, "masterFolioItemAdjustmentRepository", masterFolioItemAdjustmentRepository);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                folioLedgerService, "serviceOrderDetailRepository", serviceOrderDetailRepository);
+
         testHotel = Hotel.builder().id((short) 1).name("Grand Hotel").build();
         testBooking = Booking.builder()
                 .id(18L)
@@ -351,6 +362,149 @@ class FolioLedgerServiceTest {
                 100L, "SERVICE", "SERVICE_ORDER", 2L, "Test", new BigDecimal("10000")))
                 .isInstanceOf(vn.edu.utc.hotel_booking.common.exception.AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", vn.edu.utc.hotel_booking.common.exception.ErrorCode.NIGHT_AUDIT_ALREADY_EXECUTED);
+    }
+
+    @Test
+    @DisplayName("getSettlementByBookingRoomId: Hiển thị rõ trạng thái từng dòng MASTER, PARTIAL_MASTER, PARTIAL_MASTER_PAID, UNPAID")
+    void getSettlementByBookingRoomId_ComputesLineMasterAndPaymentBreakdown() {
+        testFolio.setTotalDebits(new BigDecimal("1254750.00"));
+        testFolio.setTotalCredits(new BigDecimal("804250.00"));
+        testFolio.setBalance(new BigDecimal("450500.00"));
+
+        when(bookingLookupService.getBookingRoomEntityById(22L)).thenReturn(testBookingRoom);
+        when(bookingLookupService.getBookingByRoomId(22L)).thenReturn(testBooking);
+        when(folioRepository.findByBookingRoomId(22L)).thenReturn(Optional.of(testFolio));
+
+        FolioTransaction wineDebit = FolioTransaction.builder()
+                .transactionType("DEBIT")
+                .category("FOOD_AND_BEVERAGE")
+                .sourceType("SERVICE_ORDER")
+                .sourceId(501L)
+                .description("SO-163: Rượu Vang Đỏ Đà Lạt")
+                .quantity(1)
+                .unitPrice(new BigDecimal("350000.00"))
+                .subtotal(new BigDecimal("350000.00"))
+                .amount(new BigDecimal("404250.00"))
+                .paymentMethod("POST_TO_ROOM")
+                .build();
+
+        FolioTransaction laundryDebit1 = FolioTransaction.builder()
+                .transactionType("DEBIT")
+                .category("SERVICE")
+                .sourceType("SERVICE_ORDER")
+                .sourceId(502L)
+                .description("SO-732: Dịch vụ Giặt là (kg)")
+                .quantity(1)
+                .unitPrice(new BigDecimal("350000.00"))
+                .subtotal(new BigDecimal("350000.00"))
+                .amount(new BigDecimal("396900.00"))
+                .paymentMethod("POST_TO_ROOM")
+                .build();
+
+        FolioTransaction laundryDebit2 = FolioTransaction.builder()
+                .transactionType("DEBIT")
+                .category("SERVICE")
+                .sourceType("SERVICE_ORDER")
+                .sourceId(503L)
+                .description("SO-212: Dịch vụ Giặt là (kg)")
+                .quantity(1)
+                .unitPrice(new BigDecimal("350000.00"))
+                .subtotal(new BigDecimal("350000.00"))
+                .amount(new BigDecimal("396900.00"))
+                .paymentMethod("POST_TO_ROOM")
+                .build();
+
+        FolioTransaction laundryDebit3 = FolioTransaction.builder()
+                .transactionType("DEBIT")
+                .category("SERVICE")
+                .sourceType("SERVICE_ORDER")
+                .sourceId(504L)
+                .description("SO-842: Dịch vụ Giặt là (kg)")
+                .quantity(1)
+                .unitPrice(new BigDecimal("50000.00"))
+                .subtotal(new BigDecimal("50000.00"))
+                .amount(new BigDecimal("56700.00"))
+                .paymentMethod("POST_TO_ROOM")
+                .build();
+
+        FolioTransaction masterWineCredit = FolioTransaction.builder()
+                .transactionType("CREDIT")
+                .category("ROUTING_TRANSFER")
+                .sourceType("MASTER_ROUTING")
+                .sourceId(901L)
+                .description("Điều chuyển sang Master Folio: Rượu Vang Đỏ Đà Lạt")
+                .amount(new BigDecimal("404250.00"))
+                .paymentMethod("INTERNAL_TRANSFER")
+                .build();
+
+        FolioTransaction masterCapCredit = FolioTransaction.builder()
+                .transactionType("CREDIT")
+                .category("ROUTING_TRANSFER")
+                .sourceType("MASTER_CAP_ROUTING")
+                .sourceId(602L)
+                .description("Công ty tài trợ theo quy tắc/hạn mức (SERVICE): Dịch vụ Giặt là (kg)")
+                .amount(new BigDecimal("200000.00"))
+                .paymentMethod("INTERNAL_TRANSFER")
+                .build();
+
+        FolioTransaction cashCredit = FolioTransaction.builder()
+                .transactionType("CREDIT")
+                .category("PAYMENT")
+                .sourceType("PAYMENT")
+                .sourceId(701L)
+                .description("Thanh toán CASH")
+                .amount(new BigDecimal("200000.00"))
+                .paymentMethod("CASH")
+                .build();
+
+        when(folioTransactionRepository.findByFolioIdOrderByPostedAtAsc(100L)).thenReturn(List.of(
+                wineDebit, laundryDebit1, laundryDebit2, laundryDebit3,
+                masterWineCredit, masterCapCredit, cashCredit
+        ));
+
+        var adj = vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolioItemAdjustment.builder()
+                .id(901L)
+                .itemType("SERVICE_ORDER_DETAIL")
+                .referenceId(601L)
+                .build();
+        when(masterFolioItemAdjustmentRepository.findById(901L)).thenReturn(Optional.of(adj));
+
+        var wineOrder = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrder.builder().id(501L).build();
+        var wineDetail = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderDetail.builder()
+                .id(601L).serviceOrder(wineOrder).build();
+        when(serviceOrderDetailRepository.findById(601L)).thenReturn(Optional.of(wineDetail));
+
+        var laundryOrder = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrder.builder().id(502L).build();
+        var laundryDetail = vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderDetail.builder()
+                .id(602L).serviceOrder(laundryOrder).build();
+        when(serviceOrderDetailRepository.findById(602L)).thenReturn(Optional.of(laundryDetail));
+
+        CheckoutSettlementResponse resp = folioLedgerService.getSettlementByBookingRoomId(22L);
+
+        assertThat(resp.getMasterCoveredAmount()).isEqualByComparingTo("604250.00");
+        assertThat(resp.getCustomerPaidAmount()).isEqualByComparingTo("200000.00");
+        assertThat(resp.getBalanceDue()).isEqualByComparingTo("450500.00");
+        assertThat(resp.getLineItems()).hasSize(4);
+
+        // Dòng 1: Chuyển toàn bộ sang Master
+        assertThat(resp.getLineItems().get(0).getSettlementStatus()).isEqualTo("MASTER");
+        assertThat(resp.getLineItems().get(0).getMasterCoveredAmount()).isEqualByComparingTo("404250.00");
+        assertThat(resp.getLineItems().get(0).getRemainingAmount()).isEqualByComparingTo("0.00");
+
+        // Dòng 2: Master gánh 200k + khách đã trả hết 196.9k phần còn lại
+        assertThat(resp.getLineItems().get(1).getSettlementStatus()).isEqualTo("PARTIAL_MASTER_PAID");
+        assertThat(resp.getLineItems().get(1).getMasterCoveredAmount()).isEqualByComparingTo("200000.00");
+        assertThat(resp.getLineItems().get(1).getPaidAmount()).isEqualByComparingTo("196900.00");
+        assertThat(resp.getLineItems().get(1).getRemainingAmount()).isEqualByComparingTo("0.00");
+
+        // Dòng 3: Trả 1 phần (3.1k từ phần tiền mặt thừa sau dòng 2)
+        assertThat(resp.getLineItems().get(2).getSettlementStatus()).isEqualTo("PARTIAL_PAID");
+        assertThat(resp.getLineItems().get(2).getPaidAmount()).isEqualByComparingTo("3100.00");
+        assertThat(resp.getLineItems().get(2).getRemainingAmount()).isEqualByComparingTo("393800.00");
+
+        // Dòng 4: Ghi nợ phòng
+        assertThat(resp.getLineItems().get(3).getSettlementStatus()).isEqualTo("UNPAID");
+        assertThat(resp.getLineItems().get(3).getRemainingAmount()).isEqualByComparingTo("56700.00");
     }
 }
 

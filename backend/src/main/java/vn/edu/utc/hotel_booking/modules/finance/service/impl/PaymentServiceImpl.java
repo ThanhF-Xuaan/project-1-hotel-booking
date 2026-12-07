@@ -53,6 +53,7 @@ import java.math.RoundingMode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
+import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrder;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType;
@@ -85,6 +86,9 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
     FinanceMapper financeMapper;
     FolioLedgerService folioLedgerService;
     StringRedisTemplate redisTemplate;
+    @NonFinal
+    @Autowired(required = false)
+    MasterFolioService masterFolioService;
     @NonFinal
     ApplicationEventPublisher eventPublisher;
 
@@ -974,6 +978,13 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 syncInvoiceAfterRefund(saved.getBooking());
                 syncPaymentToFolio(saved);
                 releaseLock(saved.getBooking().getId());
+            }
+            if (saved.getGroupContract() != null && masterFolioService != null) {
+                masterFolioService.syncRefundSettledOnContract(
+                        saved.getGroupContract().getId(),
+                        method != null ? method.name() : "BANK_TRANSFER",
+                        reference
+                );
             }
 
             log.info("Kế toán đã PHÊ DUYỆT hoàn tiền ID {}: số tiền {} đ, phương thức {}, mã tham chiếu {}",

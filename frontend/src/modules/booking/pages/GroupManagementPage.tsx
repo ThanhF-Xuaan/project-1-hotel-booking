@@ -566,7 +566,18 @@ export const GroupManagementPage: React.FC = () => {
                     c.depositAmount > 0
                       ? Math.min(100, Math.round((c.depositPaidAmount / c.depositAmount) * 100))
                       : 0;
-                  const isCutoffPassed = c.cutoffDate ? new Date(c.cutoffDate) < new Date() : false;
+                  const nowDate = new Date();
+                  const isDepositExpired =
+                    c.status === 'TENTATIVE' &&
+                    Boolean(c.depositDueDate && new Date(c.depositDueDate) < nowDate);
+                  const isCutoffPassed =
+                    (c.status === 'DEPOSIT_PAID' || c.status === 'ROOMING_LIST_ATTACHED') &&
+                    Boolean(c.cutoffDate && new Date(c.cutoffDate) < nowDate);
+                  const primaryDeadline =
+                    c.status === 'TENTATIVE'
+                      ? c.depositDueDate || c.cutoffDate
+                      : c.cutoffDate || c.depositDueDate;
+                  const showWarning = isDepositExpired || isCutoffPassed;
 
                   return (
                     <tr key={c.id} className="hover:bg-neutral-50/70 transition-colors">
@@ -599,18 +610,28 @@ export const GroupManagementPage: React.FC = () => {
                       {/* Hạn cọc / Cut-off */}
                       <td className="p-3.5 text-center">
                         <span
-                          className={`inline-block font-mono font-bold text-xs px-2.5 py-1 rounded-lg ${isCutoffPassed && c.status === 'TENTATIVE'
+                          className={`inline-block font-mono font-bold text-xs px-2.5 py-1 rounded-lg ${showWarning
                             ? 'bg-red-100 text-red-700 border border-red-300'
                             : 'bg-neutral-100 text-neutral-800'
                             }`}
                         >
-                          {c.depositDueDate
-                            ? new Date(c.depositDueDate).toLocaleDateString('vi-VN')
-                            : c.cutoffDate || '3 ngày'}
+                          {primaryDeadline
+                            ? new Date(primaryDeadline).toLocaleDateString('vi-VN')
+                            : '3 ngày'}
                         </span>
-                        {isCutoffPassed && c.status === 'TENTATIVE' && (
-                          <span className="text-[10px] font-bold text-red-600 block mt-1">
+                        {c.status === 'TENTATIVE' && c.cutoffDate && (
+                          <span className="text-[10px] font-medium text-neutral-500 block mt-0.5">
+                            Cut-off: {new Date(c.cutoffDate).toLocaleDateString('vi-VN')}
+                          </span>
+                        )}
+                        {isDepositExpired && (
+                          <span className="text-[10px] font-bold text-red-600 block mt-0.5 whitespace-nowrap">
                             Quá hạn giữ chỗ
+                          </span>
+                        )}
+                        {isCutoffPassed && (
+                          <span className="text-[10px] font-bold text-red-600 block mt-0.5 whitespace-nowrap">
+                            Quá hạn Cut-off
                           </span>
                         )}
                       </td>
@@ -646,13 +667,19 @@ export const GroupManagementPage: React.FC = () => {
                       {/* Trạng thái */}
                       <td className="p-3.5 text-center">
                         <span
-                          className={`inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase ${c.status === 'DEPOSIT_PAID' || c.status === 'ROOMING_LIST_ATTACHED'
+                          className={`inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase whitespace-nowrap ${c.status === 'DEPOSIT_PAID' || c.status === 'ROOMING_LIST_ATTACHED'
                             ? 'bg-green-100 text-green-700'
                             : c.status === 'TENTATIVE'
                               ? 'bg-amber-100 text-amber-800'
                               : c.status === 'IN_HOUSE'
                                 ? 'bg-blue-100 text-blue-700'
-                                : 'bg-neutral-200 text-neutral-700'
+                                : c.status === 'NO_SHOW'
+                                  ? 'bg-neutral-800 text-white'
+                                  : c.status === 'SETTLED' || c.status === 'COMPLETED'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : c.status === 'CANCELLED' || c.status === 'CANCELLED_NO_DEPOSIT'
+                                      ? 'bg-red-100 text-red-700'
+                                      : 'bg-neutral-200 text-neutral-700'
                             }`}
                         >
                           {c.status === 'DEPOSIT_PAID'
@@ -663,7 +690,17 @@ export const GroupManagementPage: React.FC = () => {
                                 ? 'Đã nộp danh sách'
                                 : c.status === 'IN_HOUSE'
                                   ? 'Đang ở'
-                                  : c.status}
+                                  : c.status === 'NO_SHOW'
+                                    ? 'Vắng mặt (No-Show)'
+                                    : c.status === 'SETTLED'
+                                      ? 'Đã quyết toán'
+                                      : c.status === 'COMPLETED'
+                                        ? 'Hoàn thành'
+                                        : c.status === 'CANCELLED_NO_DEPOSIT'
+                                          ? 'Hủy (Quá hạn cọc)'
+                                          : c.status === 'CANCELLED'
+                                            ? 'Đã hủy'
+                                            : c.status}
                         </span>
                       </td>
 
@@ -947,6 +984,7 @@ export const GroupManagementPage: React.FC = () => {
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         onRefresh={handleRefreshDetail}
+        onNotify={showToast}
       />
 
       {/* Sổ Cái Master Folio Modal */}

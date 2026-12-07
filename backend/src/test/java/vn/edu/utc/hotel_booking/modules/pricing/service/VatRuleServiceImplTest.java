@@ -206,4 +206,32 @@ class VatRuleServiceImplTest {
         verify(vatRuleMapper).updateEntityFromRequest(sampleVatRule, request);
         verify(vatRuleRepository).save(sampleVatRule);
     }
+
+    @Test
+    @DisplayName("findActiveVatPercent - Phân biệt rule 0% hợp lệ với không có rule (Optional.empty)")
+    void findActiveVatPercent_DistinguishesZeroRuleFromMissingRule() {
+        LocalDate date2027 = LocalDate.of(2027, 1, 1);
+        VatRule zeroRule = VatRule.builder().id(101).vatPercent(BigDecimal.ZERO).build();
+
+        when(vatRuleRepository.findActiveVatRule(1, date2027)).thenReturn(Optional.of(zeroRule));
+        assertThat(vatRuleService.findActiveVatPercent(1, date2027)).contains(BigDecimal.ZERO);
+
+        when(vatRuleRepository.findActiveVatRule(2, date2027)).thenReturn(Optional.empty());
+        assertThat(vatRuleService.findActiveVatPercent(2, date2027)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("VatRuleRepository.findActiveVatRule - An toàn khi tồn tại nhiều rule giao thoa ngày, ưu tiên rule đầu danh sách")
+    void repositoryFindActiveVatRule_WhenOverlappingMatches_ReturnsFirstWithoutException() {
+        VatRuleRepository realDefaultRepo = mock(VatRuleRepository.class, CALLS_REAL_METHODS);
+        LocalDate boundary = LocalDate.of(2027, 1, 1);
+        VatRule specific2027 = VatRule.builder().id(202).vatPercent(new BigDecimal("10.00")).startDate(boundary).build();
+        VatRule openEnded2025 = VatRule.builder().id(101).vatPercent(new BigDecimal("8.00")).startDate(LocalDate.of(2025, 7, 1)).build();
+
+        when(realDefaultRepo.findActiveVatRules(1, boundary)).thenReturn(List.of(specific2027, openEnded2025));
+
+        Optional<VatRule> selected = realDefaultRepo.findActiveVatRule(1, boundary);
+        assertThat(selected).isPresent();
+        assertThat(selected.get().getVatPercent()).isEqualByComparingTo("10.00");
+    }
 }

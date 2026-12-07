@@ -204,4 +204,17 @@ public class BookingLookupServiceImpl implements BookingLookupService {
     ) {
         return bookingDailyRateService.findActiveDailyRatesForHotelsAndDateRange(hotelIds, startDate, endDate);
     }
+
+    @Override
+    @Transactional
+    public void syncBookingRoomGuestCounts(
+            Long bookingRoomId,
+            Collection<vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+        if (bookingRoomId == null) {
+            return;
+        }
+        bookingRoomService.syncGuestCountsFromActiveGuests(bookingRoomId, activeGuests, resetToDefaultWhenEmpty);
+    }
 }

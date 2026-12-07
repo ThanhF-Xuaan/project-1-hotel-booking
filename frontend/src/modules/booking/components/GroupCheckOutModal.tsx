@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  ExternalLink,
   LogOut,
   RefreshCw,
   ShieldAlert,
@@ -19,6 +20,7 @@ import type {
   GroupCheckOutResultResponse,
 } from '../types/groupBooking.types';
 import { CheckoutSettlementModal } from './CheckoutSettlementModal';
+import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 
 export interface GroupCheckOutModalProps {
   isOpen: boolean;
@@ -46,6 +48,7 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isCheckingOut, setIsCheckingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [result, setResult] = useState<GroupCheckOutResultResponse | null>(null);
 
   const [selectedRoomIds, setSelectedRoomIds] = useState<Set<number>>(new Set());
@@ -56,6 +59,7 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
   );
   const [waiveReason, setWaiveReason] = useState('');
   const [settlementRoomId, setSettlementRoomId] = useState<number | null>(null);
+  const [isMasterFolioOpen, setIsMasterFolioOpen] = useState(false);
 
   const applyPreviewData = (data: GroupCheckOutPreviewResponse) => {
     setPreview(data);
@@ -68,9 +72,12 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
     setSelectedRoomIds(nextSelected);
   };
 
-  const fetchPreview = async () => {
+  const fetchPreview = async (options?: { treatFailureAsRefreshNotice?: boolean }) => {
     setIsLoading(true);
-    setError(null);
+    setRefreshError(null);
+    if (!options?.treatFailureAsRefreshNotice) {
+      setError(null);
+    }
     try {
       const res = contractId
         ? await groupBookingService.previewCheckOut(contractId)
@@ -82,7 +89,13 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
         'Không thể tải thông tin chuẩn bị Check-out toàn đoàn.';
-      setError(msg);
+      if (options?.treatFailureAsRefreshNotice) {
+        setRefreshError(
+          `Đã ghi nhận kết quả Check-out, nhưng không thể tự động làm mới danh sách phòng (${msg}). Vui lòng bấm "Làm mới".`
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -134,6 +147,32 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
     needsLateDecision &&
     (lateCheckoutDecision === 'NONE' || (lateCheckoutDecision === 'WAIVE' && !waiveReason.trim()));
 
+  const checkedInRooms = useMemo(
+    () => (preview?.rooms || []).filter((r) => r.bookingRoomStatus === 'CHECKED_IN'),
+    [preview]
+  );
+
+  const allCheckedInSelected =
+    checkedInRooms.length > 0 && checkedInRooms.every((r) => selectedRoomIds.has(r.bookingRoomId));
+
+  const toggleAllRooms = () => {
+    if (allCheckedInSelected) {
+      setSelectedRoomIds(new Set());
+    } else {
+      setSelectedRoomIds(new Set(checkedInRooms.map((r) => r.bookingRoomId)));
+    }
+  };
+
+  const totalSubFolioDebt = useMemo(
+    () =>
+      (preview?.rooms || []).reduce(
+        (sum, r) =>
+          r.bookingRoomStatus === 'CHECKED_IN' ? sum + (r.personalSubFolioBalance || 0) : sum,
+        0
+      ),
+    [preview]
+  );
+
   const selectedDebtRoomsCount = useMemo(() => {
     if (!preview) return 0;
     return preview.rooms.filter(
@@ -148,6 +187,8 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
     if (!preview) return;
     setIsCheckingOut(true);
     setError(null);
+    setRefreshError(null);
+    setResult(null);
     try {
       const targetIds = Array.from(selectedRoomIds);
       const payload = {
@@ -164,9 +205,16 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
         : await bookingService.batchCheckOut(bookingId!, payload);
       if (res.result) {
         setResult(res.result);
-        await fetchPreview();
+        await fetchPreview({ treatFailureAsRefreshNotice: true });
         if (onSuccess) {
-          await onSuccess();
+          try {
+            await onSuccess();
+          } catch (refreshErr: unknown) {
+            const rMsg =
+              (refreshErr as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+              'Vui lòng bấm Làm mới để đồng bộ dữ liệu hợp đồng.';
+            setRefreshError(`Đã ghi nhận Check-out, nhưng làm mới màn hình cha gặp lỗi (${rMsg}).`);
+          }
         }
       }
     } catch (err: unknown) {
@@ -180,7 +228,8 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
+    <>
+      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
       <div className="w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-neutral-200 flex flex-col overflow-hidden">
         {/* Header */}
         <div className="bg-neutral-900 text-white px-6 py-4 flex items-center justify-between border-b border-neutral-800 shrink-0">
@@ -226,20 +275,43 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
                 </div>
               )}
 
+              {refreshError && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <span>{refreshError}</span>
+                </div>
+              )}
+
               {result && (
-                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2 text-xs">
+                <div
+                  className={`p-4 rounded-xl border space-y-2 text-xs ${
+                    result.succeededCount === 0 && result.failedCount > 0
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : result.failedCount > 0
+                        ? 'bg-amber-50/70 border-amber-200 text-amber-950'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
                   <div className="font-bold flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    Đã Check-out thành công {result.succeededCount}/{result.requestedCount} phòng.
-                    {result.surchargeActionApplied === 'APPLIED' &&
-                      ` Đã ghi phụ thu Trả phòng muộn: ${formatVnd(result.totalSurchargeAdded)} (${
-                        result.surchargeRoutingTarget === 'MASTER' ? 'Master Folio' : 'Sub-Folio'
-                      }).`}
-                    {result.surchargeActionApplied === 'WAIVED' &&
-                      ' Đã miễn phụ thu Trả phòng muộn và ghi log kiểm toán.'}
+                    {result.succeededCount === 0 && result.failedCount > 0 ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                    <span>
+                      {result.succeededCount === 0 && result.failedCount > 0
+                        ? `Chưa thể Check-out (${result.succeededCount}/${result.requestedCount} phòng) — vui lòng xử lý công nợ bên dưới.`
+                        : `Đã Check-out thành công ${result.succeededCount}/${result.requestedCount} phòng.`}
+                      {result.surchargeActionApplied === 'APPLIED' &&
+                        ` Đã ghi phụ thu Trả phòng muộn: ${formatVnd(result.totalSurchargeAdded)} (${
+                          result.surchargeRoutingTarget === 'MASTER' ? 'Master Folio' : 'Sub-Folio'
+                        }).`}
+                      {result.surchargeActionApplied === 'WAIVED' &&
+                        ' Đã miễn phụ thu Trả phòng muộn và ghi log kiểm toán.'}
+                    </span>
                   </div>
                   {result.failedCount > 0 && (
-                    <ul className="list-disc pl-5 text-amber-800 space-y-0.5">
+                    <ul className="list-disc pl-5 text-amber-900 space-y-0.5">
                       {result.outcomes
                         .filter((o) => !o.success)
                         .map((o) => (
@@ -364,9 +436,27 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
                     <span className="text-emerald-700">
                       Đã trả phòng: <strong>{preview.checkedOutRooms}</strong>
                     </span>
+                    {totalSubFolioDebt > 0 && (
+                      <span className="text-amber-800">
+                        Tổng nợ lẻ Sub-Folio: <strong>{formatVnd(totalSubFolioDebt)}</strong>
+                      </span>
+                    )}
                     {preview.masterFolioBalance !== undefined && preview.masterFolioBalance !== null && (
-                      <span className="text-neutral-700">
-                        Công nợ Master Folio: <strong className="text-red-600">{formatVnd(preview.masterFolioBalance)}</strong>
+                      <span className="text-neutral-700 inline-flex items-center gap-2">
+                        <span>
+                          Công nợ Master Folio:{' '}
+                          <strong className="text-red-600">{formatVnd(preview.masterFolioBalance)}</strong>
+                        </span>
+                        {contractId && (
+                          <button
+                            type="button"
+                            onClick={() => setIsMasterFolioOpen(true)}
+                            className="px-2 py-1 rounded-lg bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3 text-red-600" />
+                            Mở Master Folio
+                          </button>
+                        )}
                       </span>
                     )}
                   </div>
@@ -386,7 +476,18 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
                 <table className="w-full text-xs text-left">
                   <thead className="bg-neutral-900 text-white uppercase text-[11px]">
                     <tr>
-                      <th className="p-3 w-10 text-center">Chọn</th>
+                      <th className="p-3 w-12 text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <input
+                            type="checkbox"
+                            aria-label="Chọn tất cả phòng đang ở"
+                            checked={allCheckedInSelected}
+                            disabled={checkedInRooms.length === 0}
+                            onChange={toggleAllRooms}
+                            className="rounded border-neutral-300 text-red-600 cursor-pointer"
+                          />
+                        </div>
+                      </th>
                       <th className="p-3">Phòng</th>
                       <th className="p-3">Khách lưu trú</th>
                       <th className="p-3">Công nợ cá nhân (Sub-Folio)</th>
@@ -463,7 +564,7 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
                             )}
                             {room.lateCheckoutProposal?.applicable && (
                               <div className="text-[10px] text-amber-800 font-semibold">
-                                Dự kiến trả muộn: {formatVnd(room.lateCheckoutProposal.suggestedAmount)} (chưa VAT)
+                                Dự kiến trả muộn: {formatVnd(room.lateCheckoutProposal.suggestedAmount)} (chưa gồm Phí DV &amp; VAT)
                               </div>
                             )}
                           </td>
@@ -503,6 +604,11 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
                   <span className="text-amber-700 font-semibold">
                     Có {selectedDebtRoomsCount} phòng đang chọn còn dư nợ cá nhân tại Sub-Folio.
                   </span>
+                )}
+                {contractId && (
+                  <p className="w-full text-[11px] text-neutral-500 pt-1 border-t border-neutral-200/70">
+                    Lưu ý Check-out sớm/từng phần: Phòng trả sớm sẽ giải phóng lịch đêm còn lại (<code>&gt; hôm nay</code>) về <code>READY</code> nhưng giá trị hợp đồng cam kết trên Master Folio giữ nguyên (điều chỉnh riêng nếu có thỏa thuận giảm trừ).
+                  </p>
                 )}
               </div>
             </>
@@ -544,7 +650,21 @@ const GroupCheckOutModalContent: React.FC<GroupCheckOutModalProps> = ({
           void fetchPreview();
         }}
       />
-    </div>,
+      </div>
+
+      {contractId && isMasterFolioOpen && (
+        <div className="relative z-[10000]">
+          <MasterFolioModal
+            isOpen={isMasterFolioOpen}
+            onClose={() => {
+              setIsMasterFolioOpen(false);
+              void fetchPreview();
+            }}
+            contractId={contractId}
+          />
+        </div>
+      )}
+    </>,
     document.body
   );
 };

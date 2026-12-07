@@ -105,9 +105,6 @@ export const PaymentResultPage: React.FC = () => {
   const isGroupContract = Boolean(
     activeContractNumber || payment?.groupContractId || contractIdParam || sessionData?.isGroupContract
   );
-  const contractLookupUrl = activeContractNumber
-    ? `/booking/group-lookup?contractNumber=${encodeURIComponent(activeContractNumber)}`
-    : '/booking/group-lookup';
 
   // Kiểm tra vai trò nội bộ của user hiện tại (Lễ tân, Quản lý, Giám đốc, Buồng phòng...)
   const currentUser = useMemo(() => getCurrentUser(), []);
@@ -122,6 +119,14 @@ export const PaymentResultPage: React.FC = () => {
     ];
     return currentUser.roles.some((r) => staffRoles.includes(r));
   }, [currentUser]);
+
+  const groupLookupBase =
+    isStaffUser && sessionData?.source !== 'GROUP_PORTAL'
+      ? '/booking/group-lookup'
+      : '/portal/group-lookup';
+  const contractLookupUrl = activeContractNumber
+    ? `${groupLookupBase}?contractNumber=${encodeURIComponent(activeContractNumber)}`
+    : groupLookupBase;
 
   const isWalkInSource = sessionData?.source === 'WALK_IN';
   const isAdminPopup = Boolean(
@@ -661,7 +666,7 @@ export const PaymentResultPage: React.FC = () => {
                       className="w-full sm:flex-1 h-12 border-neutral-300 text-neutral-800 hover:bg-neutral-50 font-semibold rounded-xl"
                       onClick={() => {
                         if (isGroupContract) {
-                          navigate('/booking/group-lookup');
+                          navigate(contractLookupUrl);
                         } else {
                           const bNum = payment?.bookingNumber;
                           if (bNum) {

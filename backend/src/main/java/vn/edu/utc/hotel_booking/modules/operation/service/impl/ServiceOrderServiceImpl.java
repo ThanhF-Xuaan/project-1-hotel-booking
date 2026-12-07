@@ -397,8 +397,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         if (hotelId == null || date == null) {
             return BigDecimal.ZERO;
         }
-        OffsetDateTime startOfDay = date.atStartOfDay().atOffset(java.time.ZoneOffset.UTC);
-        OffsetDateTime endOfDay = date.atTime(23, 59, 59).atOffset(java.time.ZoneOffset.UTC);
+        java.time.ZoneOffset vnOffset = java.time.ZoneOffset.ofHours(7);
+        OffsetDateTime startOfDay = date.atStartOfDay().atOffset(vnOffset);
+        OffsetDateTime endOfDay = date.plusDays(1).atStartOfDay().atOffset(vnOffset).minusNanos(1);
 
         List<ServiceOrder> dailyOrders = serviceOrderRepository.findActiveOrdersForHotelAndDate(hotelId, startOfDay, endOfDay);
         return dailyOrders.stream()
@@ -505,6 +506,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         order.getSubTotal(),
                         order.getServiceFeeRate(),
                         order.getServiceFeeAmount(),
+                        resolveEffectiveVatRate(order),
                         order.getVatAmount(),
                         order.getTotalAmount()
                 ));
@@ -603,6 +605,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         order.getSubTotal(),
                         order.getServiceFeeRate(),
                         order.getServiceFeeAmount(),
+                        resolveEffectiveVatRate(order),
                         order.getVatAmount(),
                         order.getTotalAmount()
                 ));

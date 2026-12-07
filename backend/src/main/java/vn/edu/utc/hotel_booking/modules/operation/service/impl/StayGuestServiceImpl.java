@@ -47,8 +47,11 @@ import vn.edu.utc.hotel_booking.modules.organization.repository.HotelRepository;
 
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -114,12 +117,15 @@ public class StayGuestServiceImpl implements StayGuestService {
         }
 
         StayGuest guest;
+        Long previousBookingRoomId = null;
         if (existingActiveStay.isPresent()) {
             // Cùng một lượt check-in đang hoạt động -> cập nhật thông tin (idempotent retry)
             guest = existingActiveStay.get();
+            previousBookingRoomId = guest.getBookingRoom() != null ? guest.getBookingRoom().getId() : null;
             StayGuest candidate = LodgingExportStateGuard.copy(guest);
             candidate.setFullName(request.getFullName().trim());
             candidate.setDateOfBirth(request.getDateOfBirth());
+            candidate.setGuestType(effectiveGuestType);
             candidate.setGender(request.getGender());
             candidate.setNationality(StringUtils.hasText(request.getNationality()) ? request.getNationality().trim() : "Việt Nam");
             candidate.setDocumentType(request.getDocumentType());
@@ -165,6 +171,7 @@ public class StayGuestServiceImpl implements StayGuestService {
 
         // Đánh giá tính đầy đủ theo tiêu chuẩn BCA để đẩy vào LodgingQueue
         syncLodgingQueue(savedGuest);
+        syncAffectedBookingRoomGuestCounts(previousBookingRoomId, savedGuest);
 
         return stayGuestMapper.toResponse(savedGuest);
     }
@@ -185,6 +192,7 @@ public class StayGuestServiceImpl implements StayGuestService {
         if(Boolean.TRUE.equals(guest.getIsDeleted())) throw new AppException(ErrorCode.STAY_GUEST_NOT_FOUND);
         ActiveStayDedup.verifyUnchanged(oldKey,ActiveStayDedup.key(stayGuestRepository,guest));
         validateStaffScope(guest.getHotel().getId());
+        Long previousBookingRoomId = guest.getBookingRoom() != null ? guest.getBookingRoom().getId() : null;
         StayGuest candidate=prepareUpdate(guest,request);
         ActiveStayDedup.verifyUnchanged(newKey,ActiveStayDedup.key(stayGuestRepository,candidate));
         LodgingExportStateGuard.verifyChange(existingQueue, guest, candidate);
@@ -201,6 +209,7 @@ public class StayGuestServiceImpl implements StayGuestService {
 
         // Cập nhật lại trạng thái queue nếu trước đó bị thiếu trường
         syncLodgingQueue(savedGuest);
+        syncAffectedBookingRoomGuestCounts(previousBookingRoomId, savedGuest);
 
         return stayGuestMapper.toResponse(savedGuest);
     }
@@ -225,6 +234,12 @@ public class StayGuestServiceImpl implements StayGuestService {
         if (request.getBookingRoomId() != null || request.getRoomId() != null) {
             candidate.setBooking(associations.booking()); candidate.setBookingRoom(associations.bookingRoom());
             candidate.setRoom(associations.room());
+        }
+        if (request.getGuestType() == null && request.getDateOfBirth() != null) {
+            java.time.LocalDate refDate = candidate.getCheckInTime() != null
+                    ? candidate.getCheckInTime().toLocalDate()
+                    : java.time.LocalDate.now(java.time.ZoneOffset.ofHours(7));
+            candidate.setGuestType(resolveGuestType(null, request.getDateOfBirth(), refDate));
         }
         candidate.setRoomNumber(associations.roomNumber());
         return candidate;
@@ -301,6 +316,7 @@ public class StayGuestServiceImpl implements StayGuestService {
         for(StayGuest guest:guests) validateStaffScope(guest.getHotel().getId());
         List<byte[]> keys=guests.stream().map(g->ActiveStayDedup.key(stayGuestRepository,g)).toList();
         ActiveStayDedup.lock(stayGuestRepository,keys);
+        Set<Long> affectedBookingRoomIds = new LinkedHashSet<>();
         for(int i=0;i<guests.size();i++) {
             StayGuest guest=guests.get(i);
             LodgingQueue queue=lockQueueAndRefresh(guest);
@@ -313,11 +329,15 @@ public class StayGuestServiceImpl implements StayGuestService {
             if (queue != null && queue.getStatus() == LodgingQueueStatus.PROCESSING) {
                 throw LodgingExportStateGuard.stateConflict();
             }
+            if (guest.getBookingRoom() != null && guest.getBookingRoom().getId() != null) {
+                affectedBookingRoomIds.add(guest.getBookingRoom().getId());
+            }
             guest.setIsDeleted(true);
             if(queue!=null) {queue.setStatus(LodgingQueueStatus.CANCELLED);queue.setIsDeleted(true);lodgingQueueRepository.save(queue);}
         }
         try {stayGuestRepository.saveAll(guests);stayGuestRepository.flush();}
         catch(RuntimeException error){throw ActiveStayDedup.translate(error);}
+        syncBookingRoomGuestCountsByIds(affectedBookingRoomIds, true);
     }
 
     @Override
@@ -426,6 +446,47 @@ public class StayGuestServiceImpl implements StayGuestService {
             entityManager.refresh(guest,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
             return queue;
         } catch(RuntimeException error){throw ActiveStayDedup.translate(error);}
+    }
+
+    private void syncAffectedBookingRoomGuestCounts(Long previousBookingRoomId, StayGuest savedGuest) {
+        if (bookingLookupService == null) {
+            return;
+        }
+        Long currentBookingRoomId = savedGuest != null && savedGuest.getBookingRoom() != null
+                ? savedGuest.getBookingRoom().getId()
+                : null;
+        if (previousBookingRoomId != null && !previousBookingRoomId.equals(currentBookingRoomId)) {
+            List<StayGuest> oldRoomGuests = stayGuestRepository.findByBookingRoomId(previousBookingRoomId);
+            bookingLookupService.syncBookingRoomGuestCounts(previousBookingRoomId, oldRoomGuests, true);
+        }
+        if (currentBookingRoomId != null) {
+            List<StayGuest> dbGuests = stayGuestRepository.findByBookingRoomId(currentBookingRoomId);
+            List<StayGuest> combined = new ArrayList<>();
+            if (dbGuests != null) {
+                combined.addAll(dbGuests);
+            }
+            if (savedGuest != null && !Boolean.TRUE.equals(savedGuest.getIsDeleted())) {
+                boolean alreadyIncluded = savedGuest.getId() != null
+                        && combined.stream().anyMatch(g -> savedGuest.getId().equals(g.getId()));
+                if (!alreadyIncluded) {
+                    combined.add(savedGuest);
+                }
+            }
+            bookingLookupService.syncBookingRoomGuestCounts(currentBookingRoomId, combined, true);
+        }
+    }
+
+    private void syncBookingRoomGuestCountsByIds(Collection<Long> bookingRoomIds, boolean resetToDefaultWhenEmpty) {
+        if (bookingLookupService == null || bookingRoomIds == null || bookingRoomIds.isEmpty()) {
+            return;
+        }
+        for (Long bookingRoomId : bookingRoomIds) {
+            if (bookingRoomId == null) {
+                continue;
+            }
+            List<StayGuest> roomGuests = stayGuestRepository.findByBookingRoomId(bookingRoomId);
+            bookingLookupService.syncBookingRoomGuestCounts(bookingRoomId, roomGuests, resetToDefaultWhenEmpty);
+        }
     }
 
     private StayGuest persistGuest(StayGuest guest) {

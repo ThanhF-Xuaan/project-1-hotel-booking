@@ -28,6 +28,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -40,14 +41,18 @@ public class VatRuleServiceImpl implements VatRuleService {
     VatRuleMapper vatRuleMapper;
 
     @Override
-    public BigDecimal getActiveVatPercent(Integer taxCategoryId, LocalDate effectiveDate) {
+    public Optional<BigDecimal> findActiveVatPercent(Integer taxCategoryId, LocalDate effectiveDate) {
         if (taxCategoryId == null) {
-            return BigDecimal.ZERO;
+            return Optional.empty();
         }
         LocalDate date = effectiveDate != null ? effectiveDate : LocalDate.now();
         return vatRuleRepository.findActiveVatRule(taxCategoryId, date)
-                .map(VatRule::getVatPercent)
-                .orElse(BigDecimal.ZERO);
+                .map(VatRule::getVatPercent);
+    }
+
+    @Override
+    public BigDecimal getActiveVatPercent(Integer taxCategoryId, LocalDate effectiveDate) {
+        return findActiveVatPercent(taxCategoryId, effectiveDate).orElse(BigDecimal.ZERO);
     }
 
     @Override

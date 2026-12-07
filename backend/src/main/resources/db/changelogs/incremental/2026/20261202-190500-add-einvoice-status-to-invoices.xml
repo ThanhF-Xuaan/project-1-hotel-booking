@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261202-190500-add-einvoice-status-to-invoices" author="utc-hotel-team">
+        <comment>Tach trang thai phat hanh HDDT (einvoice_status) khoi trang thai thanh toan (status) tren invoices theo ND 123/2020 va ND 70/2025</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261202-190500-add-einvoice-status-to-invoices.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="false"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE invoices DROP CONSTRAINT IF EXISTS chk_invoices_einvoice_status;
+                ALTER TABLE invoices DROP COLUMN IF EXISTS einvoice_status;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

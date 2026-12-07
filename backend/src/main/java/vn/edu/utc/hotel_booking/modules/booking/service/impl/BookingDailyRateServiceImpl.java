@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingDailyRate;
+import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingDailyRateRepository;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingDailyRateService;
 
@@ -46,8 +47,18 @@ public class BookingDailyRateServiceImpl implements BookingDailyRateService {
         }
         List<BookingDailyRate> dailyRates = findActiveDailyRatesForHotelAndDate(hotelId, date);
         return dailyRates.stream()
-                .map(BookingDailyRate::getNetPrice)
+                .filter(rate -> rate.getBookingRoom() == null
+                        || rate.getBookingRoom().getStatus() == BookingRoomStatus.CHECKED_IN
+                        || rate.getBookingRoom().getStatus() == BookingRoomStatus.CHECKED_OUT)
+                .map(this::resolveDailyGrossRevenue)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private BigDecimal resolveDailyGrossRevenue(BookingDailyRate rate) {
+        BigDecimal subtotal = rate.getNetPrice() != null ? rate.getNetPrice() : BigDecimal.ZERO;
+        BigDecimal fee = rate.getServiceFeeAmount() != null ? rate.getServiceFeeAmount() : BigDecimal.ZERO;
+        BigDecimal vat = rate.getVatAmount() != null ? rate.getVatAmount() : BigDecimal.ZERO;
+        return subtotal.add(fee).add(vat);
     }
 
     @Override

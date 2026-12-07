@@ -15,11 +15,10 @@ export interface CancelGroupContractModalProps {
   isOpen: boolean;
   onClose: () => void;
   target: {
-    contractId?: number;
+    contractId: number;
     contractNumber: string;
     companyName?: string;
-    isPublic?: boolean;
-    verificationCode?: string;
+    groupName?: string;
   } | null;
   onSuccess: (response: GroupContractResponse) => void;
 }
@@ -61,19 +60,21 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
     const fetchPreview = async () => {
       await Promise.resolve();
       if (cancelled) return;
+      setSelectedReasonOption(COMMON_REASONS[0]);
+      setCustomReasonDetail('');
+      setBankName('');
+      setBankAccountNumber('');
+      setAccountHolderName('');
       setIsLoadingPreview(true);
       setPreview(null);
       setPreviewError(null);
       setSubmitError(null);
       try {
-        let res;
-        if (target.isPublic) {
-          res = await groupBookingService.previewPublicCancelContract(target.contractNumber, target.verificationCode);
-        } else if (target.contractId) {
-          res = await groupBookingService.previewCancelContract(target.contractId);
-        } else {
-          res = await groupBookingService.previewPublicCancelContract(target.contractNumber, target.verificationCode);
+        if (!target.contractId) {
+          setPreviewError('Thiếu mã định danh hợp đồng để tính toán chi phí hủy.');
+          return;
         }
+        const res = await groupBookingService.previewCancelContract(target.contractId);
         if (cancelled) return;
         if (res.result) {
           setPreview(res.result);
@@ -114,6 +115,15 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
       ? `${selectedReasonOption} - ${customReasonDetail.trim()}`
       : selectedReasonOption;
 
+  const lockedAccountHolderName = (
+    preview?.companyName ||
+    target.companyName ||
+    target.groupName ||
+    ''
+  ).trim();
+  const effectiveAccountHolderName = lockedAccountHolderName || accountHolderName;
+  const isAccountHolderLocked = Boolean(lockedAccountHolderName);
+
   const handleConfirmCancel = async () => {
     if (!finalReason) {
       setSubmitError('Vui lòng chọn hoặc nhập lý do hủy hợp đồng.');
@@ -121,7 +131,7 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
     }
 
     if (preview && preview.refundAmount > 0) {
-      if (!bankAccountNumber.trim() || !bankName.trim() || !accountHolderName.trim()) {
+      if (!bankAccountNumber.trim() || !bankName.trim() || !effectiveAccountHolderName.trim()) {
         setSubmitError('Hợp đồng có phát sinh hoàn cọc. Vui lòng cung cấp đầy đủ thông tin tài khoản ngân hàng thụ hưởng.');
         return;
       }
@@ -135,19 +145,15 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
       reason: finalReason,
       bankAccountNumber: bankAccountNumber.trim() || undefined,
       bankName: bankName.trim() || undefined,
-      accountHolderName: accountHolderName.trim() || undefined,
-      verificationCode: target.verificationCode?.trim() || undefined,
+      accountHolderName: effectiveAccountHolderName.trim() || undefined,
     };
 
     try {
-      let res;
-      if (target.isPublic) {
-        res = await groupBookingService.cancelPublicContract(target.contractNumber, payload);
-      } else if (target.contractId) {
-        res = await groupBookingService.cancel(target.contractId, payload);
-      } else {
-        res = await groupBookingService.cancelPublicContract(target.contractNumber, payload);
+      if (!target.contractId) {
+        setSubmitError('Thiếu mã định danh hợp đồng để xác nhận hủy.');
+        return;
       }
+      const res = await groupBookingService.cancel(target.contractId, payload);
 
       if (res.result) {
         onSuccess(res.result);
@@ -322,13 +328,19 @@ export const CancelGroupContractModal: React.FC<CancelGroupContractModalProps> =
                     </div>
                     <div className="sm:col-span-2">
                       <Input
-                        label="Tên chủ tài khoản (Người đại diện / Tên công ty)"
+                        label="Tên chủ tài khoản thụ hưởng (Doanh nghiệp / Đoàn)"
                         placeholder="VD: CONG TY TNHH ABC"
-                        value={accountHolderName}
+                        value={effectiveAccountHolderName}
                         onChange={(e) => setAccountHolderName(e.target.value.toUpperCase())}
+                        disabled={isAccountHolderLocked}
                         required
-                        className="text-xs h-9 font-bold"
+                        className="text-xs h-9 font-bold disabled:bg-neutral-100 disabled:text-neutral-700 disabled:border-neutral-300"
                       />
+                      {isAccountHolderLocked && (
+                        <p className="text-[11px] text-emerald-700 mt-1">
+                          Tự động cố định theo tên Doanh nghiệp / Đoàn của hợp đồng {target.contractNumber}.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>

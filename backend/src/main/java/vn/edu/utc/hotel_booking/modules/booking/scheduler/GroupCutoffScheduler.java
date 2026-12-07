@@ -77,7 +77,7 @@ public class GroupCutoffScheduler {
     /**
      * Night Audit tự động quét và đánh dấu No-Show cho các hợp đồng khách đoàn
      * quá ngày Check-in mà chưa làm thủ tục nhận phòng (00:05 sáng mỗi ngày).
-     * Thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA (Nghị định 144/2021/NĐ-CP).
+     * Thu 100% tiền cọc (Điều 328 BLDS 2015), giải phóng phòng và hủy hàng đợi tạm trú BCA (Nghị định 282/2025/NĐ-CP).
      */
     @Scheduled(cron = "${app.scheduler.group-noshow-audit.cron:0 5 0 * * ?}") // 00:05 mỗi ngày
     @SchedulerLock(name = "groupNoShowNightAuditTask", lockAtLeastFor = "15s", lockAtMostFor = "10m")

@@ -21,7 +21,7 @@ export const PaymentStatusBadge: React.FC<PaymentStatusBadgeProps> = ({ status }
   };
   return (
     <span
-      className={`inline-block px-2.5 py-1 text-xs font-semibold rounded-full ${style.className}`}
+      className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full ${style.className}`}
     >
       {style.label}
     </span>

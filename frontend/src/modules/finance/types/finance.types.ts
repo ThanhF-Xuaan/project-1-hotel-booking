@@ -16,6 +16,8 @@ export type TransactionType = 'PAYMENT' | 'REFUND';
 
 export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PAID' | 'CANCELLED';
 
+export type EinvoiceStatus = 'NOT_ISSUED' | 'DRAFT_XML' | 'ISSUED' | 'CANCELLED';
+
 export type InvoiceLineType = 'ROOM_RATE' | 'PRODUCT' | 'SERVICE' | 'SURCHARGE' | 'PENALTY';
 
 export interface PaymentCreateRequest {
@@ -122,6 +124,7 @@ export interface InvoiceResponse {
   vatAmount: number;
   grandTotal: number;
   status: InvoiceStatus;
+  einvoiceStatus?: EinvoiceStatus;
   issuedAt?: string;
   createdAt: string;
   updatedAt: string;

@@ -233,6 +233,7 @@ export const WalkInBookingModal: React.FC<WalkInBookingModalProps> = ({
 
   // Bước 4: Tiện ích / Dịch vụ
   const [selectedServices, setSelectedServices] = useState<AddonServiceItem[]>(DEFAULT_SERVICES);
+  const [serviceVatRate, setServiceVatRate] = useState<number>(8);
 
   // Bước 5: Quyết toán
   const [payment, setPayment] = useState({
@@ -449,6 +450,26 @@ export const WalkInBookingModal: React.FC<WalkInBookingModalProps> = ({
     },
     [cleanupVnPaySync, handleVnPaySuccess]
   );
+
+  useEffect(() => {
+    if (!isOpen || !stayPeriod.checkInDate) return;
+    let ignore = false;
+    apiClient
+      .get<number>('/api/v1/pricing/vat-rules/effective', {
+        params: { date: stayPeriod.checkInDate },
+      })
+      .then((res) => {
+        if (!ignore && typeof res.result === 'number' && res.result > 0) {
+          setServiceVatRate(res.result);
+        }
+      })
+      .catch(() => {
+        // Giữ fallback hiện tại nếu API chưa phản hồi
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [isOpen, stayPeriod.checkInDate]);
 
   const checkPaymentStatusManual = async (paymentId: number, bookingNumber: string) => {
     setIsVerifyingPayment(true);
@@ -947,13 +968,16 @@ export const WalkInBookingModal: React.FC<WalkInBookingModalProps> = ({
   );
   const servicesFee = Math.round(totalServicesNet * (hotelServiceFeeRate / 100));
   const servicesTaxable = totalServicesNet + servicesFee;
-  const servicesVat = Math.round(servicesTaxable * 0.08);
+  const servicesVat = Math.round(servicesTaxable * (serviceVatRate / 100));
   const totalServicesGross = servicesTaxable + servicesVat;
 
   const subtotalNet = roomNet + totalApprovedCharges + totalServicesNet;
   const grandServiceFee = roomServiceFee + servicesFee;
   const grandVat = roomVat + servicesVat;
   const grandTotal = totalRoomGross + totalApprovedCharges + totalServicesGross;
+  const totalTaxableForVat = roomNet + roomServiceFee + servicesTaxable;
+  const displayVatRate =
+    totalTaxableForVat > 0 ? Number(((grandVat / totalTaxableForVat) * 100).toFixed(2)) : serviceVatRate;
   const isSmallOrFit = rooms.length <= 2 && bookingType === 'FIT';
 
   useEffect(() => {
@@ -2234,7 +2258,7 @@ export const WalkInBookingModal: React.FC<WalkInBookingModalProps> = ({
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span>Thuế GTGT (VAT 8%):</span>
+                  <span>Thuế GTGT (VAT {displayVatRate}%):</span>
                   <span className="font-semibold text-neutral-800">+{grandVat.toLocaleString('vi-VN')} đ</span>
                 </div>
               </div>

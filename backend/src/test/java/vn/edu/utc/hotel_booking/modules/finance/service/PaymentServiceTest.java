@@ -883,4 +883,46 @@ class PaymentServiceTest {
         assertThat(summary.getByMethod()).hasSize(2);
         assertThat(summary.getBySource()).hasSize(2);
     }
+
+    @Test
+    @DisplayName("TC_GIT_019/025: processRefund duyệt hoàn cọc GroupContract đồng bộ cập nhật MasterFolioTransaction khỏi REFUND_PENDING")
+    void processRefund_GroupContractApprove_SyncsMasterFolioRefundTransaction() {
+        var mfService = mock(MasterFolioService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(paymentService, "masterFolioService", mfService);
+        try {
+            var hotel = vn.edu.utc.hotel_booking.modules.organization.entity.Hotel.builder().id((short) 1).build();
+            var contract = vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract.builder()
+                    .id(66L).contractNumber("GC-066").hotel(hotel).build();
+            Payment refundPayment = Payment.builder()
+                    .id(880L)
+                    .hotel(hotel)
+                    .groupContract(contract)
+                    .totalAmount(new BigDecimal("15000000.00"))
+                    .paymentPurpose(PaymentPurpose.REFUND)
+                    .paymentMethod(PaymentMethod.BANK_TRANSFER)
+                    .status(PaymentStatus.PENDING)
+                    .build();
+
+            when(paymentRepository.findById(880L)).thenReturn(Optional.of(refundPayment));
+            when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(financeMapper.toResponse(any(Payment.class))).thenAnswer(inv -> {
+                Payment p = inv.getArgument(0);
+                return PaymentResponse.builder().id(p.getId()).status(p.getStatus()).build();
+            });
+
+            ProcessRefundRequest req = ProcessRefundRequest.builder()
+                    .action(ProcessRefundRequest.RefundAction.APPROVE)
+                    .refundMethod(PaymentMethod.BANK_TRANSFER)
+                    .transactionReference("UNC-GROUP-066")
+                    .note("Chuyển khoản hoàn 50% cọc")
+                    .build();
+
+            PaymentResponse resp = paymentService.processRefund(880L, req);
+
+            assertThat(resp.getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+            verify(mfService).syncRefundSettledOnContract(66L, "BANK_TRANSFER", "UNC-GROUP-066");
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(paymentService, "masterFolioService", null);
+        }
+    }
 }

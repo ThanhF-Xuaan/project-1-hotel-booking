@@ -80,6 +80,11 @@ public class Invoice {
     @Builder.Default
     InvoiceStatus status = InvoiceStatus.DRAFT;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "einvoice_status", nullable = false, length = 30)
+    @Builder.Default
+    EinvoiceStatus einvoiceStatus = EinvoiceStatus.NOT_ISSUED;
+
     @Column(name = "issued_at")
     OffsetDateTime issuedAt;
 

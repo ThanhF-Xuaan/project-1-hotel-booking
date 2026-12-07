@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   DollarSign,
   Search,
@@ -14,6 +14,8 @@ import {
   History,
   RotateCcw,
   CreditCard,
+  ArrowRight,
+  Users,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
@@ -61,6 +63,7 @@ const REFERENCE_CONFIG: Record<
 const isGatewayMethod = (m: PaymentMethod): m is GatewayMethod => m === 'VNPAY';
 
 export const FolioPaymentPage: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const urlBookingId = searchParams.get('bookingId');
   const [bookingNumberInput, setBookingNumberInput] = useState('');
@@ -139,6 +142,9 @@ export const FolioPaymentPage: React.FC = () => {
   const [isListLoading, setIsListLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [listFilterKeyword, setListFilterKeyword] = useState('');
+  const [bookingStatusFilter, setBookingStatusFilter] = useState<'ALL' | BookingStatus>('ALL');
+  const [bookingTypeFilter, setBookingTypeFilter] = useState<'ALL' | 'FIT' | 'GIT'>('ALL');
+  const [expandedRoomBookingIds, setExpandedRoomBookingIds] = useState<Record<number, boolean>>({});
 
   const fetchFolioData = useCallback(async (query: string) => {
     if (!query) return;
@@ -437,8 +443,20 @@ export const FolioPaymentPage: React.FC = () => {
       });
     }
 
+    if (bookingStatusFilter !== 'ALL') {
+      list = list.filter((b) => b.status === bookingStatusFilter);
+    }
+
+    if (bookingTypeFilter !== 'ALL') {
+      list = list.filter((b) =>
+        bookingTypeFilter === 'GIT'
+          ? b.bookingType === 'GIT' || b.bookingType === 'CORPORATE'
+          : b.bookingType === 'FIT' || !b.bookingType
+      );
+    }
+
     return list;
-  }, [bookingList, bookingNumberInput, listFilterKeyword]);
+  }, [bookingList, bookingNumberInput, listFilterKeyword, bookingStatusFilter, bookingTypeFilter]);
 
   // Tự động tìm kiếm backend và nhảy nạp Folio ngay khi nhập từng số mã booking
   useEffect(() => {
@@ -547,19 +565,22 @@ export const FolioPaymentPage: React.FC = () => {
     switch (status) {
       case 'CONFIRMED':
         return (
-          <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
             Đã xác nhận
           </span>
         );
       case 'CANCELLED':
         return (
-          <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-red-50 text-red-700 border border-red-200">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full bg-red-50 text-red-700 border border-red-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
             Đã hủy
           </span>
         );
       default:
         return (
-          <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
             No-show
           </span>
         );
@@ -726,6 +747,9 @@ export const FolioPaymentPage: React.FC = () => {
     }
     if (p.transactionReference?.startsWith('REFUND-NETTING')) {
       return 'Hoàn cọc thừa sau bù trừ check-out';
+    }
+    if (p.contractNumber || p.transactionReference?.startsWith('REFUND-GC-')) {
+      return 'Hoàn tiền cọc hợp đồng khách đoàn (Hủy hợp đồng)';
     }
     return 'Yêu cầu hoàn tiền';
   };
@@ -913,25 +937,25 @@ export const FolioPaymentPage: React.FC = () => {
     switch (status) {
       case 'PAID':
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
             Đã thanh toán (PAID)
           </span>
         );
       case 'ISSUED':
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
             Đã phát hành (ISSUED)
           </span>
         );
       case 'CANCELLED':
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200">
+          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-50 text-red-700 border border-red-200">
             Đã hủy (CANCELLED)
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+          <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
             Nháp (DRAFT)
           </span>
         );
@@ -966,20 +990,24 @@ export const FolioPaymentPage: React.FC = () => {
       <div className="bg-white rounded-2xl border border-neutral-200 shadow-xs overflow-hidden">
         <div className="p-4 border-b border-neutral-200 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-neutral-900">Danh sách &amp; Tra cứu Đơn đặt phòng</span>
-              <span className="text-xs text-neutral-500 ml-2">
-                ({filteredBookingList.length} đơn • Chọn 1 đơn để xem công nợ &amp; Hóa đơn GTGT)
+              <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700">
+                {filteredBookingList.length} đơn
+              </span>
+              <span className="text-xs text-neutral-500 hidden sm:inline">
+                • Chọn 1 đơn để xem công nợ &amp; Hóa đơn GTGT
               </span>
             </div>
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               onClick={fetchBookingList}
               disabled={isListLoading}
+              className="whitespace-nowrap"
               title="Tải lại danh sách đơn đặt phòng mới nhất"
             >
-              <RefreshCw className={`w-4 h-4 mr-1.5 ${isListLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isListLoading ? 'animate-spin' : ''}`} />
               Tải lại danh sách
             </Button>
           </div>
@@ -1016,24 +1044,83 @@ export const FolioPaymentPage: React.FC = () => {
                 variant="primary"
                 onClick={() => fetchFolioData(bookingNumberInput)}
                 disabled={isLoading || !bookingNumberInput.trim()}
-                className="flex-1 md:flex-none"
+                className="flex-1 md:flex-none whitespace-nowrap"
                 title="Tìm đơn theo mã đặt phòng ở ô bên cạnh và mở chi tiết Folio"
               >
                 <Search className="w-4 h-4 mr-1.5" />
                 Tìm &amp; Mở Folio
               </Button>
-              {(bookingNumberInput || listFilterKeyword) && (
+              {(bookingNumberInput || listFilterKeyword || bookingStatusFilter !== 'ALL' || bookingTypeFilter !== 'ALL') && (
                 <Button
                   variant="outline"
                   onClick={() => {
                     setBookingNumberInput('');
                     setListFilterKeyword('');
+                    setBookingStatusFilter('ALL');
+                    setBookingTypeFilter('ALL');
                     setErrorMessage(null);
                   }}
+                  className="whitespace-nowrap"
                 >
                   Đặt lại
                 </Button>
               )}
+            </div>
+          </div>
+
+          {/* Bộ lọc nhanh trạng thái & loại booking */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'ALL', label: 'Tất cả trạng thái' },
+                  { key: 'CONFIRMED', label: 'Đã xác nhận' },
+                  { key: 'CANCELLED', label: 'Đã hủy' },
+                  { key: 'NO_SHOW', label: 'No-show' },
+                ] as const
+              ).map((item) => {
+                const active = bookingStatusFilter === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setBookingStatusFilter(item.key)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-neutral-900 text-white'
+                        : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200/70'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-xl">
+              {(
+                [
+                  { key: 'ALL', label: 'Tất cả' },
+                  { key: 'FIT', label: 'Khách lẻ' },
+                  { key: 'GIT', label: 'Khách đoàn' },
+                ] as const
+              ).map((t) => {
+                const active = bookingTypeFilter === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setBookingTypeFilter(t.key)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-red-600 shadow-2xs'
+                        : 'text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1052,25 +1139,36 @@ export const FolioPaymentPage: React.FC = () => {
               ? `Không tìm thấy đơn đặt phòng nào khớp mã "${bookingNumberInput}"`
               : listFilterKeyword.trim()
                 ? `Không tìm thấy đơn đặt phòng nào cho số phòng "${listFilterKeyword}"`
-                : 'Chưa có đơn đặt phòng nào — hãy tạo đơn ở mục Đặt phòng'}
+                : 'Không có đơn đặt phòng nào khớp bộ lọc hiện tại'}
           </div>
         ) : (
-          <div className="overflow-auto max-h-80">
+          <div className="overflow-x-auto max-h-[380px] overflow-y-auto">
             <table className="w-full text-left border-collapse text-sm">
-              <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-medium">
+              <thead className="sticky top-0 z-10 bg-neutral-50 border-b border-neutral-200 text-neutral-600 text-xs uppercase tracking-wider font-semibold">
                 <tr>
-                  <th className="p-3">Phòng vật lý / Mã đơn</th>
-                  <th className="p-3">Khách hàng</th>
-                  <th className="p-3">Khách sạn</th>
-                  <th className="p-3 text-right">Tổng tiền</th>
-                  <th className="p-3 text-center">Trạng thái</th>
-                  <th className="p-3"></th>
+                  <th className="px-4 py-3 whitespace-nowrap">Phòng vật lý / Mã đơn</th>
+                  <th className="px-4 py-3 whitespace-nowrap">Khách hàng</th>
+                  <th className="px-4 py-3 whitespace-nowrap">Khách sạn</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Tổng tiền</th>
+                  <th className="px-4 py-3 text-center whitespace-nowrap">Trạng thái</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {filteredBookingList.map((b) => {
                   const isActive = currentBooking?.bookingNumber === b.bookingNumber;
                   const hasName = b.guestName && b.guestName !== b.guestPhone;
+                  const isGroupBooking = b.bookingType === 'GIT' || b.bookingType === 'CORPORATE';
+                  const assignedRooms = b.bookingDetails?.flatMap((d) => d.bookingRooms || []) || [];
+                  const roomsWithInfo = assignedRooms.filter((r) => r.roomNumber);
+                  const isRoomsExpanded = Boolean(expandedRoomBookingIds[b.id]);
+                  const MAX_VISIBLE_ROOMS = 3;
+                  const visibleRooms = isRoomsExpanded
+                    ? roomsWithInfo
+                    : roomsWithInfo.slice(0, MAX_VISIBLE_ROOMS);
+                  const hiddenRoomCount = Math.max(0, roomsWithInfo.length - MAX_VISIBLE_ROOMS);
+                  const firstDetail = b.bookingDetails?.[0];
+
                   return (
                     <tr
                       key={b.id}
@@ -1083,68 +1181,96 @@ export const FolioPaymentPage: React.FC = () => {
                           handleSelectBooking(b);
                         }
                       }}
-                      className={`cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 ${isActive ? 'bg-red-50' : 'hover:bg-neutral-50'
-                        }`}
+                      className={`cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-inset focus:ring-red-500 ${
+                        isActive ? 'bg-red-50/70' : 'hover:bg-neutral-50/90'
+                      }`}
                     >
-                      <td className="p-3">
-                        {(() => {
-                          const assignedRooms = b.bookingDetails?.flatMap((d) => d.bookingRooms || []) || [];
-                          const roomsWithInfo = assignedRooms.filter((r) => r.roomNumber);
-                          if (roomsWithInfo.length > 0) {
-                            return (
-                              <div className="space-y-0.5">
-                                <div className="flex flex-wrap gap-1">
-                                  {roomsWithInfo.map((r, idx) => (
-                                    <span
-                                      key={r.id || idx}
-                                      className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-bold bg-red-50 text-red-700 border border-red-200"
-                                    >
-                                      Phòng {r.roomNumber}
-                                    </span>
-                                  ))}
-                                </div>
-                                <div className="text-[11px] font-mono text-neutral-400">
-                                  {b.bookingNumber}
-                                </div>
-                              </div>
-                            );
-                          }
-                          return (
+                      <td className="px-4 py-3 align-middle min-w-[240px] max-w-[320px]">
+                        <div className="space-y-1">
+                          {roomsWithInfo.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {visibleRooms.map((r, idx) => (
+                                <span
+                                  key={r.id || idx}
+                                  className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-xs font-bold bg-red-50 text-red-700 border border-red-200"
+                                >
+                                  Phòng {r.roomNumber}
+                                </span>
+                              ))}
+                              {hiddenRoomCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedRoomBookingIds((prev) => ({
+                                      ...prev,
+                                      [b.id]: !prev[b.id],
+                                    }));
+                                  }}
+                                  className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-lg text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 border border-neutral-200 cursor-pointer"
+                                  title={roomsWithInfo.map((r) => `P.${r.roomNumber}`).join(', ')}
+                                >
+                                  {isRoomsExpanded ? 'Thu gọn' : `+${hiddenRoomCount} phòng`}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
                             <div>
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-neutral-100 text-neutral-600">
+                              <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-md text-xs font-medium bg-neutral-100 text-neutral-600">
                                 Chưa xếp phòng
                               </span>
-                              <div className="text-[11px] font-mono text-neutral-400 mt-0.5">
-                                {b.bookingNumber}
-                              </div>
                             </div>
-                          );
-                        })()}
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="font-mono text-neutral-500">{b.bookingNumber}</span>
+                            {isGroupBooking && (
+                              <span className="inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 rounded bg-neutral-900 text-white text-[10px] font-bold">
+                                <Users className="w-2.5 h-2.5" />
+                                {b.bookingType === 'CORPORATE' ? 'B2B' : 'Đoàn GIT'}
+                              </span>
+                            )}
+                            {firstDetail?.checkInDate && firstDetail?.checkOutDate && (
+                              <span className="whitespace-nowrap text-neutral-400">
+                                • {firstDetail.checkInDate.slice(5)} → {firstDetail.checkOutDate.slice(5)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </td>
-                      <td className="p-3">
-                        <div className="font-medium text-neutral-900">
+                      <td className="px-4 py-3 align-middle min-w-[150px]">
+                        <div className="font-semibold text-neutral-900">
                           {hasName ? b.guestName : b.guestPhone}
                         </div>
-                        {hasName && (
-                          <div className="text-xs text-neutral-500">{b.guestPhone}</div>
-                        )}
+                        <div className="text-xs text-neutral-500 font-mono">
+                          {hasName ? b.guestPhone : ''}
+                          {b.companyName ? `${hasName && b.guestPhone ? ' • ' : ''}${b.companyName}` : ''}
+                        </div>
                       </td>
-                      <td className="p-3 text-neutral-700">{b.hotelName}</td>
-                      <td className="p-3 text-right font-semibold text-neutral-900">
+                      <td className="px-4 py-3 align-middle text-neutral-700 min-w-[160px] whitespace-nowrap">
+                        {b.hotelName}
+                      </td>
+                      <td className="px-4 py-3 align-middle text-right font-bold text-neutral-900 tabular-nums whitespace-nowrap">
                         {formatCurrency(b.totalAmount)}
                       </td>
-                      <td className="p-3 text-center">{bookingStatusBadge(b.status)}</td>
-                      <td className="p-3 text-right">
-                        <Button
-                          variant={isActive ? 'secondary' : 'ghost'}
-                          size="sm"
+                      <td className="px-4 py-3 align-middle text-center whitespace-nowrap">
+                        {bookingStatusBadge(b.status)}
+                      </td>
+                      <td className="px-4 py-3 align-middle text-right whitespace-nowrap">
+                        <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             handleSelectBooking(b);
                           }}
+                          className={`inline-flex items-center gap-1 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-red-600 text-white shadow-2xs'
+                              : 'bg-neutral-100 hover:bg-red-50 text-neutral-800 hover:text-red-700 border border-neutral-200 hover:border-red-200'
+                          }`}
                         >
-                          {isActive ? 'Đang xem' : 'Mở Folio →'}
-                        </Button>
+                          <span>{isActive ? 'Đang xem' : 'Mở Folio'}</span>
+                          {!isActive && <ArrowRight className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1723,7 +1849,7 @@ export const FolioPaymentPage: React.FC = () => {
       {/* KHỐI 3: LỊCH SỬ GIAO DỊCH & THANH TOÁN TOÀN HỆ THỐNG (1 BẢNG DUY NHẤT, LUÔN HIỂN THỊ) */}
       <div className="bg-white rounded-2xl border border-neutral-200 shadow-xs overflow-hidden">
         {/* TAB CHUYỂN ĐỔI CHẾ ĐỘ XEM: TẤT CẢ GIAO DỊCH vs YÊU CẦU HOÀN TIỀN */}
-        <div className="flex border-b border-neutral-200 bg-neutral-50/70 px-4 pt-2.5 gap-2">
+        <div className="flex overflow-x-auto border-b border-neutral-200 bg-neutral-50/70 px-4 pt-2.5 gap-2">
           <button
             type="button"
             onClick={() => {
@@ -1731,13 +1857,13 @@ export const FolioPaymentPage: React.FC = () => {
               setGlobalStatusFilter('ALL');
               setGlobalPage(1);
             }}
-            className={`px-4 py-2.5 text-xs font-bold rounded-t-xl border-t border-x transition-all cursor-pointer flex items-center gap-2 ${
+            className={`px-4 py-2.5 text-xs font-bold rounded-t-xl border-t border-x transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
               globalPurposeFilter === 'ALL'
                 ? 'bg-white border-neutral-200 text-neutral-900 border-b-2 border-b-white -mb-px shadow-2xs'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100/50'
             }`}
           >
-            <History className="w-4 h-4 text-neutral-600" />
+            <History className="w-4 h-4 text-neutral-600 shrink-0" />
             <span>Tất cả Giao dịch &amp; Thu ngân</span>
           </button>
 
@@ -1748,16 +1874,16 @@ export const FolioPaymentPage: React.FC = () => {
               setGlobalStatusFilter('ALL');
               setGlobalPage(1);
             }}
-            className={`px-4 py-2.5 text-xs font-bold rounded-t-xl border-t border-x transition-all cursor-pointer flex items-center gap-2 ${
+            className={`px-4 py-2.5 text-xs font-bold rounded-t-xl border-t border-x transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
               globalPurposeFilter === 'REFUND'
                 ? 'bg-white border-neutral-200 text-amber-700 border-b-2 border-b-white -mb-px shadow-2xs'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100/50'
             }`}
           >
-            <RotateCcw className="w-4 h-4 text-amber-600" />
+            <RotateCcw className="w-4 h-4 text-amber-600 shrink-0" />
             <span>Yêu Cầu Hoàn Tiền (Refund Requests)</span>
             {pendingRefundCount > 0 && (
-              <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-500 text-white animate-pulse">
+              <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-500 text-white whitespace-nowrap animate-pulse">
                 {pendingRefundCount} chờ duyệt
               </span>
             )}
@@ -1867,15 +1993,15 @@ export const FolioPaymentPage: React.FC = () => {
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
-            <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-medium">
+            <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 text-xs uppercase tracking-wider font-semibold">
               <tr>
-                <th className="p-3.5">Mã giao dịch</th>
-                <th className="p-3.5">Đơn đặt phòng / Phòng</th>
-                <th className="p-3.5">{globalPurposeFilter === 'REFUND' ? 'Lý do hoàn' : 'Phương thức'}</th>
-                <th className="p-3.5 text-right">Số tiền (VNĐ)</th>
-                <th className="p-3.5 text-center">Trạng thái</th>
-                <th className="p-3.5">Thời gian</th>
-                <th className="p-3.5 text-center">Thao tác</th>
+                <th className="p-3.5 whitespace-nowrap">Mã giao dịch</th>
+                <th className="p-3.5 whitespace-nowrap">Đơn đặt phòng / Phòng</th>
+                <th className="p-3.5 whitespace-nowrap">{globalPurposeFilter === 'REFUND' ? 'Lý do hoàn' : 'Phương thức'}</th>
+                <th className="p-3.5 text-right whitespace-nowrap">Số tiền (VNĐ)</th>
+                <th className="p-3.5 text-center whitespace-nowrap">Trạng thái</th>
+                <th className="p-3.5 whitespace-nowrap">Thời gian</th>
+                <th className="p-3.5 text-center whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
@@ -1921,11 +2047,19 @@ export const FolioPaymentPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
+                            if (p.contractNumber && !p.bookingNumber) {
+                              navigate('/admin/groups');
+                              return;
+                            }
                             setBookingNumberInput(bookingCode);
                             void fetchFolioData(bookingCode);
                           }}
                           className="text-left group cursor-pointer"
-                          title="Nhấp để mở chi tiết Folio & Hóa đơn của đơn này"
+                          title={
+                            p.contractNumber && !p.bookingNumber
+                              ? 'Nhấp để mở Quản lý Khách đoàn & Master Folio'
+                              : 'Nhấp để mở chi tiết Folio & Hóa đơn của đơn này'
+                          }
                         >
                           <div className="font-mono text-xs font-bold text-red-600 group-hover:underline">
                             {bookingCode}
@@ -1964,7 +2098,7 @@ export const FolioPaymentPage: React.FC = () => {
                           </>
                         )}
                       </td>
-                      <td className={`p-3.5 text-right font-bold ${
+                      <td className={`p-3.5 text-right font-bold tabular-nums whitespace-nowrap ${
                         p.paymentPurpose === 'REFUND' ? 'text-amber-600' : 'text-neutral-900'
                       }`}>
                         {p.paymentPurpose === 'REFUND' ? `-${formatCurrency(p.totalAmount)}` : formatCurrency(p.totalAmount)}
@@ -1972,28 +2106,28 @@ export const FolioPaymentPage: React.FC = () => {
                           <div className="text-[10px] text-amber-600 font-normal">Xuất hoàn trả</div>
                         )}
                       </td>
-                      <td className="p-3.5 text-center">
+                      <td className="p-3.5 text-center whitespace-nowrap">
                         <PaymentStatusBadge status={p.status} />
                       </td>
-                      <td className="p-3.5 text-xs text-neutral-500">
+                      <td className="p-3.5 text-xs text-neutral-500 whitespace-nowrap">
                         {p.paidAt
                           ? new Date(p.paidAt).toLocaleString('vi-VN')
                           : p.createdAt
                             ? new Date(p.createdAt).toLocaleString('vi-VN')
                             : 'N/A'}
                       </td>
-                      <td className="p-3.5 text-center">
-                        <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <td className="p-3.5 text-center whitespace-nowrap">
+                        <div className="flex flex-nowrap items-center justify-center gap-1.5">
                           {p.status === 'PENDING' && (
                             <>
                               {p.paymentPurpose === 'REFUND' ? (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenProcessRefundModal(p)}
-                                  className="text-xs text-amber-800 hover:text-amber-950 font-bold px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 flex items-center gap-1 cursor-pointer shadow-2xs"
+                                  className="text-xs text-amber-800 hover:text-amber-950 font-bold whitespace-nowrap px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 inline-flex items-center gap-1 cursor-pointer shadow-2xs"
                                   title="Kế toán duyệt hoặc từ chối hoàn tiền"
                                 >
-                                  <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                                  <RotateCcw className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                                   Xử lý hoàn tiền
                                 </button>
                               ) : (
@@ -2001,19 +2135,19 @@ export const FolioPaymentPage: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => setActionConfirm({ type: 'complete', payment: p })}
-                                    className="text-xs text-emerald-700 hover:text-emerald-900 font-semibold px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 flex items-center gap-1 cursor-pointer"
+                                    className="text-xs text-emerald-700 hover:text-emerald-900 font-semibold whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 inline-flex items-center gap-1 cursor-pointer"
                                     title="Xác nhận giao dịch thành công (PENDING → SUCCESS)"
                                   >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                     Xác nhận
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => setActionConfirm({ type: 'cancel', payment: p })}
-                                    className="text-xs text-red-600 hover:text-red-800 font-semibold px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 flex items-center gap-1 cursor-pointer"
+                                    className="text-xs text-red-600 hover:text-red-800 font-semibold whitespace-nowrap px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 inline-flex items-center gap-1 cursor-pointer"
                                     title="Hủy giao dịch PENDING & mở khóa Redis"
                                   >
-                                    <XCircle className="w-3.5 h-3.5" />
+                                    <XCircle className="w-3.5 h-3.5 shrink-0" />
                                     Hủy
                                   </button>
                                 </>
@@ -2025,16 +2159,16 @@ export const FolioPaymentPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => void handleOpenReceiptForPayment(p)}
-                                className="text-xs text-neutral-700 hover:text-neutral-900 font-semibold px-2 py-1 rounded-md hover:bg-neutral-100 flex items-center gap-1 border border-neutral-200 cursor-pointer"
+                                className="text-xs text-neutral-700 hover:text-neutral-900 font-semibold whitespace-nowrap px-2 py-1 rounded-md hover:bg-neutral-100 inline-flex items-center gap-1 border border-neutral-200 cursor-pointer"
                               >
-                                <Printer className="w-3.5 h-3.5" />
+                                <Printer className="w-3.5 h-3.5 shrink-0" />
                                 Biên lai
                               </button>
                               {p.paymentPurpose !== 'REFUND' && (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenRefundModal(p)}
-                                  className="text-xs text-amber-700 hover:text-amber-900 font-semibold px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
+                                  className="text-xs text-amber-700 hover:text-amber-900 font-semibold whitespace-nowrap px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
                                 >
                                   Hoàn tiền
                                 </button>
@@ -2048,7 +2182,7 @@ export const FolioPaymentPage: React.FC = () => {
                                 setBookingNumberInput(bookingCode);
                                 void fetchFolioData(bookingCode);
                               }}
-                              className="text-xs text-red-600 hover:text-red-800 font-semibold px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 cursor-pointer"
+                              className="text-xs text-red-600 hover:text-red-800 font-semibold whitespace-nowrap px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 cursor-pointer"
                             >
                               Mở Folio
                             </button>
@@ -2057,9 +2191,9 @@ export const FolioPaymentPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => void handleOpenReceiptForPayment(p)}
-                              className="text-xs text-neutral-600 hover:text-neutral-900 font-semibold px-2 py-1 rounded-md hover:bg-neutral-100 flex items-center gap-1 border border-neutral-200 cursor-pointer"
+                              className="text-xs text-neutral-600 hover:text-neutral-900 font-semibold whitespace-nowrap px-2 py-1 rounded-md hover:bg-neutral-100 inline-flex items-center gap-1 border border-neutral-200 cursor-pointer"
                             >
-                              <Printer className="w-3.5 h-3.5" />
+                              <Printer className="w-3.5 h-3.5 shrink-0" />
                               Biên lai
                             </button>
                           )}
@@ -2256,9 +2390,14 @@ export const FolioPaymentPage: React.FC = () => {
             {/* Box tóm tắt thông tin */}
             <div className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-neutral-500">Mã đơn đặt phòng:</span>
+                <span className="text-neutral-500">
+                  {processRefundTarget.contractNumber ? 'Mã hợp đồng đoàn:' : 'Mã đơn đặt phòng:'}
+                </span>
                 <span className="font-bold text-neutral-900">
-                  {processRefundTarget.bookingNumber || `BK-${processRefundTarget.bookingId}`}
+                  {processRefundTarget.contractNumber
+                    ? processRefundTarget.contractNumber
+                    : processRefundTarget.bookingNumber ||
+                      (processRefundTarget.bookingId ? `BK-${processRefundTarget.bookingId}` : 'N/A')}
                 </span>
               </div>
               <div className="flex items-center justify-between">

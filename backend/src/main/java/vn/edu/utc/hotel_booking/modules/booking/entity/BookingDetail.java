@@ -3,6 +3,7 @@ package vn.edu.utc.hotel_booking.modules.booking.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -75,6 +76,7 @@ public class BookingDetail {
     OffsetDateTime updatedAt;
 
     @OneToMany(mappedBy = "bookingDetail", cascade = CascadeType.ALL, orphanRemoval = true)
+    @BatchSize(size = 50)
     @Builder.Default
     List<BookingRoom> bookingRooms = new ArrayList<>();
 }

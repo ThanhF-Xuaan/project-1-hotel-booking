@@ -43,6 +43,8 @@ public interface StayGuestRepository extends JpaRepository<StayGuest, Long> {
 
     Optional<StayGuest> findFirstByHotelIdAndBookingIdAndDocumentNumberAndIsDeletedFalse(Short hotelId, Long bookingId, String documentNumber);
 
+    List<StayGuest> findByBookingIdAndIsDeletedFalse(Long bookingId);
+
     Optional<StayGuest> findFirstByHotelIdAndBookingIdAndDocumentNumberAndActualCheckOutTimeIsNullAndIsDeletedFalse(Short hotelId, Long bookingId, String documentNumber);
 
     Optional<StayGuest> findFirstByHotelIdAndRoomNumberAndDocumentNumberAndActualCheckOutTimeIsNullAndIsDeletedFalse(Short hotelId, String roomNumber, String documentNumber);

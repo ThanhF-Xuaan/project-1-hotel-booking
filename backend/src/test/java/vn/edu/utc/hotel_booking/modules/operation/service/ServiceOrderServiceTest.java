@@ -453,6 +453,11 @@ class ServiceOrderServiceTest {
         assertThat(response.getTotalAmount()).isEqualByComparingTo("17325000.00");
         verifyNoInteractions(folioLedgerService);
         verify(eventPublisher, times(2)).publishEvent(any(vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent.class));
+        verify(eventPublisher).publishEvent(argThat((Object ev) ->
+                ev instanceof vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent cse
+                        && cse.phase() == vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent.Phase.CREATED
+                        && cse.vatRate() != null
+                        && cse.vatRate().compareTo(new BigDecimal("10.00")) == 0));
     }
 
     @Test

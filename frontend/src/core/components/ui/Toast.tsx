@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
@@ -17,7 +18,7 @@ export interface ToastContainerProps {
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
   useEffect(() => {
     if (toasts.length === 0) return;
-    const timers = toasts.map((t) => setTimeout(() => onDismiss(t.id), 4500));
+    const timers = toasts.map((t) => setTimeout(() => onDismiss(t.id), 5000));
     return () => {
       timers.forEach(clearTimeout);
     };
@@ -25,8 +26,11 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
 
   if (toasts.length === 0) return null;
 
-  return (
-    <div className="fixed top-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none">
+  return createPortal(
+    <div
+      aria-live="polite"
+      className="fixed top-5 right-5 z-[11000] flex flex-col gap-2.5 max-w-md w-[calc(100vw-2.5rem)] pointer-events-none"
+    >
       {toasts.map((t) => {
         const isSuccess = t.type === 'success';
         return (
@@ -34,7 +38,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
             key={t.id}
             role="status"
             className={cn(
-              'pointer-events-auto flex items-start gap-3 p-4 rounded-2xl border shadow-xl bg-white transition-all duration-200',
+              'pointer-events-auto flex items-start gap-3 p-4 rounded-2xl border shadow-xl bg-white transition-all duration-200 animate-in fade-in slide-in-from-top-2',
               isSuccess ? 'border-emerald-200' : 'border-red-200'
             )}
           >
@@ -63,7 +67,8 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
           </div>
         );
       })}
-    </div>
+    </div>,
+    document.body
   );
 };
 

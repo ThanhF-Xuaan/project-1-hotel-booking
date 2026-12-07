@@ -19,7 +19,12 @@ import { hotelService } from '../../organization/services/hotel.service';
 import { staffService, type StaffDto } from '../../organization/services/staff.service';
 import { hotelRoomTypeService } from '../../inventory/services/hotelRoomType.service';
 import type { HotelRoomTypeDto } from '../../inventory/types/inventory.types';
-import type { GroupContractCreateRequest, GroupInquiryResponse } from '../types/groupBooking.types';
+import type {
+  GroupContractCreateRequest,
+  GroupContractQuoteResponse,
+  GroupInquiryResponse,
+  NightlyVatBreakdownItem,
+} from '../types/groupBooking.types';
 import { Select } from '../../../core/components/ui/Select';
 import DateInput from '../../../core/components/ui/DateInput';
 import { apiClient } from '../../../core/api/client';
@@ -37,7 +42,22 @@ interface RoomTypeItem {
   id: number;
   name: string;
   basePrice: number;
+  totalQuantity: number;
+  taxCategoryId?: number;
 }
+
+interface RoomAvailabilityItemDto {
+  hotelRoomTypeId: number;
+  date: string;
+  availableCount?: number;
+}
+
+const addDaysIso = (isoDate: string, delta: number): string => {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return isoDate;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + delta));
+  return dt.toISOString().split('T')[0];
+};
 
 const getInitialDates = () => {
   const today = new Date();
@@ -105,7 +125,11 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     : (prefillInquiry?.hotelId || displayHotels[0]?.id || 1);
   const [availableRoomTypes, setAvailableRoomTypes] = useState<RoomTypeItem[]>([]);
   const [isLoadingRoomTypes, setIsLoadingRoomTypes] = useState(false);
+  const [roomAvailabilityMap, setRoomAvailabilityMap] = useState<Record<number, number>>({});
+  const [isLoadingAvailability, setIsLoadingAvailability] = useState(false);
   const [vatRate, setVatRate] = useState<number>(10);
+  const [contractQuote, setContractQuote] = useState<GroupContractQuoteResponse | null>(null);
+  const [isLoadingQuote, setIsLoadingQuote] = useState(false);
 
   // Staff / Employee handling
   const [staffs, setStaffs] = useState<StaffDto[]>([]);
@@ -198,6 +222,8 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     setCheckInDate(defCheckIn);
     setCheckOutDate(defCheckOut);
     setTotalGuests(12);
+    setRoomAvailabilityMap({});
+    setContractQuote(null);
     setBlocks(createDefaultRoomBlock(availableRoomTypes));
     setSpecialRequests('');
     setIsSubmitting(false);
@@ -327,7 +353,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
       if (!ignore) setIsLoadingRoomTypes(true);
     });
     hotelRoomTypeService
-      .filter({ hotelId: Number(effectiveHotelId), page: 0, pageSize: 50 })
+      .filter({ hotelId: Number(effectiveHotelId), status: 'ACTIVE', page: 0, pageSize: 50 })
       .then((res) => {
         if (ignore) return;
         const content = res.result?.content || [];
@@ -335,23 +361,12 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
           id: rt.id,
           name: rt.roomTypeName || rt.roomTypeCode || `Hạng phòng #${rt.id}`,
           basePrice: Number(rt.basePrice) || 1200000,
+          totalQuantity: Number(rt.totalQuantity) || 0,
+          taxCategoryId: rt.taxCategoryId,
         }));
 
-        const firstTaxCategoryId = content[0]?.taxCategoryId;
-        apiClient
-          .get<number>('/api/v1/pricing/vat-rules/effective', {
-            params: firstTaxCategoryId ? { taxCategoryId: firstTaxCategoryId } : undefined,
-          })
-          .then((vatRes) => {
-            if (!ignore && typeof vatRes.result === 'number' && vatRes.result > 0) {
-              setVatRate(vatRes.result);
-            }
-          })
-          .catch(() => {
-            // Giữ vatRate mặc định nếu chưa có cấu hình riêng
-          });
-
         setAvailableRoomTypes(items);
+        setRoomAvailabilityMap({});
 
         const inquiryRoomTypes =
           prefillInquiry && Number(effectiveHotelId) === Number(prefillInquiry.hotelId)
@@ -359,17 +374,25 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
             : [];
 
         if (inquiryRoomTypes.length > 0) {
-          setBlocks(
-            inquiryRoomTypes.map((rt) => {
-              const matchedItem = items.find((it) => it.id === rt.hotelRoomTypeId);
-              return {
+          const dedupedBlocks = new Map<
+            number,
+            { hotelRoomTypeId: number; roomTypeName: string; blockedRooms: number; negotiatedRatePerNight: number }
+          >();
+          inquiryRoomTypes.forEach((rt) => {
+            const matchedItem = items.find((it) => it.id === rt.hotelRoomTypeId);
+            const existing = dedupedBlocks.get(rt.hotelRoomTypeId);
+            if (existing) {
+              existing.blockedRooms += rt.requestedRooms || 1;
+            } else {
+              dedupedBlocks.set(rt.hotelRoomTypeId, {
                 hotelRoomTypeId: rt.hotelRoomTypeId,
                 roomTypeName: matchedItem?.name || rt.roomTypeName || `Hạng phòng #${rt.hotelRoomTypeId}`,
                 blockedRooms: rt.requestedRooms || 6,
                 negotiatedRatePerNight: matchedItem?.basePrice || 1200000,
-              };
-            })
-          );
+              });
+            }
+          });
+          setBlocks(Array.from(dedupedBlocks.values()));
         } else {
           const defaultBlockedRooms =
             prefillInquiry && Number(effectiveHotelId) === Number(prefillInquiry.hotelId)
@@ -420,6 +443,145 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     };
   }, [isOpen, effectiveHotelId, prefillInquiry]);
 
+  // Query live per-room-type availability for [checkInDate, checkOutDate)
+  useEffect(() => {
+    let ignore = false;
+    if (!isOpen || availableRoomTypes.length === 0 || !checkInDate || !checkOutDate || checkOutDate <= checkInDate) {
+      Promise.resolve().then(() => {
+        if (!ignore) setRoomAvailabilityMap({});
+      });
+      return () => {
+        ignore = true;
+      };
+    }
+
+    const lastNight = addDaysIso(checkOutDate, -1);
+    Promise.resolve().then(() => {
+      if (!ignore) setIsLoadingAvailability(true);
+    });
+
+    Promise.all(
+      availableRoomTypes.map(async (rt) => {
+        try {
+          const res = await apiClient.post<RoomAvailabilityItemDto[]>('/api/v1/inventory/availability/query', {
+            hotelRoomTypeId: rt.id,
+            startDate: checkInDate,
+            endDate: lastNight,
+          });
+          const rows = res.result || [];
+          if (rows.length === 0) return null;
+          const minAvail = rows.reduce((minVal, item) => {
+            const avail = Math.max(0, Number(item.availableCount ?? 0));
+            return Math.min(minVal, avail);
+          }, Number.MAX_SAFE_INTEGER);
+          return {
+            id: rt.id,
+            minAvail: Math.min(rt.totalQuantity, minAvail),
+          };
+        } catch {
+          return null;
+        }
+      })
+    )
+      .then((results) => {
+        if (ignore) return;
+        const nextMap: Record<number, number> = {};
+        results.forEach((entry) => {
+          if (entry) {
+            nextMap[entry.id] = entry.minAvail;
+          }
+        });
+        setRoomAvailabilityMap(nextMap);
+      })
+      .finally(() => {
+        if (!ignore) {
+          setIsLoadingAvailability(false);
+        }
+      });
+
+    return () => {
+      ignore = true;
+    };
+  }, [isOpen, availableRoomTypes, checkInDate, checkOutDate]);
+
+  // Tính báo giá hợp đồng chuẩn xác từ Backend theo từng hạng phòng x từng đêm (hỗ trợ giao thoa VAT 2026 -> 2027)
+  useEffect(() => {
+    let ignore = false;
+    if (!isOpen || !checkInDate || !checkOutDate || checkOutDate <= checkInDate || blocks.length === 0) {
+      Promise.resolve().then(() => {
+        if (!ignore) {
+          setContractQuote(null);
+          setIsLoadingQuote(false);
+        }
+      });
+      return () => {
+        ignore = true;
+      };
+    }
+
+    const timer = setTimeout(async () => {
+      if (ignore) return;
+      setIsLoadingQuote(true);
+      try {
+        const res = await groupBookingService.quoteContract({
+          hotelId: effectiveHotelId ? Number(effectiveHotelId) : undefined,
+          checkInDate,
+          checkOutDate,
+          serviceFeeRate: 5.0,
+          depositRate: 50.0,
+          roomBlocks: blocks.map((b) => ({
+            hotelRoomTypeId: b.hotelRoomTypeId,
+            blockedRooms: Math.max(1, Number(b.blockedRooms) || 1),
+            negotiatedRatePerNight: Math.max(0, Number(b.negotiatedRatePerNight) || 0),
+          })),
+        });
+        if (!ignore && res.result) {
+          setContractQuote(res.result);
+          if (typeof res.result.vatRate === 'number' && res.result.vatRate >= 0) {
+            setVatRate(res.result.vatRate);
+          }
+        }
+      } catch {
+        // Fallback: tra cứu thuế suất VAT từng đêm theo ngày lưu trú nếu quote endpoint tạm lỗi
+        try {
+          const d1Local = new Date(checkInDate);
+          const d2Local = new Date(checkOutDate);
+          const nightCount = Math.min(365, Math.max(1, Math.ceil((d2Local.getTime() - d1Local.getTime()) / 86400000)));
+          const firstTaxCatId = availableRoomTypes.find((t) => t.id === blocks[0]?.hotelRoomTypeId)?.taxCategoryId;
+          const nightlyRates = await Promise.all(
+            Array.from({ length: nightCount }, (_, idx) => {
+              const stayDate = addDaysIso(checkInDate, idx);
+              return apiClient
+                .get<number>('/api/v1/pricing/vat-rules/effective', {
+                  params: firstTaxCatId ? { taxCategoryId: firstTaxCatId, date: stayDate } : { date: stayDate },
+                })
+                .then((r) => (typeof r.result === 'number' && r.result > 0 ? r.result : 10))
+                .catch(() => 10);
+            })
+          );
+          if (!ignore && nightlyRates.length > 0) {
+            const avgRate = Number(
+              (nightlyRates.reduce((s, v) => s + v, 0) / nightlyRates.length).toFixed(2)
+            );
+            setVatRate(avgRate);
+            setContractQuote(null);
+          }
+        } catch {
+          if (!ignore) setContractQuote(null);
+        }
+      } finally {
+        if (!ignore) {
+          setIsLoadingQuote(false);
+        }
+      }
+    }, 180);
+
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, effectiveHotelId, checkInDate, checkOutDate, blocks, availableRoomTypes]);
+
   if (!isOpen) return null;
 
   const handleSelectExistingCompany = (id: number, forceOverwriteContact = false) => {
@@ -442,47 +604,87 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
   const d1 = new Date(checkInDate);
   const d2 = new Date(checkOutDate);
   const nights = Math.max(1, Math.ceil((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)));
+  const todayMidnight = new Date();
+  todayMidnight.setHours(0, 0, 0, 0);
+  const daysUntilCheckIn = Math.ceil((d1.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
+  const isShortLeadWithin3Days = Number.isFinite(daysUntilCheckIn) && daysUntilCheckIn < 3;
 
-  const subtotal = blocks.reduce(
+  const localSubtotal = blocks.reduce(
     (acc, b) => acc + (Number(b.blockedRooms) || 0) * (Number(b.negotiatedRatePerNight) || 0) * nights,
     0
   );
-  const serviceFee = Math.round(subtotal * 0.05);
-  const vat = Math.round((subtotal + serviceFee) * (vatRate / 100));
-  const totalContractValue = subtotal + serviceFee + vat;
-  const depositRequired = Math.round(totalContractValue * 0.5);
+  const localServiceFee = Math.round(localSubtotal * 0.05);
+  const localVat = Math.round((localSubtotal + localServiceFee) * (vatRate / 100));
+  const localTotalContractValue = localSubtotal + localServiceFee + localVat;
+  const localDepositRequired = Math.round(localTotalContractValue * 0.5);
+
+  const isQuoteSynced = Boolean(
+    contractQuote &&
+      contractQuote.nights === nights &&
+      contractQuote.totalRooms === totalRooms &&
+      Math.round(Number(contractQuote.subtotalAmount || 0)) === Math.round(localSubtotal)
+  );
+
+  const subtotal = isQuoteSynced ? Number(contractQuote!.subtotalAmount) : localSubtotal;
+  const serviceFee = isQuoteSynced ? Number(contractQuote!.serviceFeeAmount) : localServiceFee;
+  const effectiveVatRate = isQuoteSynced ? Number(contractQuote!.vatRate) : vatRate;
+  const vat = isQuoteSynced ? Number(contractQuote!.vatAmount) : localVat;
+  const totalContractValue = isQuoteSynced ? Number(contractQuote!.totalContractValue) : localTotalContractValue;
+  const depositRequired = isQuoteSynced ? Number(contractQuote!.depositAmount) : localDepositRequired;
+
+  const nightlyBreakdown: NightlyVatBreakdownItem[] = isQuoteSynced ? contractQuote!.nightlyBreakdown || [] : [];
+  const distinctNightVatRates = Array.from(new Set(nightlyBreakdown.map((n) => Number(n.vatRate))));
+  const hasMixedVatRates = distinctNightVatRates.length > 1;
+
+  const getRoomTypeInfo = (hotelRoomTypeId: number) =>
+    availableRoomTypes.find((t) => t.id === hotelRoomTypeId);
+
+  const getMaxRoomsForType = (hotelRoomTypeId: number): number | undefined => {
+    const rt = getRoomTypeInfo(hotelRoomTypeId);
+    const avail = roomAvailabilityMap[hotelRoomTypeId];
+    if (rt && avail !== undefined) {
+      return Math.min(rt.totalQuantity, avail);
+    }
+    if (avail !== undefined) return avail;
+    if (rt) return rt.totalQuantity;
+    return undefined;
+  };
+
+  const hasUnusedRoomType = availableRoomTypes.some(
+    (t) => !blocks.some((b) => b.hotelRoomTypeId === t.id)
+  );
 
   const handleAddBlock = () => {
-    const unused = availableRoomTypes.find(
+    const unusedList = availableRoomTypes.filter(
       (t) => !blocks.some((b) => b.hotelRoomTypeId === t.id)
     );
-    if (unused) {
-      setBlocks((prev) => [
-        ...prev,
-        {
-          hotelRoomTypeId: unused.id,
-          roomTypeName: unused.name,
-          blockedRooms: 2,
-          negotiatedRatePerNight: unused.basePrice,
-        },
-      ]);
-    } else if (availableRoomTypes.length > 0) {
-      const first = availableRoomTypes[0];
-      setBlocks((prev) => [
-        ...prev,
-        {
-          hotelRoomTypeId: first.id,
-          roomTypeName: first.name,
-          blockedRooms: 2,
-          negotiatedRatePerNight: first.basePrice,
-        },
-      ]);
+    if (unusedList.length === 0) {
+      return;
     }
+    const unused =
+      unusedList.find((t) => (getMaxRoomsForType(t.id) ?? 0) > 0) || unusedList[0];
+    const maxForUnused = getMaxRoomsForType(unused.id);
+    const initialRooms =
+      maxForUnused !== undefined && maxForUnused > 0 ? Math.min(2, maxForUnused) : 1;
+
+    setBlocks((prev) => [
+      ...prev,
+      {
+        hotelRoomTypeId: unused.id,
+        roomTypeName: unused.name,
+        blockedRooms: initialRooms,
+        negotiatedRatePerNight: unused.basePrice,
+      },
+    ]);
+    clearFieldError('roomBlocks');
+    clearFieldError('totalRooms');
   };
 
   const handleRemoveBlock = (index: number) => {
     if (blocks.length <= 1) return;
     setBlocks((prev) => prev.filter((_, i) => i !== index));
+    clearFieldError('roomBlocks');
+    clearFieldError(`block_${index}`);
   };
 
   const handleBlockChange = (
@@ -490,22 +692,43 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     field: 'hotelRoomTypeId' | 'blockedRooms' | 'negotiatedRatePerNight',
     val: string | number
   ) => {
+    if (field === 'hotelRoomTypeId') {
+      const nextRoomTypeId = Number(val);
+      const isDuplicate = blocks.some(
+        (other, otherIdx) => otherIdx !== index && other.hotelRoomTypeId === nextRoomTypeId
+      );
+      if (isDuplicate) {
+        return;
+      }
+    }
+
     setBlocks((prev) => {
       const copy = [...prev];
       if (field === 'hotelRoomTypeId') {
         const selected = availableRoomTypes.find((t) => t.id === Number(val));
         if (selected) {
-          copy[index].hotelRoomTypeId = selected.id;
-          copy[index].roomTypeName = selected.name;
-          copy[index].negotiatedRatePerNight = selected.basePrice;
+          copy[index] = {
+            ...copy[index],
+            hotelRoomTypeId: selected.id,
+            roomTypeName: selected.name,
+            negotiatedRatePerNight: selected.basePrice,
+          };
         }
       } else if (field === 'blockedRooms') {
-        copy[index].blockedRooms = Math.max(1, Number(val) || 1);
+        copy[index] = {
+          ...copy[index],
+          blockedRooms: Math.max(1, Math.floor(Number(val) || 1)),
+        };
       } else if (field === 'negotiatedRatePerNight') {
-        copy[index].negotiatedRatePerNight = Math.max(0, Number(val) || 0);
+        copy[index] = {
+          ...copy[index],
+          negotiatedRatePerNight: Math.max(0, Number(val) || 0),
+        };
       }
       return copy;
     });
+    clearFieldError('roomBlocks');
+    clearFieldError(`block_${index}`);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -546,6 +769,32 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
     if (totalRooms < 6) {
       errors.totalRooms = `Quy định khách đoàn (GIT) yêu cầu tối thiểu 6 phòng (hiện tại: ${totalRooms} phòng)`;
     }
+
+    const seenRoomTypeIds = new Set<number>();
+    blocks.forEach((b, idx) => {
+      if (seenRoomTypeIds.has(b.hotelRoomTypeId)) {
+        const msg = `Hạng phòng "${b.roomTypeName}" đang bị chọn trùng. Vui lòng giữ 1 dòng cho mỗi hạng phòng.`;
+        errors[`block_${idx}`] = msg;
+        if (!errors.roomBlocks) errors.roomBlocks = msg;
+        return;
+      }
+      seenRoomTypeIds.add(b.hotelRoomTypeId);
+
+      const rt = getRoomTypeInfo(b.hotelRoomTypeId);
+      const physCap = rt?.totalQuantity;
+      const availCap = roomAvailabilityMap[b.hotelRoomTypeId];
+      const requested = Number(b.blockedRooms) || 0;
+
+      if (physCap !== undefined && requested > physCap) {
+        const msg = `Hạng phòng "${b.roomTypeName}" chỉ có tối đa ${physCap} phòng vật lý (đang chọn ${requested} phòng).`;
+        errors[`block_${idx}`] = msg;
+        if (!errors.roomBlocks) errors.roomBlocks = msg;
+      } else if (availCap !== undefined && requested > availCap) {
+        const msg = `Hạng phòng "${b.roomTypeName}" chỉ còn tối đa ${availCap} phòng khả dụng trong khoảng ${checkInDate} → ${checkOutDate} (đang chọn ${requested} phòng).`;
+        errors[`block_${idx}`] = msg;
+        if (!errors.roomBlocks) errors.roomBlocks = msg;
+      }
+    });
     if (newContactEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newContactEmail.trim())) {
       errors.newContactEmail = 'Định dạng email liên hệ không hợp lệ';
     }
@@ -622,7 +871,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
         totalRooms,
         totalGuests: Math.max(1, Number(totalGuests) || totalRooms * 2),
         serviceFeeRate: 5.0,
-        vatRate,
+        vatRate: effectiveVatRate,
         depositRate: 50.0,
         specialRequests: specialRequests.trim() || undefined,
         governingLaw: 'VIETNAMESE_LAW',
@@ -1169,96 +1418,162 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
                 <h3 className="text-xs font-black uppercase text-neutral-900 tracking-wider">
                   3. Thiết Lập Khối Phòng Đoàn (Room Block)
                 </h3>
-                {isLoadingRoomTypes && (
+                {(isLoadingRoomTypes || isLoadingAvailability) && (
                   <span className="text-[11px] text-neutral-500 flex items-center gap-1 font-normal">
                     <Loader2 className="w-3 h-3 animate-spin text-red-600" />
-                    Đang tải hạng phòng từ server...
+                    {isLoadingRoomTypes ? 'Đang tải hạng phòng...' : 'Đang kiểm tra tồn phòng khả dụng...'}
                   </span>
                 )}
               </div>
               <button
                 type="button"
                 onClick={handleAddBlock}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                disabled={!hasUnusedRoomType || availableRoomTypes.length === 0}
+                title={
+                  hasUnusedRoomType
+                    ? 'Thêm hạng phòng mới cho hợp đồng'
+                    : 'Đã chọn hết tất cả hạng phòng của khách sạn'
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-neutral-100"
               >
                 <Plus className="w-3.5 h-3.5 text-neutral-600" />
-                Thêm loại phòng
+                {hasUnusedRoomType ? 'Thêm loại phòng' : 'Đã hết loại phòng'}
               </button>
             </div>
 
-            {fieldErrors.totalRooms && (
-              <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2 text-red-700 text-xs font-semibold animate-in fade-in">
+            {(fieldErrors.totalRooms || fieldErrors.roomBlocks) && (
+              <div className="has-field-error p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2 text-red-700 text-xs font-semibold animate-in fade-in">
                 <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                <span>{fieldErrors.totalRooms}</span>
+                <span>{fieldErrors.totalRooms || fieldErrors.roomBlocks}</span>
               </div>
             )}
 
             <div className="space-y-3">
-              {blocks.map((block, idx) => (
-                <div
-                  key={idx}
-                  className="p-3.5 bg-neutral-50 rounded-xl border border-neutral-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
-                >
-                  <div className="md:col-span-6">
-                    <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
-                      Loại phòng
-                    </label>
-                    <Select<number>
-                      value={block.hotelRoomTypeId}
-                      onChange={(val) => handleBlockChange(idx, 'hotelRoomTypeId', val)}
-                      options={availableRoomTypes.map((t) => ({
-                        value: t.id,
-                        label: t.name,
-                        badge: `${t.basePrice.toLocaleString('vi-VN')} đ/đêm`,
-                      }))}
-                      size="sm"
-                    />
-                  </div>
+              {blocks.map((block, idx) => {
+                const rtInfo = getRoomTypeInfo(block.hotelRoomTypeId);
+                const physCap = rtInfo?.totalQuantity;
+                const availCap = roomAvailabilityMap[block.hotelRoomTypeId];
+                const maxAllowed = getMaxRoomsForType(block.hotelRoomTypeId);
+                const rowError = fieldErrors[`block_${idx}`];
+                const isOverCap = maxAllowed !== undefined && block.blockedRooms > maxAllowed;
 
-                  <div className="md:col-span-2">
-                    <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
-                      Số phòng
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={block.blockedRooms}
-                      onChange={(e) => {
-                        handleBlockChange(idx, 'blockedRooms', e.target.value);
-                        clearFieldError('totalRooms');
-                      }}
-                      className="w-full h-10 px-3 bg-white border border-neutral-300 rounded-lg text-xs font-bold text-center focus:ring-2 focus:ring-red-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="md:col-span-3">
-                    <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
-                      Đơn giá thỏa thuận (đ/đêm)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="50000"
-                      value={block.negotiatedRatePerNight}
-                      onChange={(e) => handleBlockChange(idx, 'negotiatedRatePerNight', e.target.value)}
-                      className="w-full h-10 px-3 bg-white border border-neutral-300 rounded-lg text-xs font-bold text-right focus:ring-2 focus:ring-red-500 focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="md:col-span-1 flex justify-center pt-5 md:pt-4">
-                    {blocks.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveBlock(idx)}
-                        className="p-2 text-neutral-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
-                        title="Xóa loại phòng"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                return (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'p-3.5 rounded-xl border transition-colors space-y-2',
+                      rowError || isOverCap
+                        ? 'has-field-error bg-red-50/40 border-red-300'
+                        : 'bg-neutral-50 border-neutral-200'
                     )}
+                  >
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                      <div className="md:col-span-6">
+                        <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                          Loại phòng
+                        </label>
+                        <Select<number>
+                          value={block.hotelRoomTypeId}
+                          onChange={(val) => handleBlockChange(idx, 'hotelRoomTypeId', val)}
+                          options={availableRoomTypes.map((t) => {
+                            const isUsedElsewhere = blocks.some(
+                              (other, otherIdx) => otherIdx !== idx && other.hotelRoomTypeId === t.id
+                            );
+                            const optAvail = roomAvailabilityMap[t.id];
+                            const optMax =
+                              optAvail !== undefined ? Math.min(t.totalQuantity, optAvail) : t.totalQuantity;
+                            const isExhausted = optMax <= 0 && t.id !== block.hotelRoomTypeId;
+                            return {
+                              value: t.id,
+                              label: t.name,
+                              badge: `${t.basePrice.toLocaleString('vi-VN')} đ/đêm`,
+                              disabled: isUsedElsewhere || isExhausted,
+                              description: isUsedElsewhere
+                                ? `Đã chọn ở dòng khác • Khả dụng: ${optMax}/${t.totalQuantity} phòng`
+                                : `Khả dụng: ${optMax}/${t.totalQuantity} phòng (${nights} đêm)`,
+                            };
+                          })}
+                          size="sm"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                          Số phòng
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max={maxAllowed !== undefined && maxAllowed > 0 ? maxAllowed : undefined}
+                          value={block.blockedRooms}
+                          onChange={(e) => {
+                            handleBlockChange(idx, 'blockedRooms', e.target.value);
+                            clearFieldError('totalRooms');
+                          }}
+                          className={cn(
+                            'w-full h-10 px-3 bg-white border rounded-lg text-xs font-bold text-center focus:ring-2 focus:outline-none',
+                            rowError || isOverCap
+                              ? 'border-red-500 text-red-700 focus:ring-red-500/20'
+                              : 'border-neutral-300 focus:ring-red-500'
+                          )}
+                        />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                          Đơn giá thỏa thuận (đ/đêm)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="50000"
+                          value={block.negotiatedRatePerNight}
+                          onChange={(e) => handleBlockChange(idx, 'negotiatedRatePerNight', e.target.value)}
+                          className="w-full h-10 px-3 bg-white border border-neutral-300 rounded-lg text-xs font-bold text-right focus:ring-2 focus:ring-red-500 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-1 flex justify-center pt-5 md:pt-4">
+                        {blocks.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveBlock(idx)}
+                            className="p-2 text-neutral-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
+                            title="Xóa loại phòng"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      {physCap !== undefined && (
+                        <span className={cn('font-medium', isOverCap ? 'text-red-600 font-bold' : 'text-neutral-500')}>
+                          Tổng phòng vật lý: <strong>{physCap}</strong>
+                          {availCap !== undefined && (
+                            <>
+                              {' '}• Khả dụng ({checkInDate} → {checkOutDate}):{' '}
+                              <strong className={availCap < block.blockedRooms ? 'text-red-600' : 'text-emerald-700'}>
+                                {availCap} phòng
+                              </strong>
+                            </>
+                          )}
+                        </span>
+                      )}
+                      {(rowError || isOverCap) && (
+                        <span className="text-red-600 font-semibold flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          {rowError ||
+                            (availCap !== undefined && block.blockedRooms > availCap
+                              ? `Vượt quá số phòng khả dụng (tối đa ${availCap} phòng)`
+                              : `Vượt quá tổng số phòng vật lý (tối đa ${physCap} phòng)`)}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -1299,9 +1614,26 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
                 <span className="text-neutral-300">{serviceFee.toLocaleString('vi-VN')} đ</span>
               </div>
               <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">Thuế GTGT / VAT ({vatRate}%):</span>
+                <span className="text-neutral-400 flex items-center gap-1.5">
+                  {hasMixedVatRates
+                    ? `Thuế GTGT / VAT (${distinctNightVatRates.join('% → ')}%, TB ${effectiveVatRate}%):`
+                    : `Thuế GTGT / VAT (${effectiveVatRate}%):`}
+                  {isLoadingQuote && <Loader2 className="w-3 h-3 animate-spin text-neutral-400" />}
+                </span>
                 <span className="text-neutral-300">{vat.toLocaleString('vi-VN')} đ</span>
               </div>
+              {hasMixedVatRates && nightlyBreakdown.length > 0 && (
+                <div className="pl-3 border-l-2 border-neutral-700 space-y-1 text-[11px] text-neutral-400">
+                  {nightlyBreakdown.map((item) => (
+                    <div key={item.stayDate} className="flex items-center justify-between">
+                      <span>
+                        • Đêm {item.stayDate} (VAT {Number(item.vatRate)}%):
+                      </span>
+                      <span>{Number(item.vatAmount).toLocaleString('vi-VN')} đ</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="border-t border-neutral-800 pt-2 flex items-center justify-between text-xs">
                 <span className="text-neutral-200 font-bold">Tổng giá trị hợp đồng (Total):</span>
                 <span className="font-black text-white text-sm">
@@ -1357,6 +1689,8 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
                   <Loader2 className="w-4 h-4 animate-spin" />
                   Đang khởi tạo...
                 </>
+              ) : isShortLeadWithin3Days ? (
+                'Tạo Hợp Đồng & Giữ Phòng'
               ) : (
                 'Tạo Hợp Đồng & Giữ Phòng 3 Ngày'
               )}

@@ -81,4 +81,26 @@ public class SettlementLineItemDto {
      * Mã đơn dịch vụ tham chiếu (SO-...)
      */
     String orderNumber;
+
+    /**
+     * Tổng số tiền đã được chuyển / tài trợ về Master Folio (nếu có)
+     */
+    @Builder.Default
+    BigDecimal masterCoveredAmount = BigDecimal.ZERO;
+
+    /**
+     * Số tiền khách cá nhân đã thanh toán cho dòng chi phí này
+     */
+    @Builder.Default
+    BigDecimal paidAmount = BigDecimal.ZERO;
+
+    /**
+     * Số dư còn lại khách cá nhân cần thanh toán cho dòng chi phí này
+     */
+    BigDecimal remainingAmount;
+
+    /**
+     * Trạng thái thanh toán/điều chuyển dòng: MASTER, PARTIAL_MASTER, PARTIAL_MASTER_PAID, PAID, PARTIAL_PAID, VOIDED, UNPAID
+     */
+    String settlementStatus;
 }

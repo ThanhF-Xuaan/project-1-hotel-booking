@@ -587,4 +587,75 @@ class RoomingListImportBvaTest {
         assertThat(br1.getGuestCount()).isEqualTo((short) 3);
         verify(bookingRoomRepository).save(br1);
     }
+
+    @Test
+    @DisplayName("BVA-18: Re-import trẻ em/em bé không có giấy tờ không tạo bản ghi trùng, suy luận loại khách từ DOB và đồng bộ phòng")
+    void testBva18_reimportChildWithoutIdNumberResolvesTypeFromDobAndSyncsRoom() {
+        BookingDetail detail = sampleBooking.getBookingDetails().get(0);
+        detail.setRoomTypeName("Deluxe Room");
+        detail.setHotelRoomType(vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType.builder()
+                .maxAdults((short) 4)
+                .maxChildren((short) 2)
+                .maxTotalGuests((short) 4)
+                .build());
+        BookingRoom br1 = detail.getBookingRooms().get(0);
+        br1.setAdultCount((short) 1);
+        br1.setChildCount((short) 0);
+        br1.setInfantCount((short) 0);
+        br1.setGuestCount((short) 1);
+
+        LocalDate childDob = detail.getCheckInDate().minusYears(8);
+        LocalDate infantDob = detail.getCheckInDate().minusYears(1);
+
+        StayGuest unassignedChild = StayGuest.builder()
+                .id(53L)
+                .fullName("Lê Minh Khôi")
+                .dateOfBirth(childDob)
+                .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD)
+                .bookingRoom(null)
+                .build();
+        StayGuest assignedAdult = StayGuest.builder()
+                .id(70L)
+                .fullName("Lê Hoàng Minh")
+                .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT)
+                .bookingRoom(br1)
+                .build();
+
+        when(bookingRepository.findById(100L)).thenReturn(Optional.of(sampleBooking));
+        when(stayGuestRepository.findByBookingIdAndIsDeletedFalse(100L))
+                .thenReturn(new ArrayList<>(List.of(unassignedChild, assignedAdult)));
+        when(stayGuestRepository.findByBookingRoomId(50L))
+                .thenReturn(List.of(assignedAdult, unassignedChild));
+        when(stayGuestRepository.save(any(StayGuest.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        RoomingListConfirmRequest req = new RoomingListConfirmRequest();
+        req.setGuests(List.of(
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(2)
+                        .fullName("Lê Minh Khôi")
+                        .dateOfBirth(childDob)
+                        .roomNumber("101")
+                        .isValid(true)
+                        .build(),
+                vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomingListRowDto.builder()
+                        .rowNumber(3)
+                        .fullName("Phạm Bảo Ngọc")
+                        .guestType(null)
+                        .dateOfBirth(infantDob)
+                        .roomGroup("101 (Deluxe Room)")
+                        .isValid(true)
+                        .build()
+        ));
+
+        RoomingListImportResultResponse result = bookingService.confirmRoomingList(100L, req);
+
+        assertThat(result.getSkippedCount()).isEqualTo(1); // Đã gán lại unassignedChild thay vì tạo mới
+        assertThat(result.getImportedCount()).isEqualTo(1); // Chỉ tạo mới Phạm Bảo Ngọc
+        assertThat(unassignedChild.getBookingRoom()).isEqualTo(br1);
+        assertThat(br1.getAdultCount()).isEqualTo((short) 1);
+        assertThat(br1.getChildCount()).isEqualTo((short) 1);
+        assertThat(br1.getInfantCount()).isEqualTo((short) 1);
+        assertThat(br1.getGuestCount()).isEqualTo((short) 3);
+        verify(bookingRoomRepository).save(br1);
+    }
 }

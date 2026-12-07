@@ -453,6 +453,7 @@ class MasterFolioServiceTest {
                 new BigDecimal("20000000.00"),
                 new BigDecimal("5.00"),
                 new BigDecimal("1000000.00"),
+                new BigDecimal("10.00"),
                 new BigDecimal("2100000.00"),
                 new BigDecimal("23100000.00")
         );
@@ -463,6 +464,9 @@ class MasterFolioServiceTest {
                         && "BANQUET".equals(tx.getCategory())
                         && "SERVICE_ORDER".equals(tx.getSourceType())
                         && Long.valueOf(777L).equals(tx.getSourceId())
+                        && tx.getVatRate() != null
+                        && tx.getVatRate().compareTo(new BigDecimal("10.00")) == 0
+                        && tx.getVatAmount().compareTo(new BigDecimal("2100000.00")) == 0
                         && tx.getAmount().compareTo(new BigDecimal("23100000.00")) == 0));
         // Cọc 50% (11,550,000) được bảo toàn hoàn toàn
         assertThat(testMasterFolio.getDepositCredited()).isEqualByComparingTo("11550000.00");
@@ -479,6 +483,7 @@ class MasterFolioServiceTest {
                 new BigDecimal("20000000.00"),
                 new BigDecimal("5.00"),
                 new BigDecimal("1000000.00"),
+                new BigDecimal("10.00"),
                 new BigDecimal("2100000.00"),
                 new BigDecimal("23100000.00")
         );
@@ -486,7 +491,9 @@ class MasterFolioServiceTest {
         verify(masterFolioTransactionRepository).save(argThat(tx ->
                 "CREDIT".equals(tx.getTransactionType())
                         && "VOID".equals(tx.getCategory())
-                        && "SERVICE_ORDER_VOID".equals(tx.getSourceType())));
+                        && "SERVICE_ORDER_VOID".equals(tx.getSourceType())
+                        && tx.getVatRate() != null
+                        && tx.getVatRate().compareTo(new BigDecimal("10.00")) == 0));
 
         // 3. Thanh toán quyết toán phần dư 11,550,000 -> Deposit 50% giữ nguyên, totalPaid = 23,100,000, balance = 0, status = SETTLED
         MasterFolioResponse settled = masterFolioService.recordMasterFolioPayment(
@@ -728,5 +735,313 @@ class MasterFolioServiceTest {
                         && Long.valueOf(911L).equals(tx.getSourceId())
                         && tx.getAmount().compareTo(new BigDecimal("200000.00")) == 0
         ));
+    }
+
+    @Test
+    @DisplayName("getMasterFolioByContractId: Khi transaction đang readOnly hoặc phòng đã CHECKED_OUT/CLOSED thì KHÔNG ghi ledger để tránh rollbackOnly")
+    void getMasterFolioByContractId_WhenReadOnlyOrRoomCheckedOut_SkipsLedgerMutation() {
+        RoomInstance room302 = RoomInstance.builder().id(302).roomNumber("302").build();
+        BookingRoom br302CheckedOut = BookingRoom.builder()
+                .id(3020L)
+                .roomInstance(room302)
+                .status(BookingRoomStatus.CHECKED_OUT)
+                .dailyRates(List.of())
+                .charges(List.of())
+                .build();
+        BookingDetail detail = BookingDetail.builder()
+                .id(602L)
+                .roomTypeName("Deluxe Room")
+                .bookingRooms(List.of(br302CheckedOut))
+                .build();
+        Booking groupBooking = Booking.builder()
+                .id(702L)
+                .bookingNumber("BK-GROUP-302")
+                .serviceFeeRate(new BigDecimal("5.00"))
+                .bookingGuest(BookingGuest.builder().fullName("Trần Thị B").build())
+                .bookingDetails(List.of(detail))
+                .build();
+
+        ServiceOrderResponse laundry1 = ServiceOrderResponse.builder()
+                .id(811L)
+                .orderNumber("SO-302-LAUNDRY-1")
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(3020L)
+                .roomNumber("302")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.UNPAID)
+                .issuedAt(OffsetDateTime.now())
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(911L)
+                        .itemType("SERVICE")
+                        .itemName("Giặt là cao cấp")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("300000.00"))
+                        .subtotal(new BigDecimal("300000.00"))
+                        .serviceFeeRate(new BigDecimal("5.00"))
+                        .serviceFeeAmount(new BigDecimal("15000.00"))
+                        .vatRate(new BigDecimal("10.00"))
+                        .vatAmount(new BigDecimal("35000.00"))
+                        .totalAmount(new BigDecimal("350000.00"))
+                        .build()))
+                .build();
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(List.of(
+                BillingRoutingRule.builder()
+                        .chargeCategory(ChargeCategory.LAUNDRY)
+                        .routeTarget(RoutingTarget.MASTER)
+                        .maxCoveredAmount(new BigDecimal("200000.00"))
+                        .isActive(true)
+                        .build()
+        ));
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(List.of());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+        when(serviceOrderService.getOrdersByBookingId(702L)).thenReturn(List.of(laundry1));
+        when(folioLedgerService.getPersonalPaidAmountByBookingRoomId(3020L)).thenReturn(new BigDecimal("150000.00"));
+        when(masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(1L)).thenReturn(List.of());
+
+        org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(true);
+        try {
+            MasterFolioResponse response = masterFolioService.getMasterFolioByContractId(100L);
+            assertThat(response.getTotalAmount()).isEqualByComparingTo("200000.00");
+            assertThat(response.getDebits()).hasSize(1);
+            assertThat(response.getSubFolios().get(0).getPersonalBalance()).isEqualByComparingTo("0.00");
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.setCurrentTransactionReadOnly(false);
+        }
+
+        verify(folioLedgerService, never()).postCredit(any(), any(), any(), any(), any(), any(), any());
+        verify(masterFolioTransactionRepository, never()).save(any());
+        verify(masterFolioRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("TC_GIT_018: Đơn ServiceOrder POST_TO_ROOM dù đã PAID vẫn giữ phần MASTER trong masterDebits để lên đủ invoice_details")
+    void getMasterFolioByContractId_PreservesPaidPostToRoomOrdersForMasterAllocation() {
+        BookingRoom br = BookingRoom.builder().id(401L).status(BookingRoomStatus.CHECKED_OUT).build();
+        BookingDetail bd = BookingDetail.builder().id(41L).roomTypeName("Deluxe").bookingRooms(List.of(br)).build();
+        Booking groupBooking = Booking.builder().id(801L).bookingNumber("BK-GRP-801").bookingDetails(List.of(bd)).build();
+        bd.setBooking(groupBooking);
+
+        ServiceOrderResponse paidLaundry = ServiceOrderResponse.builder()
+                .id(820L)
+                .orderNumber("SO-401-PAID")
+                .referenceType(vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(401L)
+                .roomNumber("101C")
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .paymentStatus(ServiceOrderPaymentStatus.PAID)
+                .issuedAt(OffsetDateTime.now())
+                .details(List.of(ServiceOrderDetailResponse.builder()
+                        .id(920L)
+                        .itemType("SERVICE")
+                        .itemName("Giặt là đoàn")
+                        .quantity(1)
+                        .unitPrice(new BigDecimal("200000.00"))
+                        .subtotal(new BigDecimal("200000.00"))
+                        .serviceFeeRate(BigDecimal.ZERO)
+                        .serviceFeeAmount(BigDecimal.ZERO)
+                        .vatRate(BigDecimal.ZERO)
+                        .vatAmount(BigDecimal.ZERO)
+                        .totalAmount(new BigDecimal("200000.00"))
+                        .build()))
+                .build();
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(List.of(
+                BillingRoutingRule.builder().chargeCategory(ChargeCategory.LAUNDRY).routeTarget(RoutingTarget.MASTER).isActive(true).build()
+        ));
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(List.of());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+        when(serviceOrderService.getOrdersByBookingId(801L)).thenReturn(List.of(paidLaundry));
+        when(masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(1L)).thenReturn(List.of());
+
+        MasterFolioResponse response = masterFolioService.getMasterFolioByContractId(100L);
+
+        assertThat(response.getDebits()).hasSize(1);
+        assertThat(response.getDebits().get(0).getDescription()).contains("Giặt là đoàn");
+        assertThat(response.getTotalAmount()).isEqualByComparingTo("200000.00");
+    }
+
+    @Test
+    @DisplayName("TC_GIT_018/030: syncContractAndAutoCloseIfEligible chuyển SETTLED -> CLOSED khi 100% phòng kết thúc và có HĐ B2B")
+    void syncContractAndAutoCloseIfEligible_TransitionsSettledToClosedWhenAllDoneAndInvoiced() {
+        var groupContractRepo = mock(vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository.class);
+        var invoiceRepo = mock(vn.edu.utc.hotel_booking.modules.finance.repository.InvoiceRepository.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(masterFolioService, "groupContractRepository", groupContractRepo);
+        org.springframework.test.util.ReflectionTestUtils.setField(masterFolioService, "invoiceRepository", invoiceRepo);
+        try {
+            testContract.setStatus(GroupContractStatus.SETTLED);
+            testMasterFolio.setStatus(MasterFolioStatus.SETTLED);
+            testMasterFolio.setBalance(BigDecimal.ZERO);
+
+            BookingRoom br = BookingRoom.builder().id(501L).status(BookingRoomStatus.CHECKED_OUT).build();
+            BookingDetail bd = BookingDetail.builder().id(51L).bookingRooms(List.of(br)).build();
+            Booking groupBooking = Booking.builder().id(901L).bookingDetails(List.of(bd)).build();
+
+            Invoice b2bInv = Invoice.builder().id(77L).status(InvoiceStatus.PAID).einvoiceStatus(EinvoiceStatus.DRAFT_XML).build();
+
+            when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+            when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+            when(invoiceRepo.findByMasterFolioId(1L)).thenReturn(List.of(b2bInv));
+
+            masterFolioService.syncContractAndAutoCloseIfEligible(100L);
+
+            assertThat(testContract.getStatus()).isEqualTo(GroupContractStatus.COMPLETED);
+            assertThat(testMasterFolio.getStatus()).isEqualTo(MasterFolioStatus.CLOSED);
+            assertThat(testMasterFolio.getClosedAt()).isNotNull();
+            verify(masterFolioRepository).save(testMasterFolio);
+            verify(auditLogService).recordLog(any(), eq("MASTER_FOLIO_AUTO_CLOSE"), eq("MASTER_FOLIO"), eq("1"), eq("SETTLED"), eq("CLOSED"), any(), any());
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(masterFolioService, "groupContractRepository", null);
+            org.springframework.test.util.ReflectionTestUtils.setField(masterFolioService, "invoiceRepository", null);
+        }
+    }
+
+    @Test
+    @DisplayName("TC_GIT_018: updateMasterFolioStatus(CLOSED) chặn đóng nếu còn dư nợ hoặc còn phòng đang lưu trú")
+    void updateMasterFolioStatus_ToClosed_RejectsWhenBalancePositive() {
+        testMasterFolio.setStatus(MasterFolioStatus.OPEN);
+        testMasterFolio.setTotalPaid(BigDecimal.ZERO);
+        BookingRoom br = BookingRoom.builder().id(502L).status(BookingRoomStatus.CHECKED_IN).build();
+        BookingDetail bd = BookingDetail.builder().id(52L).bookingRooms(List.of(br)).build();
+        BookingDailyRate rate = BookingDailyRate.builder().id(1L).netPrice(new BigDecimal("1000000.00")).vatPercent(BigDecimal.ZERO).build();
+        br.setDailyRates(List.of(rate));
+        Booking groupBooking = Booking.builder().id(902L).serviceFeeRate(BigDecimal.ZERO).bookingDetails(List.of(bd)).build();
+
+        when(masterFolioRepository.findById(1L)).thenReturn(Optional.of(testMasterFolio));
+        when(billingRoutingRuleRepository.findByMasterFolioIdAndIsActiveTrue(1L)).thenReturn(List.of());
+        when(masterFolioItemAdjustmentRepository.findByMasterFolioId(1L)).thenReturn(List.of());
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of(groupBooking));
+        when(masterFolioTransactionRepository.findByMasterFolioIdOrderByPostedAtDescIdDesc(1L)).thenReturn(List.of());
+
+        MasterFolioStatusUpdateRequest req = new MasterFolioStatusUpdateRequest();
+        req.setStatus(MasterFolioStatus.CLOSED);
+
+        assertThatThrownBy(() -> masterFolioService.updateMasterFolioStatus(1L, req))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST_DATA);
+    }
+
+    @Test
+    @DisplayName("TC_GIT_019/020/025: Hủy hợp đồng có hoàn cọc (> 0) khóa MasterFolio LOCKED_FOR_SETTLEMENT (balance âm), chỉ CLOSED sau khi duyệt processRefund")
+    void settleAndCloseOnContractTermination_WithRefund_LocksUntilRefundApprovedThenCloses() {
+        testMasterFolio.setStatus(MasterFolioStatus.OPEN);
+        testMasterFolio.setDepositCredited(new BigDecimal("20000000.00"));
+        testMasterFolio.setTotalPaid(new BigDecimal("20000000.00"));
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        masterFolioService.settleAndCloseOnContractTermination(
+                100L, new BigDecimal("5000000.00"), new BigDecimal("15000000.00"), "Doanh nghiệp thay đổi lịch", "STAFF");
+
+        assertThat(testMasterFolio.getStatus()).isEqualTo(MasterFolioStatus.LOCKED_FOR_SETTLEMENT);
+        assertThat(testMasterFolio.getBalance()).isEqualByComparingTo("-15000000.00");
+        assertThat(testMasterFolio.getClosedAt()).isNull();
+        verify(auditLogService).recordLog(any(), eq("MASTER_FOLIO_TERMINATION_LOCKED"), eq("MASTER_FOLIO"), eq("1"), isNull(), any(), eq("STAFF"), any());
+
+        MasterFolioTransaction refundTx = MasterFolioTransaction.builder()
+                .id(77L)
+                .masterFolio(testMasterFolio)
+                .transactionType("DEBIT")
+                .category("DEPOSIT_REFUND")
+                .sourceType("CONTRACT_TERMINATION_REFUND")
+                .sourceId(100L)
+                .amount(new BigDecimal("15000000.00"))
+                .paymentMethod("REFUND_PENDING")
+                .build();
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(
+                1L, "DEBIT", "CONTRACT_TERMINATION_REFUND", 100L)).thenReturn(Optional.of(refundTx));
+
+        masterFolioService.syncRefundSettledOnContract(100L, "BANK_TRANSFER", "UNC-VCB-001");
+
+        assertThat(refundTx.getPaymentMethod()).isEqualTo("BANK_TRANSFER");
+        assertThat(refundTx.getReferenceCode()).isEqualTo("UNC-VCB-001");
+        assertThat(testMasterFolio.getTotalPaid()).isEqualByComparingTo("5000000.00");
+        assertThat(testMasterFolio.getBalance()).isEqualByComparingTo("0.00");
+        assertThat(testMasterFolio.getStatus()).isEqualTo(MasterFolioStatus.CLOSED);
+        assertThat(testMasterFolio.getClosedAt()).isNotNull();
+        verify(auditLogService).recordLog(any(), eq("MASTER_FOLIO_TERMINATION_CLOSE"), eq("MASTER_FOLIO"), eq("1"), eq("LOCKED_FOR_SETTLEMENT"), eq("CLOSED"), any(), any());
+    }
+
+    @Test
+    @DisplayName("TC_GIT_021/022: Hủy hợp đồng hoặc No-Show không hoàn cọc (refund=0) đóng ngay MasterFolio sang CLOSED (balance=0)")
+    void settleAndCloseOnContractTermination_ZeroRefund_ClosesImmediately() {
+        testMasterFolio.setStatus(MasterFolioStatus.OPEN);
+        testMasterFolio.setDepositCredited(new BigDecimal("40000000.00"));
+        testMasterFolio.setTotalPaid(new BigDecimal("40000000.00"));
+
+        when(masterFolioRepository.findByContractId(100L)).thenReturn(Optional.of(testMasterFolio));
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+
+        masterFolioService.settleAndCloseOnContractTermination(
+                100L, new BigDecimal("40000000.00"), BigDecimal.ZERO, "No-Show", "SYSTEM_NIGHT_AUDIT");
+
+        assertThat(testMasterFolio.getStatus()).isEqualTo(MasterFolioStatus.CLOSED);
+        assertThat(testMasterFolio.getTotalAmount()).isEqualByComparingTo("40000000.00");
+        assertThat(testMasterFolio.getBalance()).isEqualByComparingTo("0.00");
+        assertThat(testMasterFolio.getClosedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("Điều chuyển thủ công MASTER_ROUTING giữ nguyên subtotal, serviceFeeRate, serviceFeeAmount, vatRate, vatAmount từ chứng từ gốc")
+    void adjustItemRouting_PreservesFeeAndVatFromSourceCharge() {
+        testMasterFolio.setStatus(MasterFolioStatus.OPEN);
+        BookingCharge charge = BookingCharge.builder()
+                .id(888L)
+                .chargeType(BookingChargeType.LATE_CHECKOUT)
+                .itemName("Phụ thu Late Check-out 15:00")
+                .quantity(1)
+                .unitPrice(new BigDecimal("356481.48"))
+                .subtotal(new BigDecimal("356481.48"))
+                .serviceFeeRate(new BigDecimal("5.00"))
+                .serviceFeeAmount(new BigDecimal("17824.07"))
+                .vatRate(new BigDecimal("8.00"))
+                .vatAmount(new BigDecimal("29944.45"))
+                .totalAmount(new BigDecimal("404250.00"))
+                .build();
+        BookingRoom br = BookingRoom.builder()
+                .id(3010L)
+                .charges(List.of(charge))
+                .build();
+
+        when(masterFolioRepository.findById(1L)).thenReturn(Optional.of(testMasterFolio));
+        when(bookingLookupService.getBookingRoomEntityById(3010L)).thenReturn(br);
+        when(masterFolioItemAdjustmentRepository.save(any(MasterFolioItemAdjustment.class)))
+                .thenAnswer(inv -> {
+                    MasterFolioItemAdjustment adj = inv.getArgument(0);
+                    adj.setId(99L);
+                    return adj;
+                });
+        when(masterFolioTransactionRepository.findByMasterFolioIdAndTransactionTypeAndSourceTypeAndSourceId(
+                any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(masterFolioTransactionRepository.save(any(MasterFolioTransaction.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+        when(bookingLookupService.getBookingsByContractId(100L)).thenReturn(List.of());
+
+        MasterFolioAdjustmentRequest request = MasterFolioAdjustmentRequest.builder()
+                .bookingRoomId(3010L)
+                .chargeCategory(ChargeCategory.CUSTOM)
+                .itemType("BOOKING_CHARGE")
+                .referenceId(888L)
+                .itemDescription("Phụ thu Late Check-out 15:00")
+                .adjustedTarget(RoutingTarget.MASTER)
+                .amount(new BigDecimal("404250.00"))
+                .adjustmentReason("Công ty đồng ý thanh toán phí late check-out cho trưởng đoàn")
+                .build();
+
+        masterFolioService.adjustItemRouting(1L, request, "staff_lt");
+
+        verify(masterFolioTransactionRepository).save(argThat(tx ->
+                "MASTER_ROUTING".equals(tx.getSourceType())
+                        && tx.getSubtotal().compareTo(new BigDecimal("356481.48")) == 0
+                        && tx.getServiceFeeRate().compareTo(new BigDecimal("5.00")) == 0
+                        && tx.getServiceFeeAmount().compareTo(new BigDecimal("17824.07")) == 0
+                        && tx.getVatRate().compareTo(new BigDecimal("8.00")) == 0
+                        && tx.getVatAmount().compareTo(new BigDecimal("29944.45")) == 0
+                        && tx.getAmount().compareTo(new BigDecimal("404250.00")) == 0));
     }
 }

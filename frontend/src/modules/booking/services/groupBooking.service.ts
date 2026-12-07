@@ -4,6 +4,8 @@ import type {
   GroupContractResponse,
   GroupContractSearchDto,
   GroupContractCreateRequest,
+  GroupContractQuoteRequest,
+  GroupContractQuoteResponse,
   GroupContractDepositRequest,
   GroupContractCancelRequest,
   GroupContractCancelPreviewResponse,
@@ -86,6 +88,12 @@ export const groupBookingService = {
     }),
 
   /**
+   * Tính báo giá hợp đồng khách đoàn theo từng hạng phòng và từng đêm lưu trú (hỗ trợ giao thoa VAT)
+   */
+  quoteContract: (data: GroupContractQuoteRequest) =>
+    apiClient.post<GroupContractQuoteResponse>(`${BASE_URL}/quote`, data),
+
+  /**
    * Tạo mới hợp đồng khách đoàn (Báo giá & Giữ chỗ 3 ngày)
    */
   create: (data: GroupContractCreateRequest, staffId?: number) =>
@@ -124,25 +132,6 @@ export const groupBookingService = {
   getPublicContractByNumber: (contractNumber: string, taxCode?: string) =>
     apiClient.get<GroupContractResponse>(
       `/api/v1/public/group-contracts/lookup?contractNumber=${encodeURIComponent(contractNumber)}&taxCode=${encodeURIComponent(taxCode || '')}`
-    ),
-
-  /**
-   * Xem trước mức phạt hủy đoàn bậc thang trên Portal Doanh nghiệp B2B (kèm xác thực MST/SĐT)
-   */
-  previewPublicCancelContract: (contractNumber: string, taxCode?: string) =>
-    apiClient.get<GroupContractCancelPreviewResponse>(
-      `/api/v1/public/group-contracts/cancel-preview?contractNumber=${encodeURIComponent(contractNumber)}&taxCode=${encodeURIComponent(taxCode || '')}`
-    ),
-
-  /**
-   * Gửi yêu cầu hủy hợp đồng đoàn trực tuyến từ Portal Doanh nghiệp B2B
-   */
-  cancelPublicContract: (contractNumber: string, data: GroupContractCancelRequest) =>
-    apiClient.post<GroupContractResponse>(
-      `/api/v1/public/group-contracts/cancel?contractNumber=${encodeURIComponent(contractNumber)}${
-        data.verificationCode ? `&taxCode=${encodeURIComponent(data.verificationCode)}` : ''
-      }`,
-      data
     ),
 
   /**

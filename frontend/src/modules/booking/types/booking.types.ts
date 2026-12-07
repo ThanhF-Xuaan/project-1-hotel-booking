@@ -208,7 +208,7 @@ export interface SurchargeProposalResponse {
 }
 
 export interface SettlementLineItemDto {
-  lineType: 'ROOM_RATE' | 'SURCHARGE' | 'PENALTY' | 'SERVICE' | 'PRODUCT';
+  lineType: 'ROOM_RATE' | 'SURCHARGE' | 'PENALTY' | 'SERVICE' | 'PRODUCT' | string;
   referenceId?: number;
   description: string;
   quantity: number;
@@ -222,6 +222,18 @@ export interface SettlementLineItemDto {
   paymentMethod?: string;
   paymentStatus?: string;
   orderNumber?: string;
+  masterCoveredAmount?: number;
+  paidAmount?: number;
+  remainingAmount?: number;
+  settlementStatus?:
+    | 'MASTER'
+    | 'PARTIAL_MASTER'
+    | 'PARTIAL_MASTER_PAID'
+    | 'PAID'
+    | 'PARTIAL_PAID'
+    | 'VOIDED'
+    | 'UNPAID'
+    | string;
 }
 
 export interface CheckoutSettlementResponse {
@@ -238,6 +250,8 @@ export interface CheckoutSettlementResponse {
   totalServiceCharges: number;
   grandTotal: number;
   totalPaid: number;
+  masterCoveredAmount?: number;
+  customerPaidAmount?: number;
   balanceDue: number;
   netOverpaymentAmount?: number;
   canCheckOut: boolean;

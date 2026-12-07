@@ -116,6 +116,39 @@ export interface GroupContractCreateRequest {
   roomBlocks: ContractRoomBlockItemRequest[];
 }
 
+export interface GroupContractQuoteRequest {
+  hotelId?: number;
+  checkInDate: string;
+  checkOutDate: string;
+  serviceFeeRate?: number;
+  vatRate?: number;
+  depositRate?: number;
+  roomBlocks: ContractRoomBlockItemRequest[];
+}
+
+export interface NightlyVatBreakdownItem {
+  stayDate: string;
+  subtotalAmount: number;
+  serviceFeeAmount: number;
+  taxableAmount: number;
+  vatRate: number;
+  vatAmount: number;
+}
+
+export interface GroupContractQuoteResponse {
+  nights: number;
+  totalRooms: number;
+  subtotalAmount: number;
+  serviceFeeRate: number;
+  serviceFeeAmount: number;
+  vatRate: number;
+  vatAmount: number;
+  totalContractValue: number;
+  depositRate: number;
+  depositAmount: number;
+  nightlyBreakdown: NightlyVatBreakdownItem[];
+}
+
 export interface GroupContractDepositRequest {
   amount: number;
   paymentMethodId?: number;

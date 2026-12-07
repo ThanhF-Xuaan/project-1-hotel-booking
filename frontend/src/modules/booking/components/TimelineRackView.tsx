@@ -28,14 +28,60 @@ import {
   Eye,
   RefreshCw,
   AlertTriangle,
+  Check,
+  Lock,
+  Unlock,
+  Loader2,
 } from 'lucide-react';
 import type {
   BookingResponse,
   BookingRoomResponse,
   BookingDetailResponse,
 } from '../types/booking.types';
-import type { RoomInstanceDto, RoomSlotTimelineDto } from '../../inventory/types/inventory.types';
+import type {
+  RackBatchSelectableStatus,
+  RoomInstanceDto,
+  RoomSlotBatchStatusRequest,
+  RoomSlotTimelineDto,
+} from '../../inventory/types/inventory.types';
 import roomInstanceService from '../../inventory/services/roomInstance.service';
+
+type RackExactStatus =
+  | 'READY'
+  | 'PAST_EMPTY'
+  | 'OCCUPIED'
+  | 'RESERVED'
+  | 'DIRTY'
+  | 'CLEANING'
+  | 'MAINTENANCE'
+  | 'BLOCKED';
+
+interface SelectedRackCell {
+  cellKey: string;
+  roomId: number;
+  roomNumber: string;
+  roomTypeName: string;
+  hotelId: number;
+  dateStr: string;
+  isToday: boolean;
+  exactStatus: RackBatchSelectableStatus;
+}
+
+const BATCH_STATUS_LABELS: Record<RackBatchSelectableStatus, string> = {
+  READY: 'Sẵn sàng',
+  DIRTY: 'Chờ dọn',
+  CLEANING: 'Đang dọn',
+  MAINTENANCE: 'Bảo trì',
+  BLOCKED: 'Khóa ảo',
+};
+
+const BATCH_STATUS_BADGE_CLASSES: Record<RackBatchSelectableStatus, string> = {
+  READY: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+  DIRTY: 'bg-purple-100 text-purple-900 border-purple-300',
+  CLEANING: 'bg-purple-100 text-purple-900 border-purple-300',
+  MAINTENANCE: 'bg-neutral-200 text-neutral-800 border-neutral-300',
+  BLOCKED: 'bg-yellow-100 text-yellow-900 border-yellow-300',
+};
 
 const ROOM_TYPE_PRIORITY: Record<string, number> = {
   STD: 1,
@@ -104,6 +150,7 @@ export interface TimelineRackViewProps {
     guestName?: string;
   }) => void;
   onUpdateRoomStatus?: (roomId: number, status: string) => Promise<void>;
+  onBatchUpdateRoomSlots?: (request: RoomSlotBatchStatusRequest) => Promise<void>;
   hotelList?: { id: number; name: string }[];
   selectedHotelId?: number;
   onSelectHotelId?: (id: number) => void;
@@ -249,6 +296,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   onOpenRoomNoShow,
   onOpenStayGuests,
   onUpdateRoomStatus,
+  onBatchUpdateRoomSlots,
   hotelList = [],
   selectedHotelId,
   onSelectHotelId,
@@ -286,6 +334,30 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       | 'BLOCKED';
   } | null>(null);
   const [timelineSlots, setTimelineSlots] = useState<RoomSlotTimelineDto[]>([]);
+  const [slotsRefreshNonce, setSlotsRefreshNonce] = useState<number>(0);
+
+  // Multi-select (Ctrl+Click & Drag) & Batch Action Bar states
+  const [selectedCells, setSelectedCells] = useState<Record<string, SelectedRackCell>>({});
+  const [isDraggingSelection, setIsDraggingSelection] = useState<boolean>(false);
+  const [skippedDragCount, setSkippedDragCount] = useState<number>(0);
+  const [selectionWarning, setSelectionWarning] = useState<string | null>(null);
+  const [isBatchSubmitting, setIsBatchSubmitting] = useState<boolean>(false);
+  const [pendingBlockTarget, setPendingBlockTarget] = useState<'MAINTENANCE' | 'BLOCKED' | null>(null);
+  const [batchBlockReason, setBatchBlockReason] = useState<string>('');
+  const warningTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef<boolean>(false);
+  const dragSessionRef = useRef<{
+    pointerDown: boolean;
+    isDragging: boolean;
+    invalidDrag: boolean;
+    startRowIdx: number;
+    startColIdx: number;
+    startExactStatus: RackExactStatus;
+    startIsBatchSelectable: boolean;
+    anchorStatus: RackBatchSelectableStatus | null;
+    additive: boolean;
+    baseSnapshot: Record<string, SelectedRackCell>;
+  } | null>(null);
 
   // UX Optimization States for Large-scale Room Counts
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -377,7 +449,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedHotelId, hotelList, daysRange, bookings, rooms]);
+  }, [selectedHotelId, hotelList, daysRange, bookings, rooms, slotsRefreshNonce]);
 
   // Navigate date range by +/- days
   const handleShiftDays = (days: number) => {
@@ -519,6 +591,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         | 'CLEANING'
         | 'MAINTENANCE'
         | 'BLOCKED';
+      exactStatus: RackExactStatus;
+      isBatchSelectable: boolean;
       bookingInfo?: ResolvedBookingContext;
       cellBgClass: string;
       cellText: string;
@@ -556,6 +630,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           const fallbackLabel = day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở';
           return {
             statusType: 'OCCUPIED',
+            exactStatus: 'OCCUPIED',
+            isBatchSelectable: false,
             bookingInfo: matchedBooking,
             cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
             cellText: guestDisplay?.cellLabel || fallbackLabel,
@@ -567,6 +643,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
         return {
           statusType: 'RESERVED',
+          exactStatus: 'RESERVED',
+          isBatchSelectable: false,
           bookingInfo: matchedBooking,
           cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
           cellText: guestDisplay?.cellLabel || 'ĐÃ ĐẶT',
@@ -592,6 +670,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         if (rStatus === 'CHECKED_IN' || (day.isPast && rStatus === 'CHECKED_OUT')) {
           return {
             statusType: 'OCCUPIED',
+            exactStatus: 'OCCUPIED',
+            isBatchSelectable: false,
             bookingInfo,
             cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
             cellText: guestDisplay.cellLabel || (day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở'),
@@ -603,6 +683,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
         return {
           statusType: 'RESERVED',
+          exactStatus: 'RESERVED',
+          isBatchSelectable: false,
           bookingInfo,
           cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
           cellText: guestDisplay.cellLabel || 'ĐÃ ĐẶT',
@@ -617,6 +699,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         const text = slot.status === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
         return {
           statusType: 'CLEANING',
+          exactStatus: slot.status === 'DIRTY' ? 'DIRTY' : 'CLEANING',
+          isBatchSelectable: !day.isPast,
           cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
           cellText: text,
           cellTitle: text,
@@ -627,6 +711,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       if (slot?.status === 'MAINTENANCE') {
         return {
           statusType: 'MAINTENANCE',
+          exactStatus: 'MAINTENANCE',
+          isBatchSelectable: !day.isPast,
           cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
           cellText: 'BẢO TRÌ',
           cellTitle: 'Bảo trì',
@@ -637,6 +723,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       if (slot?.status === 'BLOCKED') {
         return {
           statusType: 'BLOCKED',
+          exactStatus: 'BLOCKED',
+          isBatchSelectable: !day.isPast,
           cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
           cellText: 'KHÓA ẢO',
           cellTitle: 'Khóa ảo',
@@ -651,6 +739,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           const text = room.currentStatus === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
           return {
             statusType: 'CLEANING',
+            exactStatus: room.currentStatus === 'DIRTY' ? 'DIRTY' : 'CLEANING',
+            isBatchSelectable: true,
             cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
             cellText: text,
             cellTitle: text,
@@ -661,6 +751,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         if (room.currentStatus === 'MAINTENANCE') {
           return {
             statusType: 'MAINTENANCE',
+            exactStatus: 'MAINTENANCE',
+            isBatchSelectable: true,
             cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
             cellText: 'BẢO TRÌ',
             cellTitle: 'Bảo trì',
@@ -674,6 +766,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         ) {
           return {
             statusType: 'BLOCKED',
+            exactStatus: 'BLOCKED',
+            isBatchSelectable: true,
             cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
             cellText: 'KHÓA ẢO',
             cellTitle: 'Khóa ảo',
@@ -687,6 +781,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       if (day.isPast) {
         return {
           statusType: 'PAST_EMPTY',
+          exactStatus: 'PAST_EMPTY',
+          isBatchSelectable: false,
           cellBgClass: 'bg-neutral-100/80 text-neutral-400 hover:bg-neutral-200/70 font-medium',
           cellText: 'TRỐNG',
           cellTitle: 'Ngày đã qua - Phòng trống',
@@ -697,6 +793,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
       return {
         statusType: 'READY',
+        exactStatus: 'READY',
+        isBatchSelectable: true,
         cellBgClass: 'bg-white text-neutral-700 hover:bg-neutral-100',
         cellText: 'SẴN SÀNG',
         cellTitle: 'Sẵn sàng đón khách',
@@ -888,6 +986,332 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
     return map;
   }, [filteredRoomGroups, daysRange, resolveCellState]);
+
+  // Visible physical rows ordered top-to-bottom for rectangle marquee drag selection
+  const visibleRoomsOrdered = useMemo(() => {
+    const list: { room: RoomInstanceDto; roomTypeName: string }[] = [];
+    filteredRoomGroups.forEach(([roomTypeName, groupRooms]) => {
+      const isCollapsed = !searchQuery.trim() && collapsedGroups.has(roomTypeName);
+      if (!isCollapsed) {
+        groupRooms.forEach((room) => list.push({ room, roomTypeName }));
+      }
+    });
+    return list;
+  }, [filteredRoomGroups, collapsedGroups, searchQuery]);
+
+  const rowIdxByRoomId = useMemo(() => {
+    const map = new Map<number, number>();
+    visibleRoomsOrdered.forEach(({ room }, idx) => map.set(room.id, idx));
+    return map;
+  }, [visibleRoomsOrdered]);
+
+  const selectedCellList = useMemo(() => {
+    const activeHotelId = selectedHotelId || hotelList[0]?.id;
+    const all = Object.values(selectedCells);
+    return activeHotelId ? all.filter((c) => c.hotelId === activeHotelId) : all;
+  }, [selectedCells, selectedHotelId, hotelList]);
+
+  const selectionStatus: RackBatchSelectableStatus | null = useMemo(() => {
+    if (selectedCellList.length === 0) return null;
+    return selectedCellList[0].exactStatus;
+  }, [selectedCellList]);
+
+  const selectionStats = useMemo(() => {
+    const count = selectedCellList.length;
+    if (count === 0) {
+      return {
+        count: 0,
+        uniqueRoomsCount: 0,
+        minDateStr: '',
+        maxDateStr: '',
+        allToday: false,
+      };
+    }
+    const roomIds = new Set<number>();
+    let minDateStr = selectedCellList[0].dateStr;
+    let maxDateStr = selectedCellList[0].dateStr;
+    let allToday = true;
+
+    selectedCellList.forEach((cell) => {
+      roomIds.add(cell.roomId);
+      if (cell.dateStr < minDateStr) minDateStr = cell.dateStr;
+      if (cell.dateStr > maxDateStr) maxDateStr = cell.dateStr;
+      if (!cell.isToday) allToday = false;
+    });
+
+    return {
+      count,
+      uniqueRoomsCount: roomIds.size,
+      minDateStr,
+      maxDateStr,
+      allToday,
+    };
+  }, [selectedCellList]);
+
+  const showSelectionWarning = useCallback((message: string) => {
+    setSelectionWarning(message);
+    if (warningTimerRef.current !== null) {
+      window.clearTimeout(warningTimerRef.current);
+    }
+    warningTimerRef.current = window.setTimeout(() => {
+      setSelectionWarning(null);
+      warningTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedCells({});
+    setSkippedDragCount(0);
+    setPendingBlockTarget(null);
+    setBatchBlockReason('');
+  }, []);
+
+  // Escape key & global mouseup for marquee drag selection
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedCellList.length > 0 && !isBatchSubmitting) {
+        clearSelection();
+      }
+    };
+    const handleWindowMouseUp = () => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      if (session.isDragging || session.invalidDrag) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 0);
+      }
+      dragSessionRef.current = null;
+      setIsDraggingSelection(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [selectedCellList.length, isBatchSubmitting, clearSelection]);
+
+  useEffect(() => {
+    return () => {
+      if (warningTimerRef.current !== null) {
+        window.clearTimeout(warningTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCellMouseDown = (
+    e: React.MouseEvent<HTMLTableCellElement>,
+    resolved: ReturnType<typeof resolveCellState>,
+    rowIdx: number,
+    colIdx: number
+  ) => {
+    if (e.button !== 0 || rowIdx < 0 || colIdx < 0 || isBatchSubmitting) return;
+    const additive = e.ctrlKey || e.metaKey;
+    const anchorStatus: RackBatchSelectableStatus | null =
+      additive && selectionStatus
+        ? selectionStatus
+        : resolved.isBatchSelectable
+        ? (resolved.exactStatus as RackBatchSelectableStatus)
+        : null;
+
+    dragSessionRef.current = {
+      pointerDown: true,
+      isDragging: false,
+      invalidDrag: false,
+      startRowIdx: rowIdx,
+      startColIdx: colIdx,
+      startExactStatus: resolved.exactStatus,
+      startIsBatchSelectable: resolved.isBatchSelectable,
+      anchorStatus,
+      additive,
+      baseSnapshot: { ...selectedCells },
+    };
+  };
+
+  const handleCellMouseEnter = (rowIdx: number, colIdx: number) => {
+    const session = dragSessionRef.current;
+    if (!session || !session.pointerDown || session.invalidDrag || rowIdx < 0 || colIdx < 0) {
+      return;
+    }
+
+    if (
+      !session.isDragging &&
+      rowIdx === session.startRowIdx &&
+      colIdx === session.startColIdx
+    ) {
+      return;
+    }
+
+    if (!session.isDragging) {
+      if (!session.startIsBatchSelectable || !session.anchorStatus) {
+        session.invalidDrag = true;
+        suppressNextClickRef.current = true;
+        showSelectionWarning('Không thể kéo chọn các ô Đang ở, Đã đặt hoặc ngày đã qua.');
+        return;
+      }
+      if (
+        session.additive &&
+        selectionStatus &&
+        selectionStatus !== session.startExactStatus
+      ) {
+        session.invalidDrag = true;
+        suppressNextClickRef.current = true;
+        showSelectionWarning(
+          `Chỉ có thể chọn thêm các ô cùng trạng thái "${BATCH_STATUS_LABELS[selectionStatus]}".`
+        );
+        return;
+      }
+      session.isDragging = true;
+      suppressNextClickRef.current = true;
+      setIsDraggingSelection(true);
+      setPendingBlockTarget(null);
+    }
+
+    const minRow = Math.min(session.startRowIdx, rowIdx);
+    const maxRow = Math.max(session.startRowIdx, rowIdx);
+    const minCol = Math.min(session.startColIdx, colIdx);
+    const maxCol = Math.max(session.startColIdx, colIdx);
+    const anchor = session.anchorStatus!;
+
+    const nextMap: Record<string, SelectedRackCell> = session.additive
+      ? { ...session.baseSnapshot }
+      : {};
+    let skipped = 0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      const rowEntry = visibleRoomsOrdered[r];
+      if (!rowEntry) continue;
+      const { room, roomTypeName } = rowEntry;
+
+      for (let c = minCol; c <= maxCol; c++) {
+        const day = daysRange[c];
+        if (!day) continue;
+        const cellResolved = resolveCellState(room, day);
+        if (cellResolved.isBatchSelectable && cellResolved.exactStatus === anchor) {
+          const cellKey = `${room.id}_${day.dateStr}`;
+          nextMap[cellKey] = {
+            cellKey,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            roomTypeName,
+            hotelId: selectedHotelId || room.hotelId || hotelList[0]?.id || 1,
+            dateStr: day.dateStr,
+            isToday: day.isToday,
+            exactStatus: anchor,
+          };
+        } else {
+          skipped++;
+        }
+      }
+    }
+
+    setSelectedCells(nextMap);
+    setSkippedDragCount(skipped);
+  };
+
+  const handleCellClick = (
+    e: React.MouseEvent<HTMLTableCellElement>,
+    room: RoomInstanceDto,
+    roomTypeName: string,
+    day: { dateStr: string; isToday: boolean; isPast: boolean },
+    resolved: ReturnType<typeof resolveCellState>
+  ) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      if (!resolved.isBatchSelectable) {
+        showSelectionWarning(
+          `Ô phòng ${room.roomNumber} (${day.dateStr}) đang ở trạng thái "${resolved.cellText}" không hỗ trợ chọn hàng loạt.`
+        );
+        return;
+      }
+
+      const cellExact = resolved.exactStatus as RackBatchSelectableStatus;
+      if (selectionStatus && selectionStatus !== cellExact) {
+        showSelectionWarning(
+          `Chỉ có thể chọn các ô cùng trạng thái "${BATCH_STATUS_LABELS[selectionStatus]}" (ô vừa bấm là "${BATCH_STATUS_LABELS[cellExact]}").`
+        );
+        return;
+      }
+
+      const cellKey = `${room.id}_${day.dateStr}`;
+      setSkippedDragCount(0);
+      setPendingBlockTarget(null);
+      setSelectedCells((prev) => {
+        const next = { ...prev };
+        if (next[cellKey]) {
+          delete next[cellKey];
+        } else {
+          next[cellKey] = {
+            cellKey,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            roomTypeName,
+            hotelId: selectedHotelId || room.hotelId || hotelList[0]?.id || 1,
+            dateStr: day.dateStr,
+            isToday: day.isToday,
+            exactStatus: cellExact,
+          };
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (selectedCellList.length > 0) {
+      clearSelection();
+    }
+
+    setActiveCellInfo({
+      room,
+      dateStr: day.dateStr,
+      isPast: day.isPast,
+      booking: resolved.bookingInfo?.booking,
+      bookingRoom: resolved.bookingInfo?.bookingRoom,
+      bookingDetail: resolved.bookingInfo?.bookingDetail,
+      statusType: resolved.statusType,
+    });
+  };
+
+  const executeBatchStatusUpdate = async (
+    targetStatus: RackBatchSelectableStatus,
+    reason?: string
+  ) => {
+    if (selectedCellList.length === 0 || isBatchSubmitting) return;
+    const hotelId =
+      selectedHotelId || selectedCellList[0].hotelId || hotelList[0]?.id || 1;
+
+    setIsBatchSubmitting(true);
+    try {
+      const payload: RoomSlotBatchStatusRequest = {
+        hotelId,
+        targetStatus,
+        cells: selectedCellList.map((cell) => ({
+          roomInstanceId: cell.roomId,
+          slotDate: cell.dateStr,
+        })),
+        reason: reason?.trim() ? reason.trim() : undefined,
+      };
+      if (onBatchUpdateRoomSlots) {
+        await onBatchUpdateRoomSlots(payload);
+      } else {
+        await roomInstanceService.batchUpdateSlotStatus(payload);
+        onRefresh();
+      }
+      setSlotsRefreshNonce((n) => n + 1);
+      clearSelection();
+    } catch {
+      // Giữ nguyên vùng chọn để người dùng điều chỉnh nếu có phòng bị xung đột
+    } finally {
+      setIsBatchSubmitting(false);
+    }
+  };
 
   // Accordion toggle handlers
   const toggleGroupCollapse = (roomTypeName: string) => {
@@ -1558,8 +1982,43 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         </div>
       </div>
 
+      {/* 2.5 Multi-Select Hint & Selection Feedback Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-neutral-200 bg-neutral-50/90 text-xs">
+        <div className="flex items-center gap-2 text-neutral-600">
+          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-neutral-900 text-white text-[10px] font-bold uppercase tracking-wide whitespace-nowrap">
+            Chọn nhanh
+          </span>
+          <span>
+            Giữ <kbd className="px-1.5 py-0.5 bg-white border border-neutral-300 rounded text-[11px] font-bold text-neutral-800">Ctrl</kbd> + Click hoặc <strong>nhấn giữ &amp; kéo</strong> để chọn nhiều ô cùng trạng thái và cập nhật hàng loạt.
+          </span>
+        </div>
+        {selectionWarning ? (
+          <div className="flex items-center gap-1.5 text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>{selectionWarning}</span>
+          </div>
+        ) : selectionStats.count > 0 && selectionStatus ? (
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-red-600">
+              Đang chọn {selectionStats.count} ô ({BATCH_STATUS_LABELS[selectionStatus]})
+            </span>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-100 cursor-pointer whitespace-nowrap"
+            >
+              Bỏ chọn (Esc)
+            </button>
+          </div>
+        ) : null}
+      </div>
+
       {/* 3. Timeline Matrix Grid with Collapsible Groups & Occupancy Rollup */}
-      <div className="bg-white border border-neutral-300 rounded-xl shadow-xs overflow-hidden isolate">
+      <div
+        className={`bg-white border border-neutral-300 rounded-xl shadow-xs overflow-hidden isolate ${
+          isDraggingSelection ? 'select-none cursor-crosshair' : ''
+        }`}
+      >
         <div className="overflow-x-auto max-h-[640px] scrollbar-thin">
           <table
             className="border-separate border-spacing-0 text-left bg-white"
@@ -1747,32 +2206,51 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                               </td>
 
                               {/* Days Cells: Flat 1-cell layout matching density */}
-                              {daysRange.map((day) => {
+                              {daysRange.map((day, colIdx) => {
                                 const dayWidth = getDayColWidth(day.dateStr);
                                 const resolved = resolveCellState(room, day);
+                                const rowIdx = rowIdxByRoomId.get(room.id) ?? -1;
+                                const cellKey = `${room.id}_${day.dateStr}`;
+                                const isSelected = Boolean(selectedCells[cellKey]);
 
                                 return (
                                   <td
                                     key={day.dateStr}
-                                    onClick={() =>
-                                      setActiveCellInfo({
-                                        room,
-                                        dateStr: day.dateStr,
-                                        isPast: day.isPast,
-                                        booking: resolved.bookingInfo?.booking,
-                                        bookingRoom: resolved.bookingInfo?.bookingRoom,
-                                        bookingDetail: resolved.bookingInfo?.bookingDetail,
-                                        statusType: resolved.statusType,
-                                      })
+                                    onMouseDown={(e) =>
+                                      handleCellMouseDown(e, resolved, rowIdx, colIdx)
+                                    }
+                                    onMouseEnter={() => handleCellMouseEnter(rowIdx, colIdx)}
+                                    onClick={(e) =>
+                                      handleCellClick(e, room, roomTypeName, day, resolved)
                                     }
                                     style={{
                                       width: `${dayWidth}px`,
                                       minWidth: `${dayWidth}px`,
                                       maxWidth: `${dayWidth}px`,
                                     }}
-                                    className={`${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${resolved.cellBgClass}`}
-                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${resolved.cellTitle || resolved.cellText}`}
+                                    className={`relative ${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors select-none truncate ${
+                                      isDraggingSelection
+                                        ? 'cursor-crosshair'
+                                        : 'cursor-pointer'
+                                    } ${resolved.cellBgClass} ${
+                                      isSelected
+                                        ? 'ring-2 ring-inset ring-red-600 shadow-inner z-10'
+                                        : ''
+                                    }`}
+                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${resolved.cellTitle || resolved.cellText}${
+                                      resolved.isBatchSelectable
+                                        ? ' (Ctrl+Click hoặc kéo để chọn hàng loạt)'
+                                        : ''
+                                    }`}
                                   >
+                                    {isSelected && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-red-600 text-white flex items-center justify-center shadow-2xs pointer-events-none"
+                                      >
+                                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      </span>
+                                    )}
                                     <span className="block truncate">{resolved.cellText}</span>
                                   </td>
                                 );
@@ -2516,6 +2994,245 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         </div>,
         document.body
       )}
+
+      {/* 6. Floating Contextual Batch Action Bar (Multi-select) */}
+      {selectionStats.count > 0 &&
+        selectionStatus &&
+        createPortal(
+          <div
+            role="region"
+            aria-label="Thanh thao tác hàng loạt trạng thái phòng"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[9990] w-[min(94vw,920px)] bg-white border-2 border-red-600 rounded-2xl shadow-2xl px-4 py-3 animate-in fade-in slide-in-from-bottom-4 duration-150"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Summary Left */}
+              <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                <span
+                  className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-black uppercase tracking-wide whitespace-nowrap ${BATCH_STATUS_BADGE_CLASSES[selectionStatus]}`}
+                >
+                  {BATCH_STATUS_LABELS[selectionStatus]}
+                </span>
+                <div className="text-xs text-neutral-900 font-bold whitespace-nowrap">
+                  Đã chọn <span className="text-red-600 font-black">{selectionStats.count}</span> ô ·{' '}
+                  <span>{selectionStats.uniqueRoomsCount}</span> phòng
+                </div>
+                <span className="text-xs text-neutral-500 font-medium whitespace-nowrap">
+                  ({selectionStats.minDateStr === selectionStats.maxDateStr
+                    ? selectionStats.minDateStr.split('-').reverse().join('/')
+                    : `${selectionStats.minDateStr.split('-').reverse().slice(0, 2).join('/')} – ${selectionStats.maxDateStr.split('-').reverse().slice(0, 2).join('/')}`}
+                  )
+                </span>
+                {skippedDragCount > 0 && (
+                  <span className="text-[11px] text-neutral-500 italic whitespace-nowrap">
+                    (đã bỏ qua {skippedDragCount} ô khác trạng thái)
+                  </span>
+                )}
+              </div>
+
+              {/* Actions Right */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {isBatchSubmitting && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600 mr-1 whitespace-nowrap">
+                    <Loader2 className="w-4 h-4 animate-spin text-red-600" />
+                    Đang cập nhật...
+                  </span>
+                )}
+
+                {selectionStatus === 'DIRTY' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting || !selectionStats.allToday}
+                      onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                      title={
+                        selectionStats.allToday
+                          ? 'Chuyển các phòng đã chọn sang Đang dọn'
+                          : 'Trạng thái Đang dọn chỉ áp dụng cho ngày hôm nay'
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Bắt đầu dọn
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Xác nhận Sẵn sàng
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-700 hover:bg-neutral-800 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì
+                    </button>
+                  </>
+                )}
+
+                {selectionStatus === 'CLEANING' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Xác nhận Sẵn sàng
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-700 hover:bg-neutral-800 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì
+                    </button>
+                  </>
+                )}
+
+                {selectionStatus === 'READY' && (
+                  <>
+                    {selectionStats.allToday && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBatchSubmitting}
+                          onClick={() => void executeBatchStatusUpdate('DIRTY')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Báo Chờ dọn
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBatchSubmitting}
+                          onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Đang dọn
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-800 hover:bg-neutral-900 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì (OOO)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('BLOCKED')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-yellow-400 hover:bg-yellow-500 disabled:opacity-50 text-yellow-950 border border-yellow-500 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      Khóa Ảo (OOS)
+                    </button>
+                  </>
+                )}
+
+                {(selectionStatus === 'MAINTENANCE' || selectionStatus === 'BLOCKED') && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Mở lại Sẵn sàng
+                    </button>
+                    {selectionStats.allToday && selectionStatus === 'MAINTENANCE' && (
+                      <button
+                        type="button"
+                        disabled={isBatchSubmitting}
+                        onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Chuyển Đang dọn
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={clearSelection}
+                  aria-label="Bỏ chọn tất cả ô"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Reason Input when locking MAINTENANCE / BLOCKED */}
+            {pendingBlockTarget && (
+              <div className="mt-3 pt-3 border-t border-neutral-200 flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="batch-block-reason"
+                  className="text-xs font-bold text-neutral-800 whitespace-nowrap"
+                >
+                  {pendingBlockTarget === 'MAINTENANCE'
+                    ? 'Lý do khóa bảo trì (OOO):'
+                    : 'Lý do khóa ảo (OOS):'}
+                </label>
+                <input
+                  id="batch-block-reason"
+                  type="text"
+                  value={batchBlockReason}
+                  onChange={(e) => setBatchBlockReason(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isBatchSubmitting) {
+                      void executeBatchStatusUpdate(pendingBlockTarget, batchBlockReason);
+                    }
+                  }}
+                  placeholder={
+                    pendingBlockTarget === 'MAINTENANCE'
+                      ? 'VD: Bảo trì điều hòa định kỳ (bỏ trống sẽ dùng lý do mặc định)'
+                      : 'VD: Giữ phòng nội bộ / dự phòng sự kiện'
+                  }
+                  className="flex-1 min-w-[220px] px-3 py-1.5 text-xs bg-neutral-50 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600 text-neutral-900"
+                />
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={() => void executeBatchStatusUpdate(pendingBlockTarget, batchBlockReason)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white cursor-pointer whitespace-nowrap"
+                >
+                  Xác nhận khóa
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={() => {
+                    setPendingBlockTarget(null);
+                    setBatchBlockReason('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 cursor-pointer whitespace-nowrap"
+                >
+                  Hủy
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

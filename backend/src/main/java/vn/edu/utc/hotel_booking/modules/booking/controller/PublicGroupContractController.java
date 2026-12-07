@@ -9,8 +9,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
-import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
-import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractCancelPreviewResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
@@ -27,7 +25,7 @@ import java.math.BigDecimal;
 @RequestMapping("/api/v1/public/group-contracts")
 @RequiredArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
-@Tag(name = "Public Group Contract Controller", description = "Tra cứu và gửi yêu cầu hủy hợp đồng đặt phòng khách đoàn từ Portal công khai")
+@Tag(name = "Public Group Contract Controller", description = "Tra cứu hợp đồng và thanh toán đặt cọc khách đoàn B2B từ Portal công khai")
 public class PublicGroupContractController {
 
     GroupContractService groupContractService;
@@ -44,35 +42,6 @@ public class PublicGroupContractController {
         return ApiResponse.success(
                 "Tra cứu hợp đồng đoàn thành công",
                 groupContractService.getPublicContractByNumber(contractNumber.trim(), taxCode)
-        );
-    }
-
-    @GetMapping("/cancel-preview")
-    @Operation(summary = "Xem trước chi phí phạt hủy hợp đồng đoàn trên Portal theo bậc thang SRS (Bắt buộc xác thực MST/SĐT)")
-    public ApiResponse<GroupContractCancelPreviewResponse> previewPublicCancel(
-            @RequestParam String contractNumber,
-            @RequestParam String taxCode
-    ) {
-        return ApiResponse.success(
-                "Xem trước chi phí phạt hủy hợp đồng đoàn",
-                groupContractService.previewPublicCancelContract(contractNumber.trim(), taxCode)
-        );
-    }
-
-    @PostMapping("/cancel")
-    @Operation(summary = "Doanh nghiệp gửi yêu cầu hủy hợp đồng đặt phòng đoàn trực tuyến qua Portal (Bắt buộc xác thực MST/SĐT)")
-    public ApiResponse<GroupContractResponse> cancelPublicContract(
-            @RequestParam String contractNumber,
-            @RequestParam(required = false) String taxCode,
-            @Valid @RequestBody GroupContractCancelRequest request
-    ) {
-        if ((request.getVerificationCode() == null || request.getVerificationCode().isBlank())
-                && taxCode != null && !taxCode.isBlank()) {
-            request.setVerificationCode(taxCode.trim());
-        }
-        return ApiResponse.success(
-                "Gửi yêu cầu hủy hợp đồng đoàn thành công",
-                groupContractService.cancelPublicContract(contractNumber.trim(), request)
         );
     }
 

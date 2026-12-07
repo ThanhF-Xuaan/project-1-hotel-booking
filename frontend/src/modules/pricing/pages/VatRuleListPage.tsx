@@ -383,7 +383,29 @@ export const VatRuleListPage: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-3.5 px-4 text-xs font-mono text-neutral-600">
-                      {rule.startDate} {rule.endDate ? `→ ${rule.endDate}` : '→ Không thời hạn'}
+                      <div>{rule.startDate} {rule.endDate ? `→ ${rule.endDate}` : '→ Không thời hạn'}</div>
+                      {rule.status === 'ACTIVE' && (() => {
+                        const todayIso = new Date().toLocaleDateString('en-CA')
+                        if (rule.startDate > todayIso) {
+                          return (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 font-sans">
+                              Sắp áp dụng
+                            </span>
+                          )
+                        }
+                        if (rule.endDate && rule.endDate < todayIso) {
+                          return (
+                            <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 text-neutral-500 border border-neutral-200 font-sans">
+                              Đã hết hạn
+                            </span>
+                          )
+                        }
+                        return (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 font-sans">
+                            Đang áp dụng hôm nay
+                          </span>
+                        )
+                      })()}
                     </td>
                     <td className="py-3.5 px-4">
                       <span

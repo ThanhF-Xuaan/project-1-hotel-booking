@@ -42,7 +42,10 @@ import type {
   SurchargeProposalResponse,
   RoomSwapResponse,
 } from '../types/booking.types';
-import type { RoomInstanceDto } from '../../inventory/types/inventory.types';
+import type {
+  RoomInstanceDto,
+  RoomSlotBatchStatusRequest,
+} from '../../inventory/types/inventory.types';
 
 export const BookingListPage: React.FC = () => {
   const [bookings, setBookings] = useState<BookingResponse[]>([]);
@@ -773,6 +776,36 @@ export const BookingListPage: React.FC = () => {
     }
   };
 
+  const handleBatchUpdateRoomSlots = async (request: RoomSlotBatchStatusRequest) => {
+    try {
+      const res = await roomInstanceService.batchUpdateSlotStatus(request);
+      const count = res?.result?.updatedCount ?? request.cells.length;
+      setActionSuccessMessage(`Đã cập nhật hàng loạt ${count} ô phòng sang ${request.targetStatus}!`);
+      const hotelIdToRefresh =
+        selectedHotelId ||
+        request.hotelId ||
+        (hotelList.length > 0 ? hotelList[0].id : undefined);
+      if (hotelIdToRefresh) {
+        await loadTimelineData(hotelIdToRefresh);
+      } else {
+        loadData();
+        const roomsRes = await roomInstanceService.filter({
+          pageSize: 500,
+          sortBy: 'roomNumber',
+          sortDirection: 'ASC',
+        });
+        if (roomsRes.result) setAvailableRooms(roomsRes.result.content || []);
+      }
+    } catch (err: unknown) {
+      console.error('Lỗi cập nhật hàng loạt trạng thái phòng:', err);
+      const errorMsg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Không thể cập nhật hàng loạt trạng thái phòng.';
+      alert(`Thao tác thất bại: ${errorMsg}`);
+      throw err;
+    }
+  };
+
   const getStatusBadge = (status: BookingStatus) => {
     switch (status) {
       case 'CONFIRMED':
@@ -884,6 +917,7 @@ export const BookingListPage: React.FC = () => {
           onOpenRoomNoShow={handlePromptRoomNoShow}
           onOpenStayGuests={handleOpenStayGuestsFromTimeline}
           onUpdateRoomStatus={handleUpdateRoomPhysicalStatus}
+          onBatchUpdateRoomSlots={handleBatchUpdateRoomSlots}
           hotelList={hotelList}
           selectedHotelId={selectedHotelId}
           onSelectHotelId={(hotelId) => {

@@ -167,6 +167,7 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRoomRepository;
 import vn.edu.utc.hotel_booking.modules.booking.repository.StayGuestRepository;
 import vn.edu.utc.hotel_booking.modules.booking.service.ExcelParserService;
+import vn.edu.utc.hotel_booking.modules.booking.service.support.BookingRoomGuestCountSupport;
 import vn.edu.utc.hotel_booking.modules.identity.repository.GuestRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomInstanceResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -409,13 +410,9 @@ public class BookingServiceImpl implements BookingService {
                 BigDecimal roomVat = BigDecimal.ZERO;
 
                 TaxCategory taxCategory = null;
-                BigDecimal vatPercent = BigDecimal.valueOf(10); // 10% default
-                if (hotelRoomType.getTaxCategoryId() != null) {
-                    taxCategory = taxCategoryService.getEntityById(hotelRoomType.getTaxCategoryId());
-                    BigDecimal activeVat = vatRuleService.getActiveVatPercent(hotelRoomType.getTaxCategoryId(), roomReq.getCheckInDate());
-                    if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                        vatPercent = activeVat;
-                    }
+                Integer taxCategoryId = hotelRoomType.getTaxCategoryId();
+                if (taxCategoryId != null) {
+                    taxCategory = taxCategoryService.getEntityById(taxCategoryId);
                 }
 
                 for (DailyPriceDto daily : priceBreakdown.getDailyPrices()) {
@@ -427,7 +424,12 @@ public class BookingServiceImpl implements BookingService {
                     BigDecimal serviceFeeRate = booking.getServiceFeeRate();
                     BigDecimal serviceFee = netPrice.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                     BigDecimal taxable = netPrice.add(serviceFee);
-                    BigDecimal vatAmount = taxable.multiply(vatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    BigDecimal nightVatPercent = resolveDailyVatPercent(daily, taxCategoryId, roomReq.getCheckInDate());
+                    BigDecimal vatAmount = (daily.getVatAmount() != null && daily.getVatPercent() != null
+                            && daily.getVatPercent().compareTo(nightVatPercent) == 0
+                            && daily.getNetAmount() != null && daily.getNetAmount().compareTo(netPrice) == 0)
+                            ? daily.getVatAmount()
+                            : taxable.multiply(nightVatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
                     BookingDailyRate dailyRate = BookingDailyRate.builder()
                             .bookingRoom(bookingRoom)
@@ -438,7 +440,7 @@ public class BookingServiceImpl implements BookingService {
                             .serviceFeeRate(serviceFeeRate)
                             .serviceFeeAmount(serviceFee)
                             .taxCategory(taxCategory)
-                            .vatPercent(vatPercent)
+                            .vatPercent(nightVatPercent)
                             .vatAmount(vatAmount)
                             .netPrice(netPrice)
                             .status("CONFIRMED")
@@ -514,6 +516,25 @@ public class BookingServiceImpl implements BookingService {
         }
 
         return bookingMapper.toResponse(saved);
+    }
+
+    /** Ưu tiên VAT từng đêm do PriceEngine tính theo ngày lưu trú; nếu chưa có thì tra theo stayDate với fallback 10%. */
+    private BigDecimal resolveDailyVatPercent(DailyPriceDto daily, Integer taxCategoryId, LocalDate fallbackDate) {
+        if (daily != null && daily.getVatPercent() != null && daily.getVatPercent().compareTo(BigDecimal.ZERO) > 0) {
+            return daily.getVatPercent();
+        }
+        LocalDate targetDate = (daily != null && daily.getDate() != null) ? daily.getDate() : fallbackDate;
+        return resolveVatPercentWithFallback(taxCategoryId, targetDate, BigDecimal.TEN);
+    }
+
+    private BigDecimal resolveVatPercentWithFallback(Integer taxCategoryId, LocalDate effectiveDate, BigDecimal defaultRate) {
+        if (taxCategoryId != null && vatRuleService != null) {
+            BigDecimal activeVat = vatRuleService.getActiveVatPercent(taxCategoryId, effectiveDate);
+            if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
+                return activeVat;
+            }
+        }
+        return defaultRate != null ? defaultRate : BigDecimal.TEN;
     }
 
     private List<ServiceItemEmailDto> extractEmailServices(Long bookingId) {
@@ -1030,19 +1051,10 @@ public class BookingServiceImpl implements BookingService {
                     BigDecimal serviceFeeRate = booking.getServiceFeeRate() != null ? booking.getServiceFeeRate() : BigDecimal.ZERO;
                     BigDecimal serviceFeeDiff = subtotalDiff.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                     BigDecimal taxableDiff = subtotalDiff.add(serviceFeeDiff);
-                    BigDecimal vatRate = BigDecimal.valueOf(8);
-                    Integer targetTaxCatId = targetRoomType.getTaxCategoryId();
-                    if (targetTaxCatId != null) {
-                        BigDecimal activeVat = vatRuleService.getActiveVatPercent(targetTaxCatId, effectiveDate);
-                        if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                            vatRate = activeVat;
-                        }
-                    } else if (currentRoomType.getTaxCategoryId() != null) {
-                        BigDecimal activeVat = vatRuleService.getActiveVatPercent(currentRoomType.getTaxCategoryId(), effectiveDate);
-                        if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                            vatRate = activeVat;
-                        }
-                    }
+                    Integer targetTaxCatId = targetRoomType.getTaxCategoryId() != null
+                            ? targetRoomType.getTaxCategoryId()
+                            : currentRoomType.getTaxCategoryId();
+                    BigDecimal vatRate = resolveVatPercentWithFallback(targetTaxCatId, effectiveDate, BigDecimal.TEN);
                     BigDecimal vatDiff = taxableDiff.multiply(vatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                     String targetRoomTypeName = targetRoomType.getRoomType() != null ? targetRoomType.getRoomType().getName() : "Phòng";
                     BookingChargeCreateRequest chargeReq = BookingChargeCreateRequest.builder()
@@ -1092,14 +1104,8 @@ public class BookingServiceImpl implements BookingService {
                     BigDecimal serviceFeeRate = booking.getServiceFeeRate() != null ? booking.getServiceFeeRate() : BigDecimal.ZERO;
                     BigDecimal absFee = absSub.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                     BigDecimal absTaxable = absSub.add(absFee);
-                    BigDecimal vatRate = BigDecimal.valueOf(8);
                     Integer vatCatId = currentRoomType.getTaxCategoryId() != null ? currentRoomType.getTaxCategoryId() : targetRoomType.getTaxCategoryId();
-                    if (vatCatId != null) {
-                        BigDecimal activeVat = vatRuleService.getActiveVatPercent(vatCatId, effectiveDate);
-                        if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                            vatRate = activeVat;
-                        }
-                    }
+                    BigDecimal vatRate = resolveVatPercentWithFallback(vatCatId, effectiveDate, BigDecimal.TEN);
                     BigDecimal absVat = absTaxable.multiply(vatRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                     BigDecimal grossCredit = absSub.add(absFee).add(absVat);
 
@@ -1547,10 +1553,14 @@ public class BookingServiceImpl implements BookingService {
         if (currentStaffId != null) {
             bookingRoom.setCheckedInBy(currentStaffId);
         }
+        List<StayGuest> activeRoomGuests = resolveActiveStayGuestsForRoom(bookingRoom);
+        if (!activeRoomGuests.isEmpty()) {
+            BookingRoomGuestCountSupport.applyCountsFromActiveGuests(bookingRoom, activeRoomGuests, false);
+        }
         bookingRoomService.save(bookingRoom);
 
         if (detail != null) {
-            roomSlotService.occupySlots(roomInstance.getId(), detail.getCheckInDate(), detail.getCheckOutDate());
+            roomSlotService.occupySlots(roomInstance, detail.getCheckInDate(), detail.getCheckOutDate(), bookingRoom.getId());
         }
         roomInstanceService.updateRoomStatusEntity(roomInstance.getId(), "OCCUPIED");
 
@@ -1811,6 +1821,17 @@ public class BookingServiceImpl implements BookingService {
             }
             if (isVietnameseGuest(g) && !StringUtils.hasText(g.getPermanentAddress())) {
                 missing.add("Nơi ĐKTT / Nơi cấp");
+            }
+            if (!isVietnameseGuest(g)) {
+                if (g.getEntryDate() == null) {
+                    missing.add("Ngày nhập cảnh");
+                }
+                if (!StringUtils.hasText(g.getEntryPort())) {
+                    missing.add("Cửa khẩu nhập cảnh");
+                }
+                if (!StringUtils.hasText(g.getVisaNumber())) {
+                    missing.add("Số Visa / Miễn thị thực");
+                }
             }
         }
         return new ArrayList<>(missing);
@@ -2315,13 +2336,29 @@ public class BookingServiceImpl implements BookingService {
                     .allMatch(br -> br.getStatus() == BookingRoomStatus.CHECKED_OUT
                             || br.getStatus() == BookingRoomStatus.NO_SHOW
                             || br.getStatus() == BookingRoomStatus.CANCELLED);
+            boolean addedMasterSurcharge = totalSurchargeAdded.compareTo(BigDecimal.ZERO) > 0
+                    && "MASTER".equalsIgnoreCase(requestedRouting);
+            if (addedMasterSurcharge && masterFolioService != null) {
+                var refreshedMf = masterFolioService.getMasterFolioByContractId(contract.getId());
+                if (refreshedMf != null && refreshedMf.getId() != null
+                        && refreshedMf.getStatus() == MasterFolioStatus.SETTLED
+                        && refreshedMf.getBalance() != null
+                        && refreshedMf.getBalance().compareTo(BigDecimal.ZERO) > 0) {
+                    var unlockReq = new vn.edu.utc.hotel_booking.modules.finance.dto.request.MasterFolioStatusUpdateRequest();
+                    unlockReq.setStatus(MasterFolioStatus.LOCKED_FOR_SETTLEMENT);
+                    unlockReq.setNote("Phát sinh thêm phụ thu trả phòng muộn (LATE_CHECKOUT) vào Master Folio");
+                    masterFolioService.updateMasterFolioStatus(refreshedMf.getId(), unlockReq);
+                }
+            }
             if (allContractRoomsDone && masterFolioService != null && groupContractRepository != null) {
                 masterFolioService.getByContractId(contract.getId()).ifPresent(mf -> {
-                    if (mf.getStatus() == MasterFolioStatus.SETTLED || mf.getStatus() == MasterFolioStatus.CLOSED) {
+                    boolean balanceCleared = mf.getBalance() == null || mf.getBalance().compareTo(BigDecimal.ZERO) <= 0;
+                    if (balanceCleared && (mf.getStatus() == MasterFolioStatus.SETTLED || mf.getStatus() == MasterFolioStatus.CLOSED)) {
                         contract.setStatus(GroupContractStatus.COMPLETED);
                         groupContractRepository.save(contract);
                     }
                 });
+                masterFolioService.syncContractAndAutoCloseIfEligible(contract.getId());
             }
         }
 
@@ -2362,12 +2399,9 @@ public class BookingServiceImpl implements BookingService {
         stayGuestService.syncLodgingQueueForBookingRoom(br.getId());
 
         if (folioLedgerService != null && br.getId() != null) {
-            try {
-                folioLedgerService.findFolioByBookingRoomId(br.getId())
-                        .ifPresent(subFolio -> folioLedgerService.updateFolioStatus(subFolio.getId(), FolioStatus.CLOSED));
-            } catch (Exception e) {
-                log.warn("Không thể đóng Sub-Folio cho phòng {}: {}", br.getId(), e.getMessage());
-            }
+            folioLedgerService.findFolioByBookingRoomId(br.getId())
+                    .filter(subFolio -> subFolio.getStatus() != FolioStatus.CLOSED)
+                    .ifPresent(subFolio -> folioLedgerService.updateFolioStatus(subFolio.getId(), FolioStatus.CLOSED));
         }
     }
 
@@ -2675,10 +2709,12 @@ public class BookingServiceImpl implements BookingService {
         }
 
         Booking booking = bookingRoom.getBookingDetail().getBooking();
+        GroupContract contract = booking.getGroupContract();
+        OffsetDateTime checkOutTimestamp = OffsetDateTime.now();
 
         // 2. Cập nhật trạng thái BookingRoom
         bookingRoom.setStatus(BookingRoomStatus.CHECKED_OUT);
-        bookingRoom.setActualCheckOutAt(OffsetDateTime.now());
+        bookingRoom.setActualCheckOutAt(checkOutTimestamp);
         bookingRoomService.save(bookingRoom);
 
         // 3. Cập nhật RoomInstance thành 'DIRTY' trước và đánh dấu RoomSlot dirty
@@ -2688,13 +2724,31 @@ public class BookingServiceImpl implements BookingService {
             roomSlotService.markSlotsDirty(bookingRoom.getRoomInstance().getId(), detail.getCheckInDate(), detail.getCheckOutDate());
         }
 
-        // 4. Đóng toàn bộ đơn dịch vụ POST_TO_ROOM của booking -> PAID
-        serviceOrderService.markOrdersPaidForBooking(booking.getId());
+        List<StayGuest> checkedOutGuests = resolveActiveStayGuestsForRoom(bookingRoom);
+        for (StayGuest g : checkedOutGuests) {
+            g.setActualCheckOutTime(checkOutTimestamp);
+            stayGuestRepository.save(g);
+        }
 
-        // 5. Quyết toán và đóng Hóa đơn Folio -> PAID
-        invoiceService.settleAndCloseInvoice(booking.getId());
-        if (folioLedgerService != null) {
-            folioLedgerService.closeFolio(booking.getId());
+        if (contract == null) {
+            // 4. Đóng toàn bộ đơn dịch vụ POST_TO_ROOM của booking -> PAID (chỉ cho đơn khách lẻ)
+            serviceOrderService.markOrdersPaidForBooking(booking.getId());
+
+            // 5. Quyết toán và đóng Hóa đơn Folio -> PAID
+            invoiceService.settleAndCloseInvoice(booking.getId());
+            if (folioLedgerService != null) {
+                folioLedgerService.closeFolio(booking.getId());
+            }
+        } else {
+            // Phòng thuộc hợp đồng đoàn: chỉ đóng Sub-Folio cá nhân của phòng này, KHÔNG đóng ServiceOrder/Invoice của cả đoàn
+            if (folioLedgerService != null && bookingRoom.getId() != null) {
+                folioLedgerService.findFolioByBookingRoomId(bookingRoom.getId())
+                        .filter(subFolio -> subFolio.getStatus() != FolioStatus.CLOSED)
+                        .ifPresent(subFolio -> folioLedgerService.updateFolioStatus(subFolio.getId(), FolioStatus.CLOSED));
+            }
+            if (masterFolioService != null) {
+                masterFolioService.syncContractAndAutoCloseIfEligible(contract.getId());
+            }
         }
 
         // 6. Đồng bộ hàng chờ lưu trú BCA
@@ -2923,6 +2977,8 @@ public class BookingServiceImpl implements BookingService {
                 .totalServiceCharges(totalServiceCharges)
                 .grandTotal(grandTotal)
                 .totalPaid(totalPaid)
+                .masterCoveredAmount(BigDecimal.ZERO)
+                .customerPaidAmount(totalPaid)
                 .balanceDue(balanceDue)
                 .netOverpaymentAmount(netOverpaymentAmount)
                 .canCheckOut(canCheckOut)
@@ -3051,14 +3107,11 @@ public class BookingServiceImpl implements BookingService {
 
                 List<BookingDailyRate> dailyRates = new ArrayList<>();
                 TaxCategory taxCategory = null;
-                BigDecimal vatPercent = BigDecimal.valueOf(10);
-                if (hotelRoomType.getTaxCategoryId() != null) {
-                    taxCategory = taxCategoryService.getEntityById(hotelRoomType.getTaxCategoryId());
-                    BigDecimal activeVat = vatRuleService.getActiveVatPercent(hotelRoomType.getTaxCategoryId(), draftSession.getCheckInDate());
-                    if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                        vatPercent = activeVat;
-                    }
+                Integer taxCategoryId = hotelRoomType.getTaxCategoryId();
+                if (taxCategoryId != null) {
+                    taxCategory = taxCategoryService.getEntityById(taxCategoryId);
                 }
+                BigDecimal vatPercent = resolveVatPercentWithFallback(taxCategoryId, draftSession.getCheckInDate(), BigDecimal.TEN);
 
                 if (breakdown != null && breakdown.getDailyPrices() != null) {
                     for (DailyPriceDto daily : breakdown.getDailyPrices()) {
@@ -3069,7 +3122,8 @@ public class BookingServiceImpl implements BookingService {
 
                         BigDecimal roomServiceFee = netPrice.multiply(serviceFeeRate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                         BigDecimal taxable = netPrice.add(roomServiceFee);
-                        BigDecimal vatAmount = taxable.multiply(vatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                        BigDecimal nightVatPercent = resolveDailyVatPercent(daily, taxCategoryId, draftSession.getCheckInDate());
+                        BigDecimal vatAmount = taxable.multiply(nightVatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
                         BookingDailyRate dailyRate = BookingDailyRate.builder()
                                 .bookingRoom(bookingRoom)
@@ -3080,7 +3134,7 @@ public class BookingServiceImpl implements BookingService {
                                 .serviceFeeRate(serviceFeeRate)
                                 .serviceFeeAmount(roomServiceFee)
                                 .taxCategory(taxCategory)
-                                .vatPercent(vatPercent)
+                                .vatPercent(nightVatPercent)
                                 .vatAmount(vatAmount)
                                 .netPrice(netPrice)
                                 .status("CONFIRMED")
@@ -3214,6 +3268,9 @@ public class BookingServiceImpl implements BookingService {
         int noShowCount = 0;
 
         for (Booking booking : pendingBookings) {
+            if (booking.getBookingType() == BookingType.GIT || booking.getGroupContract() != null) {
+                continue;
+            }
             boolean isNoShow = false;
             if (booking.getBookingDetails() != null) {
                 for (BookingDetail detail : booking.getBookingDetails()) {
@@ -3840,13 +3897,11 @@ public class BookingServiceImpl implements BookingService {
                 ? "Phụ thu nhận phòng sớm (" + (fixedAmount != null ? (String.format("%,.0f", fixedAmount) + " đ") : (percentage.stripTrailingZeros().toPlainString() + "% giá phòng")) + ")"
                 : "Phụ thu trả phòng muộn (" + (fixedAmount != null ? (String.format("%,.0f", fixedAmount) + " đ") : (percentage.stripTrailingZeros().toPlainString() + "% giá phòng")) + ")";
 
-        BigDecimal dynamicVatRate = new BigDecimal("8.00");
-        if (detail.getHotelRoomType() != null && detail.getHotelRoomType().getTaxCategoryId() != null && vatRuleService != null) {
-            BigDecimal activeVat = vatRuleService.getActiveVatPercent(detail.getHotelRoomType().getTaxCategoryId(), dateOnly);
-            if (activeVat != null) {
-                dynamicVatRate = activeVat;
-            }
-        }
+        BigDecimal dynamicVatRate = resolveVatPercentWithFallback(
+                detail.getHotelRoomType() != null ? detail.getHotelRoomType().getTaxCategoryId() : null,
+                dateOnly,
+                BigDecimal.TEN
+        );
 
         return SurchargeProposalResponse.builder()
                 .applicable(applicable)
@@ -4099,19 +4154,17 @@ public class BookingServiceImpl implements BookingService {
             }
         }
 
-        BigDecimal dynamicVatRate = new BigDecimal("8.00");
-        if (hotelRoomTypeId != null && vatRuleService != null) {
+        Integer earlyTaxCatId = null;
+        if (hotelRoomTypeId != null) {
             try {
                 HotelRoomType roomType = hotelRoomTypeService.getEntityById(hotelRoomTypeId);
-                if (roomType != null && roomType.getTaxCategoryId() != null) {
-                    BigDecimal activeVat = vatRuleService.getActiveVatPercent(roomType.getTaxCategoryId(), checkInDate);
-                    if (activeVat != null) {
-                        dynamicVatRate = activeVat;
-                    }
+                if (roomType != null) {
+                    earlyTaxCatId = roomType.getTaxCategoryId();
                 }
             } catch (Exception ignored) {
             }
         }
+        BigDecimal dynamicVatRate = resolveVatPercentWithFallback(earlyTaxCatId, checkInDate, BigDecimal.TEN);
 
         return SurchargeProposalResponse.builder()
                 .applicable(applicable)
@@ -4368,20 +4421,21 @@ public class BookingServiceImpl implements BookingService {
             BigDecimal roomVat = BigDecimal.ZERO;
 
             TaxCategory taxCategory = null;
-            BigDecimal vatPercent = BigDecimal.valueOf(10);
-            if (roomType.getTaxCategoryId() != null) {
-                taxCategory = taxCategoryService.getEntityById(roomType.getTaxCategoryId());
-                BigDecimal activeVat = vatRuleService.getActiveVatPercent(roomType.getTaxCategoryId(), request.getCheckInDate());
-                if (activeVat != null && activeVat.compareTo(BigDecimal.ZERO) > 0) {
-                    vatPercent = activeVat;
-                }
+            Integer walkInTaxCategoryId = roomType.getTaxCategoryId();
+            if (walkInTaxCategoryId != null) {
+                taxCategory = taxCategoryService.getEntityById(walkInTaxCategoryId);
             }
 
             for (DailyPriceDto daily : breakdown.getDailyPrices()) {
                 BigDecimal netPrice = daily.getNetAmount();
                 BigDecimal serviceFee = netPrice.multiply(booking.getServiceFeeRate()).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
                 BigDecimal taxable = netPrice.add(serviceFee);
-                BigDecimal vatAmount = taxable.multiply(vatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                BigDecimal nightVatPercent = resolveDailyVatPercent(daily, walkInTaxCategoryId, request.getCheckInDate());
+                BigDecimal vatAmount = (daily.getVatAmount() != null && daily.getVatPercent() != null
+                        && daily.getVatPercent().compareTo(nightVatPercent) == 0
+                        && daily.getNetAmount() != null && daily.getNetAmount().compareTo(netPrice) == 0)
+                        ? daily.getVatAmount()
+                        : taxable.multiply(nightVatPercent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
 
                 BookingDailyRate dr = BookingDailyRate.builder()
                         .bookingRoom(bookingRoom)
@@ -4392,7 +4446,7 @@ public class BookingServiceImpl implements BookingService {
                         .serviceFeeRate(booking.getServiceFeeRate())
                         .serviceFeeAmount(serviceFee)
                         .taxCategory(taxCategory)
-                        .vatPercent(vatPercent)
+                        .vatPercent(nightVatPercent)
                         .vatAmount(vatAmount)
                         .netPrice(netPrice)
                         .status("CONFIRMED")
@@ -4431,7 +4485,7 @@ public class BookingServiceImpl implements BookingService {
 
             // Tạo & Chiếm dụng RoomSlot
             roomSlotService.createOrReserveSlots(roomInst, request.getCheckInDate(), request.getCheckOutDate(), br.getId());
-            roomSlotService.occupySlots(roomInst.getId(), request.getCheckInDate(), request.getCheckOutDate());
+            roomSlotService.occupySlots(roomInst, request.getCheckInDate(), request.getCheckOutDate(), br.getId());
 
             // Tạo StayGuests
             if (rReq.getStayGuests() != null && !rReq.getStayGuests().isEmpty()) {
@@ -5798,8 +5852,11 @@ public class BookingServiceImpl implements BookingService {
         }
 
         Short hotelId = booking.getHotel() != null ? booking.getHotel().getId() : null;
+        Map<String, HotelAgePolicy> agePolicies = resolveHotelAgePolicies(hotelId);
+        LocalDate refCheckInDate = checkInTime.toLocalDate();
         Map<String, BookingRoom> assignedRoomsMap = buildAssignedRoomsMap(booking);
         Map<String, BookingRoom> roomGroupSlotMap = buildRoomGroupSlotMap(booking);
+        List<StayGuest> bookingActiveGuests = stayGuestRepository.findByBookingIdAndIsDeletedFalse(booking.getId());
 
         for (RoomingListRowDto row : rows) {
             if (Boolean.FALSE.equals(row.getIsValid())) {
@@ -5819,29 +5876,47 @@ public class BookingServiceImpl implements BookingService {
                 targetBookingRoom = roomGroupSlotMap.get(groupKey);
             }
 
-            // Chống trùng bản ghi (BVA-12): kiểm tra theo ID Number trong booking
+            String fullName = row.getFullName() != null ? row.getFullName().trim() : "";
+
+            // Chống trùng bản ghi (BVA-12): kiểm tra theo ID Number hoặc theo Họ tên + Ngày sinh (trẻ em/em bé không có giấy tờ)
             String idNumber = row.getIdNumber();
+            Optional<StayGuest> existing = Optional.empty();
             if (idNumber != null && !idNumber.isBlank() && hotelId != null) {
-                Optional<StayGuest> existing = stayGuestRepository
+                existing = stayGuestRepository
                         .findFirstByHotelIdAndBookingIdAndDocumentNumberAndIsDeletedFalse(hotelId, booking.getId(), idNumber.trim());
-                if (existing.isPresent()) {
-                    StayGuest existingGuest = existing.get();
-                    if (existingGuest.getBookingRoom() == null && targetBookingRoom != null) {
-                        existingGuest.setBookingRoom(targetBookingRoom);
-                        if (targetBookingRoom.getRoomInstance() != null) {
-                            existingGuest.setRoom(targetBookingRoom.getRoomInstance());
-                            existingGuest.setRoomNumber(targetBookingRoom.getRoomInstance().getRoomNumber());
-                        }
-                        stayGuestRepository.save(existingGuest);
-                        touchedRooms.add(targetBookingRoom);
-                        roomAssignedGuests.add(existingGuest);
-                    }
-                    skippedCount++;
-                    continue; // Bỏ qua không tạo bản ghi trùng lặp
-                }
+            } else if (!fullName.isBlank() && bookingActiveGuests != null && !bookingActiveGuests.isEmpty()) {
+                existing = bookingActiveGuests.stream()
+                        .filter(g -> g.getFullName() != null && g.getFullName().trim().equalsIgnoreCase(fullName))
+                        .filter(g -> {
+                            LocalDate existingDob = g.getDateOfBirth() != null ? g.getDateOfBirth() : g.getBirthDate();
+                            return Objects.equals(existingDob, row.getDateOfBirth());
+                        })
+                        .findFirst();
             }
 
-            String fullName = row.getFullName() != null ? row.getFullName().trim() : "";
+            if (existing.isPresent()) {
+                StayGuest existingGuest = existing.get();
+                BookingRoom previousRoom = existingGuest.getBookingRoom();
+                if (targetBookingRoom != null && (previousRoom == null || !Objects.equals(previousRoom.getId(), targetBookingRoom.getId()))) {
+                    existingGuest.setBookingRoom(targetBookingRoom);
+                    if (targetBookingRoom.getRoomInstance() != null) {
+                        existingGuest.setRoom(targetBookingRoom.getRoomInstance());
+                        existingGuest.setRoomNumber(targetBookingRoom.getRoomInstance().getRoomNumber());
+                    }
+                    stayGuestRepository.save(existingGuest);
+                    if (previousRoom != null) {
+                        touchedRooms.add(previousRoom);
+                    }
+                    touchedRooms.add(targetBookingRoom);
+                    roomAssignedGuests.add(existingGuest);
+                } else if (targetBookingRoom != null) {
+                    touchedRooms.add(targetBookingRoom);
+                    roomAssignedGuests.add(existingGuest);
+                }
+                skippedCount++;
+                continue; // Bỏ qua không tạo bản ghi trùng lặp
+            }
+
             String firstName = "";
             String lastName = fullName;
             int lastSpaceIdx = fullName.lastIndexOf(' ');
@@ -5865,7 +5940,8 @@ public class BookingServiceImpl implements BookingService {
                     ? docType
                     : null;
             String legacyIdentityNumber = legacyIdentityType != null ? cleanDocNum : null;
-            BookingGuestType resolvedGuestType = row.getGuestType() != null ? row.getGuestType() : BookingGuestType.ADULT;
+            BookingGuestType resolvedGuestType = resolveRoomingRowGuestType(
+                    row.getGuestType(), row.getDateOfBirth(), refCheckInDate, agePolicies);
             String baseReason = row.getNote() != null && !row.getNote().isBlank() ? row.getNote().trim() : "Du lịch";
             if ((canonicalRoomNumber == null || canonicalRoomNumber.isBlank())
                     && row.getRoomGroup() != null && !row.getRoomGroup().isBlank()) {
@@ -5908,6 +5984,9 @@ public class BookingServiceImpl implements BookingService {
 
             StayGuest saved = stayGuestRepository.save(guest);
             savedGuests.add(saved);
+            if (bookingActiveGuests != null) {
+                bookingActiveGuests.add(saved);
+            }
             if (targetBookingRoom != null) {
                 touchedRooms.add(targetBookingRoom);
                 roomAssignedGuests.add(saved);
@@ -5974,28 +6053,36 @@ public class BookingServiceImpl implements BookingService {
                 }
             }
 
-            if (combined.isEmpty()) {
-                continue;
-            }
-
-            int adults = 0;
-            int children = 0;
-            int infants = 0;
-            for (StayGuest g : combined) {
-                BookingGuestType type = g.getGuestType() != null ? g.getGuestType() : BookingGuestType.ADULT;
-                switch (type) {
-                    case CHILD -> children++;
-                    case INFANT -> infants++;
-                    default -> adults++;
+            if (BookingRoomGuestCountSupport.applyCountsFromActiveGuests(br, combined, true)) {
+                if (bookingRoomRepository != null) {
+                    bookingRoomRepository.save(br);
+                } else if (bookingRoomService != null) {
+                    bookingRoomService.save(br);
                 }
             }
-            int total = adults + children + infants;
-            br.setAdultCount((short) adults);
-            br.setChildCount((short) children);
-            br.setInfantCount((short) infants);
-            br.setGuestCount((short) Math.max(1, total));
-            bookingRoomRepository.save(br);
         }
+    }
+
+    private BookingGuestType resolveRoomingRowGuestType(
+            BookingGuestType explicit,
+            LocalDate dateOfBirth,
+            LocalDate refCheckInDate,
+            Map<String, HotelAgePolicy> agePolicies
+    ) {
+        if (explicit != null) {
+            return explicit;
+        }
+        if (dateOfBirth != null && agePolicies != null && !agePolicies.isEmpty()) {
+            int age = java.time.Period.between(dateOfBirth, refCheckInDate).getYears();
+            for (BookingGuestType candidateType : List.of(BookingGuestType.INFANT, BookingGuestType.CHILD, BookingGuestType.ADULT)) {
+                HotelAgePolicy policy = agePolicies.get(candidateType.name());
+                if (policy != null && policy.getMinAge() != null && policy.getMaxAge() != null
+                        && age >= policy.getMinAge() && age <= policy.getMaxAge()) {
+                    return candidateType;
+                }
+            }
+        }
+        return BookingRoomGuestCountSupport.resolveGuestType(null, dateOfBirth, refCheckInDate);
     }
 
     private Map<String, BookingRoom> buildRoomGroupSlotMap(Booking booking) {
@@ -6009,6 +6096,10 @@ public class BookingServiceImpl implements BookingService {
             List<BookingRoom> rooms = detail.getBookingRooms() != null ? detail.getBookingRooms() : List.of();
             for (int i = 0; i < rooms.size(); i++) {
                 BookingRoom br = rooms.get(i);
+                if (br.getRoomInstance() != null && br.getRoomInstance().getRoomNumber() != null) {
+                    String assignedGroupKey = (br.getRoomInstance().getRoomNumber().trim() + " (" + typeName + ")").toLowerCase();
+                    map.putIfAbsent(assignedGroupKey, br);
+                }
                 String typedKey = (typeName + " - Phòng " + (i + 1)).toLowerCase();
                 map.putIfAbsent(typedKey, br);
                 map.putIfAbsent(("Phòng " + globalIdx).toLowerCase(), br);
