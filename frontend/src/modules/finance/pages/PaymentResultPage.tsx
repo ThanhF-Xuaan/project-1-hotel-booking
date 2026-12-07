@@ -330,7 +330,7 @@ export const PaymentResultPage: React.FC = () => {
     } catch {
       void 0;
     }
-  }, [isPaidByParams, displayStatus, paymentId, bookingIdParam, txnRef]);
+  }, [isPaidByParams, displayStatus, paymentId, bookingIdParam, activeContractNumber, contractIdParam, payment?.groupContractId, txnRef]);
 
   // Dữ liệu đối chiếu từ backend hoặc params
   const rawPayloadMap = payment?.rawCallbackPayload

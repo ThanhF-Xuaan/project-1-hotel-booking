@@ -251,7 +251,10 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
   }, [isOpen, resetForm]);
 
   useEffect(() => {
-    if (isOpen && prefillInquiry) {
+    if (!isOpen || !prefillInquiry) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
       setNewCompanyName(prefillInquiry.companyName || '');
       setNewCompanyTaxCode(prefillInquiry.taxCode || '');
       setNewContactPhone(prefillInquiry.contactPhone || '');
@@ -285,7 +288,10 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
         setSelectedCompanyId(0);
       }
       setCompanyMode('NEW');
-    }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, prefillInquiry, companies]);
 
   useEffect(() => {
@@ -300,8 +306,15 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
 
   useEffect(() => {
     if (!isOpen) return;
-    loadHotels();
-    loadStaffs();
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      void loadHotels();
+      void loadStaffs();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, loadHotels, loadStaffs]);
 
   const loadCompanies = useCallback(async () => {
@@ -848,7 +861,7 @@ export const GroupCreateContractModal: React.FC<GroupCreateContractModalProps> =
             const errMsg =
               (companyErr as { response?: { data?: { message?: string } } })?.response?.data?.message ||
               `Không thể tạo hoặc tìm thấy doanh nghiệp với MST "${compTax}". Vui lòng chọn từ danh bạ hoặc kiểm tra lại MST.`;
-            throw new Error(errMsg);
+            throw new Error(errMsg, { cause: companyErr });
           }
         }
       }

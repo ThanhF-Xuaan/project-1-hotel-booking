@@ -70,10 +70,10 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
   const [email, setEmail] = useState('');
   const [roomsCount, setRoomsCount] = useState<number | ''>(initialRoomsCount >= 6 ? initialRoomsCount : 6);
   const [inquiryCheckIn, setInquiryCheckIn] = useState<string>(
-    checkInDate || new Date().toISOString().split('T')[0]
+    () => checkInDate || new Date().toISOString().split('T')[0]
   );
   const [inquiryCheckOut, setInquiryCheckOut] = useState<string>(
-    checkOutDate || new Date(Date.now() + 86400000).toISOString().split('T')[0]
+    () => checkOutDate || new Date(Date.now() + 86400000).toISOString().split('T')[0]
   );
   const [hotelAvailableRooms, setHotelAvailableRooms] = useState<number | null>(null);
   const [adultsCount, setAdultsCount] = useState<number>(1);
@@ -114,21 +114,31 @@ export const GroupInquiryModal: React.FC<GroupInquiryModalProps> = ({
   }, [hotelOptions, hotelQuery, selectedHotelName]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
       setSelectedHotelId(hotelId);
       setHotelQuery(hotelName);
       setIsHotelDropdownOpen(false);
       if (checkInDate) setInquiryCheckIn(checkInDate);
       if (checkOutDate) setInquiryCheckOut(checkOutDate);
-    }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, hotelId, hotelName, checkInDate, checkOutDate]);
 
   useEffect(() => {
-    if (!isOpen || !selectedHotelId || !inquiryCheckIn || !inquiryCheckOut || inquiryCheckOut <= inquiryCheckIn) {
-      setHotelAvailableRooms(null);
-      return;
-    }
     let cancelled = false;
+    if (!isOpen || !selectedHotelId || !inquiryCheckIn || !inquiryCheckOut || inquiryCheckOut <= inquiryCheckIn) {
+      Promise.resolve().then(() => {
+        if (!cancelled) setHotelAvailableRooms(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     apiClient
       .get<number>('/api/v1/public/availability/hotel-summary', {
         params: {

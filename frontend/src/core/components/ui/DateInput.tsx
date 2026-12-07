@@ -69,12 +69,6 @@ export const DateInput: React.FC<DateInputProps> = ({
   const [viewDate, setViewDate] = useState<Date>(() => selectedDate || parseIsoDate(min) || new Date());
 
   useEffect(() => {
-    if (selectedDate) {
-      setViewDate(new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1));
-    }
-  }, [value]);
-
-  useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
@@ -95,10 +89,14 @@ export const DateInput: React.FC<DateInputProps> = ({
 
   const handleToggle = () => {
     if (disabled) return;
-    if (!isOpen && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      setOpenUpward(spaceBelow < 330 && rect.top > 330);
+    if (!isOpen) {
+      const anchor = selectedDate || parseIsoDate(min) || new Date();
+      setViewDate(new Date(anchor.getFullYear(), anchor.getMonth(), 1));
+      if (containerRef.current) {
+        const rect = containerRef.current.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom;
+        setOpenUpward(spaceBelow < 330 && rect.top > 330);
+      }
     }
     setIsOpen((prev) => !prev);
   };
