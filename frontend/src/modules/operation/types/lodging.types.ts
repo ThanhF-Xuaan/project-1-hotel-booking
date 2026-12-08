@@ -37,11 +37,13 @@ export interface LodgingFilter {
   status?: LodgingStatus
   fromDate?: string
   toDate?: string
+  category?: LodgingCategory
 }
 
 export interface LodgingExportRequest {
   hotelId: number
   date: string
+  fromDate?: string
   cutOffHour: number
   category: LodgingCategory
 }

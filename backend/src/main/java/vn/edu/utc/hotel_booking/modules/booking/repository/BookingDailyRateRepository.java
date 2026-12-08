@@ -12,13 +12,13 @@ public interface BookingDailyRateRepository extends JpaRepository<BookingDailyRa
     List<BookingDailyRate> findByBookingRoomId(Long bookingRoomId);
 
     @org.springframework.data.jpa.repository.Query("SELECT bdr FROM BookingDailyRate bdr " +
-            "JOIN bdr.bookingRoom br " +
+            "JOIN FETCH bdr.bookingRoom br " +
             "JOIN br.bookingDetail bd " +
             "JOIN bd.booking b " +
             "WHERE b.hotel.id = :hotelId " +
             "AND bdr.stayDate = :stayDate " +
-            "AND br.status NOT IN ('CANCELLED') " +
-            "AND b.status NOT IN ('CANCELLED')")
+            "AND br.status NOT IN ('CANCELLED', 'NO_SHOW') " +
+            "AND b.status NOT IN ('CANCELLED', 'NO_SHOW')")
     List<BookingDailyRate> findActiveDailyRatesForHotelAndDate(
             @org.springframework.data.repository.query.Param("hotelId") Short hotelId,
             @org.springframework.data.repository.query.Param("stayDate") java.time.LocalDate stayDate

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, AlertCircle } from 'lucide-react';
 import Modal from '../../../core/components/ui/Modal';
 import Button from '../../../core/components/ui/Button';
@@ -28,6 +28,14 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
   const isEdit = !!policy;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+
+  const reportError = (message: string) => {
+    setErrorMsg(message);
+    requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
 
   const [policyCode, setPolicyCode] = useState('');
   const [name, setName] = useState('');
@@ -77,10 +85,11 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
       return;
     }
     const updated = [...tiers];
-    const last = updated[updated.length - 1];
+    const last = { ...updated[updated.length - 1] };
     if (last.maxDays === null || last.maxDays === undefined || last.maxDays === ('' as unknown)) {
       last.maxDays = Number(last.minDays) + 3;
     }
+    updated[updated.length - 1] = last;
     const nextMin = Number(last.maxDays) + 1;
     updated.push({ minDays: nextMin, maxDays: null, penaltyPercent: 0, description: '' });
     setTiers(updated);
@@ -99,53 +108,54 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setErrorMsg('Vui lòng nhập tên chính sách');
+      reportError('Vui lòng nhập tên chính sách');
       return;
     }
     if (!isEdit && !policyCode.trim()) {
-      setErrorMsg('Vui lòng nhập mã chính sách');
+      reportError('Vui lòng nhập mã chính sách');
       return;
     }
 
+    const sortedTiers = [...tiers].sort((a, b) => Number(a.minDays) - Number(b.minDays));
+
     // Client-side validation cho bậc phạt nếu là TIERED hoặc FULL_DEPOSIT
     if (cancellationFeeType === 'TIERED' || cancellationFeeType === 'FULL_DEPOSIT') {
-      if (!tiers || tiers.length === 0) {
-        setErrorMsg('Vui lòng thiết lập ít nhất 1 bậc phạt');
+      if (!sortedTiers || sortedTiers.length === 0) {
+        reportError('Vui lòng thiết lập ít nhất 1 bậc phạt');
         return;
       }
-      const sorted = [...tiers].sort((a, b) => Number(a.minDays) - Number(b.minDays));
-      if (Number(sorted[0].minDays) !== 0) {
-        setErrorMsg('Bậc phạt đầu tiên bắt buộc phải bắt đầu từ ngày 0');
+      if (Number(sortedTiers[0].minDays) !== 0) {
+        reportError('Bậc phạt đầu tiên bắt buộc phải bắt đầu từ ngày 0');
         return;
       }
-      for (let i = 0; i < sorted.length; i++) {
-        const cur = sorted[i];
+      for (let i = 0; i < sortedTiers.length; i++) {
+        const cur = sortedTiers[i];
         if (
           cur.penaltyPercent === undefined ||
           cur.penaltyPercent === null ||
           Number(cur.penaltyPercent) < 0 ||
           Number(cur.penaltyPercent) > 100
         ) {
-          setErrorMsg('Tỷ lệ phạt phải nằm trong khoảng từ 0% đến 100%');
+          reportError('Tỷ lệ phạt phải nằm trong khoảng từ 0% đến 100%');
           return;
         }
-        if (i < sorted.length - 1) {
+        if (i < sortedTiers.length - 1) {
           if (
             cur.maxDays === null ||
             cur.maxDays === undefined ||
             cur.maxDays === ('' as unknown) ||
             Number(cur.maxDays) < Number(cur.minDays)
           ) {
-            setErrorMsg('Các bậc phạt ở giữa bắt buộc phải có mốc Đến (<= ngày) và lớn hơn hoặc bằng mốc Từ');
+            reportError('Các bậc phạt ở giữa bắt buộc phải có mốc Đến (<= ngày) và lớn hơn hoặc bằng mốc Từ');
             return;
           }
-          const next = sorted[i + 1];
+          const next = sortedTiers[i + 1];
           if (Number(next.minDays) !== Number(cur.maxDays) + 1) {
-            setErrorMsg(`Các bậc phạt không liên tục: bậc tiếp theo (${next.minDays}) phải bằng bậc trước (${cur.maxDays}) + 1`);
+            reportError(`Các bậc phạt không liên tục: bậc tiếp theo (${next.minDays}) phải bằng bậc trước (${cur.maxDays}) + 1`);
             return;
           }
           if (Number(next.penaltyPercent) > Number(cur.penaltyPercent)) {
-            setErrorMsg('Mức phạt phải giảm dần hoặc bằng khi thời gian hủy cách xa ngày check-in hơn');
+            reportError('Mức phạt phải giảm dần hoặc bằng khi thời gian hủy cách xa ngày check-in hơn');
             return;
           }
         } else {
@@ -155,7 +165,7 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
             cur.maxDays !== ('' as unknown) &&
             Number(cur.maxDays) < Number(cur.minDays)
           ) {
-            setErrorMsg('Mốc Đến (<= ngày) của bậc cuối cùng phải lớn hơn hoặc bằng mốc Từ');
+            reportError('Mốc Đến (<= ngày) của bậc cuối cùng phải lớn hơn hoặc bằng mốc Từ');
             return;
           }
         }
@@ -166,7 +176,7 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
       setIsSubmitting(true);
       setErrorMsg(null);
 
-      const formattedTiers = tiers.map((t) => ({
+      const formattedTiers = sortedTiers.map((t) => ({
         ...t,
         minDays: Number(t.minDays),
         maxDays: t.maxDays !== null && t.maxDays !== undefined && t.maxDays !== ('' as unknown) ? Number(t.maxDays) : null,
@@ -202,7 +212,7 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
       onClose();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Có lỗi xảy ra khi lưu chính sách';
-      setErrorMsg(msg);
+      reportError(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -218,7 +228,10 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {errorMsg && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm flex items-center gap-2">
+          <div
+            ref={errorBannerRef}
+            className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm flex items-center gap-2"
+          >
             <AlertCircle className="w-5 h-5 shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -418,6 +431,13 @@ export const CancellationPolicyModal: React.FC<CancellationPolicyModalProps> = (
             Kích hoạt chính sách này
           </label>
         </div>
+
+        {errorMsg && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         <div className="flex justify-end gap-3 pt-4 border-t border-neutral-100">
           <Button type="button" variant="secondary" onClick={onClose} disabled={isSubmitting}>

@@ -17,12 +17,20 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRepository;
+import vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository;
+import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.ProcessRefundRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.TransactionSearchDto;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.CashFlowSummaryResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.TransactionResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.PaymentGateway;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.CallbackResult;
@@ -45,6 +53,7 @@ import java.math.RoundingMode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService;
+import vn.edu.utc.hotel_booking.modules.finance.service.MasterFolioService;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrder;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderPaymentStatus;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrderReferenceType;
@@ -71,10 +80,15 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
     TransactionRepository transactionRepository;
     InvoiceRepository invoiceRepository;
     BookingRepository bookingRepository;
+    GroupContractRepository groupContractRepository;
+    GroupContractService groupContractService;
     ServiceOrderRepository serviceOrderRepository;
     FinanceMapper financeMapper;
     FolioLedgerService folioLedgerService;
     StringRedisTemplate redisTemplate;
+    @NonFinal
+    @Autowired(required = false)
+    MasterFolioService masterFolioService;
     @NonFinal
     ApplicationEventPublisher eventPublisher;
 
@@ -88,6 +102,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
     /** TTL lock phiên thanh toán = 10 phút (Rules concurrency — FE đồng bộ countdown) */
     private static final Duration GATEWAY_LOCK_TTL = Duration.ofMinutes(10);
     private static final String GATEWAY_LOCK_PREFIX = "payment:lock:booking:";
+    private static final String GATEWAY_CONTRACT_LOCK_PREFIX = "payment:lock:group:";
 
     @Override
     @Transactional
@@ -137,6 +152,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         OffsetDateTime paidAt = isImmediateSuccess ? OffsetDateTime.now() : null;
 
         Payment payment = Payment.builder()
+                .hotel(booking.getHotel())
                 .booking(booking)
                 .totalAmount(request.getTotalAmount())
                 .paymentPurpose(request.getPaymentPurpose() != null ? request.getPaymentPurpose() : PaymentPurpose.FULL_PAYMENT)
@@ -152,6 +168,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         if (isImmediateSuccess) {
             Transaction transaction = Transaction.builder()
                     .payment(savedPayment)
+                    .hotel(booking.getHotel())
                     .booking(booking)
                     .transactionType(TransactionType.PAYMENT)
                     .amount(request.getTotalAmount())
@@ -184,6 +201,89 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         if (request.getMethod() != PaymentMethod.VNPAY && request.getMethod() != PaymentMethod.MOMO) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
                     "Phương thức " + request.getMethod() + " không phải thanh toán online qua gateway");
+        }
+
+        // ==================== A. THANH TOÁN HỢP ĐỒNG ĐOÀN GIT ====================
+        if (request.getContractId() != null) {
+            GroupContract contract = groupContractRepository.findById(request.getContractId())
+                    .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND,
+                            "Không tìm thấy hợp đồng đoàn: " + request.getContractId()));
+
+            if (contract.getStatus() == GroupContractStatus.DEPOSIT_PAID ||
+                    contract.getStatus() == GroupContractStatus.ROOMING_LIST_ATTACHED ||
+                    contract.getStatus() == GroupContractStatus.IN_HOUSE ||
+                    contract.getStatus() == GroupContractStatus.SETTLED ||
+                    contract.getStatus() == GroupContractStatus.COMPLETED) {
+                throw new AppException(ErrorCode.GROUP_CONTRACT_ALREADY_DEPOSITED,
+                        "Hợp đồng đoàn đã được đặt cọc hoặc đã thanh toán trước đó");
+            }
+            if (contract.getStatus() == GroupContractStatus.CANCELLED ||
+                    contract.getStatus() == GroupContractStatus.CANCELLED_NO_DEPOSIT ||
+                    contract.getStatus() == GroupContractStatus.NO_SHOW) {
+                throw new AppException(ErrorCode.GROUP_CONTRACT_INVALID_STATUS,
+                        "Hợp đồng đoàn không ở trạng thái hợp lệ để đặt cọc");
+            }
+
+            BigDecimal depositAmount = contract.getDepositAmount();
+            if (depositAmount == null || depositAmount.compareTo(BigDecimal.ZERO) <= 0) {
+                depositAmount = contract.getTotalContractValue() != null
+                        ? contract.getTotalContractValue().multiply(BigDecimal.valueOf(0.50))
+                        : BigDecimal.ZERO;
+            }
+            if (request.getAmount() != null && request.getAmount().compareTo(BigDecimal.ZERO) > 0) {
+                if (depositAmount.compareTo(BigDecimal.ZERO) > 0 && request.getAmount().compareTo(depositAmount) < 0) {
+                    throw new AppException(ErrorCode.GROUP_CONTRACT_DEPOSIT_INSUFFICIENT,
+                            "Số tiền đặt cọc tối thiểu là 50% (" + depositAmount + " VNĐ)");
+                }
+                depositAmount = request.getAmount();
+            }
+
+            PaymentGateway gateway = findGateway(request.getMethod());
+            String lockKey = GATEWAY_CONTRACT_LOCK_PREFIX + contract.getId();
+            String txnRef = generateTxnRef(request.getMethod());
+            Boolean acquired = redisTemplate.opsForValue()
+                    .setIfAbsent(lockKey, txnRef, GATEWAY_LOCK_TTL);
+            if (!Boolean.TRUE.equals(acquired)) {
+                throw new AppException(ErrorCode.PAYMENT_CALLBACK_DUPLICATED,
+                        "Đã có phiên thanh toán đang diễn ra cho hợp đồng đoàn " + contract.getContractNumber()
+                                + " — thử lại sau " + GATEWAY_LOCK_TTL.toMinutes() + " phút");
+            }
+
+            try {
+                Payment payment = Payment.builder()
+                        .hotel(contract.getHotel())
+                        .groupContract(contract)
+                        .totalAmount(depositAmount)
+                        .paymentPurpose(PaymentPurpose.DEPOSIT)
+                        .paymentMethod(request.getMethod())
+                        .gatewayTxnId(txnRef)
+                        .status(PaymentStatus.PENDING)
+                        .build();
+                Payment saved = paymentRepository.save(payment);
+
+                String orderInfo = "Coc 50% hop dong " + contract.getContractNumber();
+                String effectiveBankCode = request.getBankCode();
+                if ((effectiveBankCode == null || effectiveBankCode.isBlank()) && request.getMethod() == PaymentMethod.VNPAY) {
+                    effectiveBankCode = "VNBANK";
+                }
+                String paymentUrl = gateway.createPaymentUrl(txnRef, saved.getTotalAmount(), orderInfo, ipAddress, effectiveBankCode);
+
+                return PaymentUrlResponse.builder()
+                        .paymentUrl(paymentUrl)
+                        .paymentId(saved.getId())
+                        .txnRef(txnRef)
+                        .expiresAt(OffsetDateTime.now().plus(GATEWAY_LOCK_TTL))
+                        .build();
+            } catch (RuntimeException e) {
+                redisTemplate.delete(lockKey);
+                throw e;
+            }
+        }
+
+        // ==================== B. THANH TOÁN KHÁCH LẺ FIT & DỊCH VỤ ====================
+        if (request.getBookingId() == null) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA,
+                    "Thiếu định danh đơn đặt phòng (bookingId) hoặc hợp đồng đoàn (contractId)");
         }
 
         Booking booking = bookingRepository.findById(request.getBookingId())
@@ -236,6 +336,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
                 BigDecimal paymentAmount = serviceOrder.getTotalAmount();
                 payment = Payment.builder()
+                        .hotel(serviceOrder.getHotel() != null ? serviceOrder.getHotel() : booking.getHotel())
                         .booking(booking)
                         .serviceOrder(serviceOrder)
                         .totalAmount(paymentAmount)
@@ -270,6 +371,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 }
 
                 payment = Payment.builder()
+                        .hotel(booking.getHotel())
                         .booking(booking)
                         .totalAmount(paymentAmount)
                         .paymentPurpose(PaymentPurpose.FULL_PAYMENT)
@@ -340,6 +442,49 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
         Payment saved;
 
+        // ==================== C1. XỬ LÝ THANH TOÁN HỢP ĐỒNG ĐOÀN GIT ====================
+        if (payment.getGroupContract() != null) {
+            GroupContract contract = payment.getGroupContract();
+            if (result.isSuccess()) {
+                payment.setStatus(PaymentStatus.SUCCESS);
+                payment.setPaidAt(OffsetDateTime.now());
+                payment.setTransactionReference(result.getTransactionReference());
+                saved = paymentRepository.save(payment);
+
+                Transaction transaction = Transaction.builder()
+                        .payment(saved)
+                        .hotel(contract.getHotel())
+                        .groupContract(contract)
+                        .transactionType(TransactionType.PAYMENT)
+                        .amount(saved.getTotalAmount())
+                        .referenceCode(buildReferenceCode(result.getTransactionReference()))
+                        .status("COMPLETED")
+                        .issuedAt(OffsetDateTime.now())
+                        .build();
+                transactionRepository.save(transaction);
+
+                // Tự động kích hoạt hợp đồng đoàn sang DEPOSIT_PAID, chuyển block sang DEFINITE và sinh MasterFolio
+                try {
+                    GroupContractDepositRequest depositReq = GroupContractDepositRequest.builder()
+                            .amount(saved.getTotalAmount())
+                            .paymentMethodId(method == PaymentMethod.VNPAY ? 2 : 1)
+                            .transactionReference(result.getTransactionReference())
+                            .notes("Thanh toán cọc 50% trực tuyến qua cổng " + method)
+                            .build();
+                    groupContractService.confirmDeposit(contract.getId(), depositReq);
+                    log.info("Xác nhận đặt cọc thành công qua gateway {} cho hợp đồng đoàn {}", method, contract.getContractNumber());
+                } catch (Exception e) {
+                    log.error("Lỗi khi cập nhật trạng thái hợp đồng đoàn từ gateway callback: {}", e.getMessage(), e);
+                }
+            } else {
+                payment.setStatus(PaymentStatus.FAILED);
+                saved = paymentRepository.save(payment);
+            }
+
+            releaseLockForContract(contract.getId());
+            return financeMapper.toResponse(saved);
+        }
+
         if (result.isSuccess()) {
             payment.setStatus(PaymentStatus.SUCCESS);
             payment.setPaidAt(OffsetDateTime.now());
@@ -349,7 +494,9 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
             Transaction transaction = Transaction.builder()
                     .payment(saved)
+                    .hotel(resolveHotel(saved))
                     .booking(saved.getBooking())
+                    .serviceOrder(saved.getServiceOrder())
                     .transactionType(TransactionType.PAYMENT)
                     .amount(saved.getTotalAmount())
                     .referenceCode(buildReferenceCode(result.getTransactionReference()))
@@ -364,11 +511,14 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 so.setPaymentStatus(ServiceOrderPaymentStatus.PAID);
                 serviceOrderRepository.save(so);
                 log.info("Cập nhật đơn dịch vụ POS #{} sang PAID qua gateway {}", so.getOrderNumber(), method);
+                if (so.getReferenceType() != ServiceOrderReferenceType.WALK_IN) {
+                    syncPaymentToFolio(saved);
+                }
             } else {
                 updateInvoiceStatusIfSettled(saved.getBooking());
                 publishPaymentReceiptEmail(saved);
+                syncPaymentToFolio(saved);
             }
-            syncPaymentToFolio(saved);
         } else {
             // Gateway báo thất bại (hủy/đủ hạn mức...) → FAILED để FE hiển thị thử lại
             payment.setStatus(PaymentStatus.FAILED);
@@ -376,8 +526,20 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
 
         // Giải phóng lock — khách được phép tạo phiên mới (SUCCESS lẫn FAILED)
-        releaseLock(saved.getBooking().getId());
+        if (saved.getBooking() != null) {
+            releaseLock(saved.getBooking().getId());
+        } else if (saved.getGroupContract() != null) {
+            releaseLockForContract(saved.getGroupContract().getId());
+        }
         return financeMapper.toResponse(saved);
+    }
+
+    private void releaseLockForContract(Long contractId) {
+        try {
+            redisTemplate.delete(GATEWAY_CONTRACT_LOCK_PREFIX + contractId);
+        } catch (Exception e) {
+            log.warn("Không giải phóng được lock thanh toán hợp đồng đoàn {}: {}", contractId, e.getMessage());
+        }
     }
 
     private PaymentGateway findGateway(PaymentMethod method) {
@@ -413,8 +575,17 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         Specification<Payment> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
+            if (searchDto.getHotelId() != null) {
+                predicates.add(cb.equal(root.get("hotel").get("id"), searchDto.getHotelId()));
+            }
             if (searchDto.getBookingId() != null) {
                 predicates.add(cb.equal(root.get("booking").get("id"), searchDto.getBookingId()));
+            }
+            if (searchDto.getGroupContractId() != null) {
+                predicates.add(cb.equal(root.get("groupContract").get("id"), searchDto.getGroupContractId()));
+            }
+            if (searchDto.getServiceOrderId() != null) {
+                predicates.add(cb.equal(root.get("serviceOrder").get("id"), searchDto.getServiceOrderId()));
             }
             if (searchDto.getPaymentMethod() != null) {
                 predicates.add(cb.equal(root.get("paymentMethod"), searchDto.getPaymentMethod()));
@@ -424,6 +595,12 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
             }
             if (searchDto.getStatus() != null) {
                 predicates.add(cb.equal(root.get("status"), searchDto.getStatus()));
+            }
+            if (searchDto.getFromDate() != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), searchDto.getFromDate()));
+            }
+            if (searchDto.getToDate() != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), searchDto.getToDate()));
             }
 
             return cb.and(predicates.toArray(new Predicate[0]));
@@ -467,7 +644,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
         Transaction transaction = Transaction.builder()
                 .payment(saved)
+                .hotel(resolveHotel(saved))
                 .booking(saved.getBooking())
+                .groupContract(saved.getGroupContract())
+                .serviceOrder(saved.getServiceOrder())
                 .transactionType(TransactionType.PAYMENT)
                 .amount(saved.getTotalAmount())
                 // B3: dùng mã tham chiếu thật của payment (VD: FT26... khi lễ tân xác nhận bank transfer)
@@ -726,7 +906,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
         Transaction transaction = Transaction.builder()
                 .payment(saved)
+                .hotel(resolveHotel(saved))
                 .booking(saved.getBooking())
+                .groupContract(saved.getGroupContract())
+                .serviceOrder(saved.getServiceOrder())
                 .transactionType(TransactionType.REFUND)
                 .amount(refundAmount)
                 .referenceCode(reason != null ? reason : "REFUND-" + System.currentTimeMillis())
@@ -779,7 +962,10 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
 
             Transaction transaction = Transaction.builder()
                     .payment(saved)
+                    .hotel(resolveHotel(saved))
                     .booking(saved.getBooking())
+                    .groupContract(saved.getGroupContract())
+                    .serviceOrder(saved.getServiceOrder())
                     .transactionType(TransactionType.REFUND)
                     .amount(saved.getTotalAmount())
                     .referenceCode(reference)
@@ -792,6 +978,13 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 syncInvoiceAfterRefund(saved.getBooking());
                 syncPaymentToFolio(saved);
                 releaseLock(saved.getBooking().getId());
+            }
+            if (saved.getGroupContract() != null && masterFolioService != null) {
+                masterFolioService.syncRefundSettledOnContract(
+                        saved.getGroupContract().getId(),
+                        method != null ? method.name() : "BANK_TRANSFER",
+                        reference
+                );
             }
 
             log.info("Kế toán đã PHÊ DUYỆT hoàn tiền ID {}: số tiền {} đ, phương thức {}, mã tham chiếu {}",
@@ -840,7 +1033,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         }
         List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
         BigDecimal totalPaid = existingPayments.stream()
-                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                 .map(Payment::getTotalAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return grandTotal.subtract(totalPaid);
@@ -854,7 +1047,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 if (inv.getStatus() != InvoiceStatus.PAID && inv.getStatus() != InvoiceStatus.CANCELLED) {
                     List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
                     BigDecimal totalPaid = existingPayments.stream()
-                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                             .map(Payment::getTotalAmount)
                             .reduce(BigDecimal.ZERO, BigDecimal::add);
                     if (totalPaid.compareTo(inv.getGrandTotal()) >= 0) {
@@ -880,7 +1073,7 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
                 if (inv.getStatus() == InvoiceStatus.PAID) {
                     List<Payment> existingPayments = paymentRepository.findByBookingId(booking.getId());
                     BigDecimal totalPaid = existingPayments.stream()
-                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS)
+                            .filter(p -> p.getStatus() == PaymentStatus.SUCCESS && !isDirectPosCash(p))
                             .map(Payment::getTotalAmount)
                             .reduce(BigDecimal.ZERO, BigDecimal::add);
                     if (totalPaid.compareTo(inv.getGrandTotal()) < 0) {
@@ -894,6 +1087,193 @@ public class PaymentServiceImpl implements PaymentService, ApplicationEventPubli
         } catch (Exception e) {
             log.warn("Không thể đồng bộ trạng thái hóa đơn sau hoàn tiền cho booking {}: {}", booking.getId(), e.getMessage());
         }
+    }
+
+    @Override
+    public PageResponse<TransactionResponse> filterTransactions(TransactionSearchDto searchDto) {
+        int page = searchDto.getPage() != null && searchDto.getPage() > 0 ? searchDto.getPage() - 1 : 0;
+        int size = searchDto.getPageSize() != null && searchDto.getPageSize() > 0 ? searchDto.getPageSize() : 20;
+
+        Specification<Transaction> spec = buildTransactionSpec(searchDto);
+        Page<Transaction> pageResult = transactionRepository.findAll(
+                spec,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "issuedAt", "id"))
+        );
+        return PageResponse.from(pageResult.map(financeMapper::toResponse));
+    }
+
+    @Override
+    public CashFlowSummaryResponse getCashFlowSummary(Short hotelId, LocalDate fromDate, LocalDate toDate, PaymentMethod paymentMethod) {
+        LocalDate effectiveTo = toDate != null ? toDate : LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        LocalDate effectiveFrom = fromDate != null ? fromDate : effectiveTo.minusDays(30);
+
+        TransactionSearchDto searchDto = TransactionSearchDto.builder()
+                .hotelId(hotelId)
+                .paymentMethod(paymentMethod)
+                .fromDate(effectiveFrom)
+                .toDate(effectiveTo)
+                .build();
+
+        List<Transaction> txs = transactionRepository.findAll(buildTransactionSpec(searchDto));
+        BigDecimal totalCollected = BigDecimal.ZERO;
+        BigDecimal totalRefunded = BigDecimal.ZERO;
+        long txCount = 0;
+
+        Map<PaymentMethod, BigDecimal[]> byMethodAcc = new java.util.EnumMap<>(PaymentMethod.class);
+        Map<String, BigDecimal[]> bySourceAcc = new java.util.LinkedHashMap<>();
+        Map<PaymentMethod, Long> byMethodCount = new java.util.EnumMap<>(PaymentMethod.class);
+        Map<String, Long> bySourceCount = new java.util.LinkedHashMap<>();
+
+        if (txs != null) {
+            for (Transaction tx : txs) {
+                if (!"COMPLETED".equalsIgnoreCase(tx.getStatus())) {
+                    continue;
+                }
+                BigDecimal amount = tx.getAmount() != null ? tx.getAmount() : BigDecimal.ZERO;
+                boolean isRefund = tx.getTransactionType() == TransactionType.REFUND;
+                if (isRefund) {
+                    totalRefunded = totalRefunded.add(amount);
+                } else {
+                    totalCollected = totalCollected.add(amount);
+                }
+                txCount++;
+
+                PaymentMethod method = (tx.getPayment() != null && tx.getPayment().getPaymentMethod() != null)
+                        ? tx.getPayment().getPaymentMethod()
+                        : PaymentMethod.OTHER;
+                BigDecimal[] mAcc = byMethodAcc.computeIfAbsent(method, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+                mAcc[isRefund ? 1 : 0] = mAcc[isRefund ? 1 : 0].add(amount);
+                byMethodCount.merge(method, 1L, Long::sum);
+
+                String source = resolveTransactionSourceType(tx);
+                BigDecimal[] sAcc = bySourceAcc.computeIfAbsent(source, k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+                sAcc[isRefund ? 1 : 0] = sAcc[isRefund ? 1 : 0].add(amount);
+                bySourceCount.merge(source, 1L, Long::sum);
+            }
+        }
+
+        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+        OffsetDateTime startDt = effectiveFrom.atStartOfDay(vnZone).toOffsetDateTime();
+        OffsetDateTime endDt = effectiveTo.plusDays(1).atStartOfDay(vnZone).toOffsetDateTime().minusNanos(1);
+        Specification<Payment> pendingRefundSpec = (root, query, cb) -> {
+            List<Predicate> p = new ArrayList<>();
+            p.add(cb.equal(root.get("paymentPurpose"), PaymentPurpose.REFUND));
+            p.add(cb.equal(root.get("status"), PaymentStatus.PENDING));
+            p.add(cb.between(root.get("createdAt"), startDt, endDt));
+            if (hotelId != null) {
+                p.add(cb.equal(root.get("hotel").get("id"), hotelId));
+            }
+            if (paymentMethod != null) {
+                p.add(cb.equal(root.get("paymentMethod"), paymentMethod));
+            }
+            return cb.and(p.toArray(new Predicate[0]));
+        };
+        List<Payment> pendingRefunds = paymentRepository.findAll(pendingRefundSpec);
+        BigDecimal pendingRefundAmount = pendingRefunds == null ? BigDecimal.ZERO : pendingRefunds.stream()
+                .map(p -> p.getTotalAmount() != null ? p.getTotalAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<CashFlowSummaryResponse.MethodBreakdown> methodBreakdowns = byMethodAcc.entrySet().stream()
+                .map(e -> CashFlowSummaryResponse.MethodBreakdown.builder()
+                        .paymentMethod(e.getKey())
+                        .collectedAmount(e.getValue()[0])
+                        .refundedAmount(e.getValue()[1])
+                        .netAmount(e.getValue()[0].subtract(e.getValue()[1]))
+                        .transactionCount(byMethodCount.getOrDefault(e.getKey(), 0L))
+                        .build())
+                .toList();
+
+        List<CashFlowSummaryResponse.SourceBreakdown> sourceBreakdowns = bySourceAcc.entrySet().stream()
+                .map(e -> CashFlowSummaryResponse.SourceBreakdown.builder()
+                        .sourceType(e.getKey())
+                        .collectedAmount(e.getValue()[0])
+                        .refundedAmount(e.getValue()[1])
+                        .netAmount(e.getValue()[0].subtract(e.getValue()[1]))
+                        .transactionCount(bySourceCount.getOrDefault(e.getKey(), 0L))
+                        .build())
+                .toList();
+
+        return CashFlowSummaryResponse.builder()
+                .hotelId(hotelId)
+                .fromDate(effectiveFrom)
+                .toDate(effectiveTo)
+                .totalCollected(totalCollected)
+                .totalRefunded(totalRefunded)
+                .netCashFlow(totalCollected.subtract(totalRefunded))
+                .pendingRefundAmount(pendingRefundAmount)
+                .transactionCount(txCount)
+                .byMethod(methodBreakdowns)
+                .bySource(sourceBreakdowns)
+                .build();
+    }
+
+    private Specification<Transaction> buildTransactionSpec(TransactionSearchDto searchDto) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (searchDto.getHotelId() != null) {
+                predicates.add(cb.equal(root.get("hotel").get("id"), searchDto.getHotelId()));
+            }
+            if (searchDto.getBookingId() != null) {
+                predicates.add(cb.equal(root.get("booking").get("id"), searchDto.getBookingId()));
+            }
+            if (searchDto.getGroupContractId() != null) {
+                predicates.add(cb.equal(root.get("groupContract").get("id"), searchDto.getGroupContractId()));
+            }
+            if (searchDto.getServiceOrderId() != null) {
+                predicates.add(cb.equal(root.get("serviceOrder").get("id"), searchDto.getServiceOrderId()));
+            }
+            if (searchDto.getTransactionType() != null) {
+                predicates.add(cb.equal(root.get("transactionType"), searchDto.getTransactionType()));
+            }
+            if (searchDto.getPaymentMethod() != null) {
+                predicates.add(cb.equal(root.get("payment").get("paymentMethod"), searchDto.getPaymentMethod()));
+            }
+            if (searchDto.getSourceType() != null && !searchDto.getSourceType().isBlank()) {
+                switch (searchDto.getSourceType().trim().toUpperCase()) {
+                    case "SERVICE_ORDER" -> predicates.add(cb.isNotNull(root.get("serviceOrder")));
+                    case "GROUP_CONTRACT" -> predicates.add(cb.isNotNull(root.get("groupContract")));
+                    case "BOOKING" -> predicates.add(cb.isNotNull(root.get("booking")));
+                    default -> { }
+                }
+            }
+            ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+            if (searchDto.getFromDate() != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                        root.get("issuedAt"), searchDto.getFromDate().atStartOfDay(vnZone).toOffsetDateTime()));
+            }
+            if (searchDto.getToDate() != null) {
+                predicates.add(cb.lessThanOrEqualTo(
+                        root.get("issuedAt"), searchDto.getToDate().plusDays(1).atStartOfDay(vnZone).toOffsetDateTime().minusNanos(1)));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+    }
+
+    private String resolveTransactionSourceType(Transaction tx) {
+        if (tx.getServiceOrder() != null) return "SERVICE_ORDER";
+        if (tx.getGroupContract() != null) return "GROUP_CONTRACT";
+        if (tx.getBooking() != null) return "BOOKING";
+        if (tx.getPayment() != null) {
+            if (tx.getPayment().getServiceOrder() != null) return "SERVICE_ORDER";
+            if (tx.getPayment().getGroupContract() != null) return "GROUP_CONTRACT";
+            if (tx.getPayment().getBooking() != null) return "BOOKING";
+        }
+        return "OTHER";
+    }
+
+    private vn.edu.utc.hotel_booking.modules.organization.entity.Hotel resolveHotel(Payment payment) {
+        if (payment == null) return null;
+        if (payment.getHotel() != null) return payment.getHotel();
+        if (payment.getBooking() != null && payment.getBooking().getHotel() != null) return payment.getBooking().getHotel();
+        if (payment.getGroupContract() != null && payment.getGroupContract().getHotel() != null) return payment.getGroupContract().getHotel();
+        if (payment.getServiceOrder() != null && payment.getServiceOrder().getHotel() != null) return payment.getServiceOrder().getHotel();
+        return null;
+    }
+
+    private boolean isDirectPosCash(Payment payment) {
+        return payment != null
+                && payment.getServiceOrder() != null
+                && payment.getPaymentMethod() == PaymentMethod.CASH;
     }
 
     private String maskPayload(String payload) {

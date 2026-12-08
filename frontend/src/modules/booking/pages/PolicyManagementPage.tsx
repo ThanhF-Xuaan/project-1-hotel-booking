@@ -202,25 +202,67 @@ export const PolicyManagementPage: React.FC = () => {
     }
   };
 
+  const renderStatusBadge = (isActive: boolean) =>
+    isActive ? (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+        <span>Áp dụng</span>
+      </span>
+    ) : (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-neutral-500 bg-neutral-100 px-2.5 py-1 rounded-full border border-neutral-200">
+        <XCircle className="w-3.5 h-3.5 shrink-0" />
+        <span>Ngưng</span>
+      </span>
+    );
+
+  const renderBookingTypeBadge = (bookingType: string) => (
+    <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200">
+      {bookingType}
+    </span>
+  );
+
+  const renderTierRows = (
+    tiers: CancellationPolicyResponse['tiers'],
+    suffix = '%'
+  ) => {
+    const sorted = [...(tiers || [])].sort((a, b) => (a.minDays ?? 0) - (b.minDays ?? 0));
+    return (
+      <div className="space-y-1">
+        {sorted.map((t, idx) => {
+          const pct = Number(t.penaltyPercent ?? 0);
+          const badgeTone =
+            pct <= 0
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : pct >= 100
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200';
+          return (
+            <div key={idx} className="flex items-center justify-between gap-2 text-xs whitespace-nowrap">
+              <span className="text-neutral-600">
+                {t.maxDays !== null && t.maxDays !== undefined ? `${t.minDays} - ${t.maxDays} ngày` : `≥ ${t.minDays} ngày`}
+              </span>
+              <span className={`px-1.5 py-0.5 rounded font-bold border tabular-nums ${badgeTone}`}>
+                {pct}
+                {suffix}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderPenaltyDetails = (p: CancellationPolicyResponse) => {
     if (p.cancellationFeeType === 'TIERED') {
       if (!p.tiers || p.tiers.length === 0) {
-        return <span className="text-xs text-neutral-400">Chưa cấu hình tiers</span>;
+        return <span className="text-xs text-neutral-400 whitespace-nowrap">Chưa cấu hình tiers</span>;
       }
-      return (
-        <div className="text-xs space-y-0.5">
-          {p.tiers.map((t, idx) => (
-            <div key={idx} className="text-neutral-600">
-              {t.maxDays !== null && t.maxDays !== undefined ? `${t.minDays} - ${t.maxDays} ngày` : `≥ ${t.minDays} ngày`}: <strong className="text-red-600">{t.penaltyPercent}%</strong>
-            </div>
-          ))}
-        </div>
-      );
+      return renderTierRows(p.tiers, '%');
     }
 
     if (p.cancellationFeeType === 'PERCENT') {
       return (
-        <div className="text-xs">
+        <div className="text-xs whitespace-nowrap">
           Phạt: <strong className="text-red-600 font-bold text-sm">{p.defaultPenaltyPercent}%</strong>
         </div>
       );
@@ -228,15 +270,15 @@ export const PolicyManagementPage: React.FC = () => {
 
     if (p.cancellationFeeType === 'FIXED_AMOUNT') {
       return (
-        <div className="text-xs">
-          Phạt: <strong className="text-red-600 font-bold text-sm">{Number(p.defaultPenaltyPercent).toLocaleString()} đ</strong>
+        <div className="text-xs whitespace-nowrap">
+          Phạt: <strong className="text-red-600 font-bold text-sm">{Number(p.defaultPenaltyPercent).toLocaleString('vi-VN')} đ</strong>
         </div>
       );
     }
 
     if (p.cancellationFeeType === 'FIRST_NIGHT') {
       return (
-        <div className="text-xs font-semibold text-neutral-700">
+        <div className="text-xs font-semibold text-neutral-700 whitespace-nowrap">
           Phạt 100% giá đêm đầu
         </div>
       );
@@ -244,35 +286,27 @@ export const PolicyManagementPage: React.FC = () => {
 
     if (p.cancellationFeeType === 'FULL_DEPOSIT') {
       if (p.tiers && p.tiers.length > 0) {
-        return (
-          <div className="text-xs space-y-0.5">
-            {p.tiers.map((t, idx) => (
-              <div key={idx} className="text-neutral-600">
-                {t.maxDays !== null && t.maxDays !== undefined ? `${t.minDays} - ${t.maxDays} ngày` : `≥ ${t.minDays} ngày`}: <strong className="text-purple-600">{t.penaltyPercent}% cọc</strong>
-              </div>
-            ))}
-          </div>
-        );
+        return renderTierRows(p.tiers, '% cọc');
       }
       return (
-        <div className="text-xs font-semibold text-purple-700">
+        <div className="text-xs font-semibold text-purple-700 whitespace-nowrap">
           100% tiền cọc thực tế
         </div>
       );
     }
 
-    return <span className="text-xs font-bold text-red-600">{p.defaultPenaltyPercent}%</span>;
+    return <span className="text-xs font-bold text-red-600 whitespace-nowrap">{p.defaultPenaltyPercent}%</span>;
   };
 
   return (
     <div className="space-y-6">
       {/* Page Title */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-neutral-200 shadow-xs">
-        <div>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-neutral-200 shadow-xs">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 text-red-600 mb-1">
-            <ShieldCheck className="w-6 h-6" />
+            <ShieldCheck className="w-6 h-6 shrink-0" />
             <h1 className="text-xl md:text-2xl font-bold text-neutral-900">
-              Quản lý Chính sách Hủy & No-Show
+              Quản lý Chính sách Hủy &amp; No-Show
             </h1>
           </div>
           <p className="text-sm text-neutral-500">
@@ -281,10 +315,11 @@ export const PolicyManagementPage: React.FC = () => {
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex bg-neutral-100 p-1.5 rounded-xl border border-neutral-200">
+        <div className="flex overflow-x-auto bg-neutral-100 p-1.5 rounded-xl border border-neutral-200 gap-1 shrink-0">
           <button
+            type="button"
             onClick={() => handleTabChange('CANCELLATION')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'CANCELLATION'
                 ? 'bg-white text-red-600 shadow-xs'
                 : 'text-neutral-600 hover:text-neutral-900'
@@ -293,8 +328,9 @@ export const PolicyManagementPage: React.FC = () => {
             Chính sách Hủy phòng
           </button>
           <button
+            type="button"
             onClick={() => handleTabChange('NOSHOW')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'NOSHOW'
                 ? 'bg-white text-red-600 shadow-xs'
                 : 'text-neutral-600 hover:text-neutral-900'
@@ -303,8 +339,9 @@ export const PolicyManagementPage: React.FC = () => {
             Chính sách Vắng mặt (No-Show)
           </button>
           <button
+            type="button"
             onClick={() => handleTabChange('OVERRIDES')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+            className={`px-3.5 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'OVERRIDES'
                 ? 'bg-white text-red-600 shadow-xs'
                 : 'text-neutral-600 hover:text-neutral-900'
@@ -319,8 +356,8 @@ export const PolicyManagementPage: React.FC = () => {
       <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3 flex-1">
           {activeTab !== 'OVERRIDES' && (
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+            <div className="relative w-full sm:flex-1 sm:min-w-[260px] sm:max-w-sm">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
               <Input
                 placeholder="Tìm mã hoặc tên chính sách..."
                 className="pl-9"
@@ -360,10 +397,25 @@ export const PolicyManagementPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {(keyword || bookingTypeFilter || statusFilter !== 'ALL') && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setKeyword('');
+                setBookingTypeFilter('');
+                setStatusFilter('ALL');
+                setPage(0);
+              }}
+              className="whitespace-nowrap"
+            >
+              Đặt lại
+            </Button>
+          )}
           <Button
             variant="outline"
             leftIcon={<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />}
             onClick={() => loadData()}
+            className="whitespace-nowrap"
           >
             Làm mới
           </Button>
@@ -416,24 +468,25 @@ export const PolicyManagementPage: React.FC = () => {
         {activeTab === 'CANCELLATION' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="bg-neutral-100 text-neutral-700 font-semibold border-b border-neutral-200">
+              <thead className="bg-neutral-100 text-neutral-700 text-xs uppercase tracking-wider font-semibold border-b border-neutral-200">
                 <tr>
-                  <th className="p-3 w-10 text-center">
+                  <th className="p-3.5 w-10 text-center">
                     <input
                       type="checkbox"
+                      aria-label="Chọn tất cả chính sách hủy"
                       checked={cancellationPolicies.length > 0 && selectedIds.length === cancellationPolicies.length}
                       onChange={(e) => toggleSelectAll(e.target.checked)}
                       className="w-4 h-4 text-red-600 rounded border-neutral-300"
                     />
                   </th>
-                  <th className="p-3">Mã Chính Sách</th>
-                  <th className="p-3">Tên & Mô Tả</th>
-                  <th className="p-3">Đối Tượng</th>
-                  <th className="p-3">Cơ Chế Phạt</th>
-                  <th className="p-3">Miễn Phí Hủy</th>
-                  <th className="p-3">Mức Phạt / Bậc Phạt</th>
-                  <th className="p-3">Trạng Thái</th>
-                  <th className="p-3 text-right">Thao Tác</th>
+                  <th className="p-3.5 whitespace-nowrap">Mã Chính Sách</th>
+                  <th className="p-3.5 whitespace-nowrap">Tên &amp; Mô Tả</th>
+                  <th className="p-3.5 whitespace-nowrap text-center">Đối Tượng</th>
+                  <th className="p-3.5 whitespace-nowrap">Cơ Chế Phạt</th>
+                  <th className="p-3.5 whitespace-nowrap">Miễn Phí Hủy</th>
+                  <th className="p-3.5 whitespace-nowrap">Mức Phạt / Bậc Phạt</th>
+                  <th className="p-3.5 whitespace-nowrap text-center">Trạng Thái</th>
+                  <th className="p-3.5 whitespace-nowrap text-right">Thao Tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
@@ -446,41 +499,38 @@ export const PolicyManagementPage: React.FC = () => {
                 ) : (
                   cancellationPolicies.map((p) => (
                     <tr key={p.id} className="hover:bg-neutral-50/70 transition-colors">
-                      <td className="p-3 text-center">
+                      <td className="p-3.5 text-center align-middle">
                         <input
                           type="checkbox"
+                          aria-label={`Chọn chính sách ${p.policyCode}`}
                           checked={selectedIds.includes(p.id)}
                           onChange={() => toggleSelectOne(p.id)}
                           className="w-4 h-4 text-red-600 rounded border-neutral-300"
                         />
                       </td>
-                      <td className="p-3 font-mono font-bold text-neutral-900">{p.policyCode}</td>
-                      <td className="p-3">
+                      <td className="p-3.5 font-mono font-bold text-neutral-900 whitespace-nowrap align-middle">{p.policyCode}</td>
+                      <td className="p-3.5 min-w-[220px] max-w-[340px] align-middle">
                         <div className="font-semibold text-neutral-800">{p.name}</div>
-                        {p.description && <div className="text-xs text-neutral-500 line-clamp-1">{p.description}</div>}
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700">
-                          {p.bookingType}
-                        </span>
-                      </td>
-                      <td className="p-3">{renderFeeTypeBadge(p.cancellationFeeType)}</td>
-                      <td className="p-3 font-semibold text-neutral-700">{p.freeCancellationBeforeDays} ngày</td>
-                      <td className="p-3">{renderPenaltyDetails(p)}</td>
-                      <td className="p-3">
-                        {p.isActive ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Áp dụng
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded-full">
-                            <XCircle className="w-3.5 h-3.5" /> Ngưng
-                          </span>
+                        {p.description && (
+                          <div className="text-xs text-neutral-500 line-clamp-2 mt-0.5" title={p.description}>
+                            {p.description}
+                          </div>
                         )}
                       </td>
-                      <td className="p-3 text-right">
+                      <td className="p-3.5 text-center align-middle whitespace-nowrap">
+                        {renderBookingTypeBadge(p.bookingType)}
+                      </td>
+                      <td className="p-3.5 align-middle whitespace-nowrap">{renderFeeTypeBadge(p.cancellationFeeType)}</td>
+                      <td className="p-3.5 font-semibold text-neutral-700 whitespace-nowrap align-middle tabular-nums">
+                        {p.freeCancellationBeforeDays} ngày
+                      </td>
+                      <td className="p-3.5 align-middle min-w-[165px]">{renderPenaltyDetails(p)}</td>
+                      <td className="p-3.5 text-center align-middle whitespace-nowrap">{renderStatusBadge(p.isActive)}</td>
+                      <td className="p-3.5 text-right align-middle whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
+                            type="button"
+                            aria-label={`Sửa chính sách ${p.policyCode}`}
                             onClick={() => {
                               setSelectedCancelPolicy(p);
                               setIsCancelModalOpen(true);
@@ -491,6 +541,8 @@ export const PolicyManagementPage: React.FC = () => {
                             <Edit className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
+                            aria-label={`Xóa chính sách ${p.policyCode}`}
                             onClick={() => handleOpenDelete([p.id])}
                             className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                             title="Xóa chính sách"
@@ -510,24 +562,25 @@ export const PolicyManagementPage: React.FC = () => {
         {activeTab === 'NOSHOW' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="bg-neutral-100 text-neutral-700 font-semibold border-b border-neutral-200">
+              <thead className="bg-neutral-100 text-neutral-700 text-xs uppercase tracking-wider font-semibold border-b border-neutral-200">
                 <tr>
-                  <th className="p-3 w-10 text-center">
+                  <th className="p-3.5 w-10 text-center">
                     <input
                       type="checkbox"
+                      aria-label="Chọn tất cả chính sách No-Show"
                       checked={noShowPolicies.length > 0 && selectedIds.length === noShowPolicies.length}
                       onChange={(e) => toggleSelectAll(e.target.checked)}
                       className="w-4 h-4 text-red-600 rounded border-neutral-300"
                     />
                   </th>
-                  <th className="p-3">Mã Chính Sách</th>
-                  <th className="p-3">Tên & Mô Tả</th>
-                  <th className="p-3">Đối Tượng</th>
-                  <th className="p-3">Giờ Hủy Phòng</th>
-                  <th className="p-3">Hình Thức Phạt</th>
-                  <th className="p-3">Mức Phạt</th>
-                  <th className="p-3">Trạng Thái</th>
-                  <th className="p-3 text-right">Thao Tác</th>
+                  <th className="p-3.5 whitespace-nowrap">Mã Chính Sách</th>
+                  <th className="p-3.5 whitespace-nowrap">Tên &amp; Mô Tả</th>
+                  <th className="p-3.5 whitespace-nowrap text-center">Đối Tượng</th>
+                  <th className="p-3.5 whitespace-nowrap">Giờ Hủy Phòng</th>
+                  <th className="p-3.5 whitespace-nowrap">Hình Thức Phạt</th>
+                  <th className="p-3.5 whitespace-nowrap">Mức Phạt</th>
+                  <th className="p-3.5 whitespace-nowrap text-center">Trạng Thái</th>
+                  <th className="p-3.5 whitespace-nowrap text-right">Thao Tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
@@ -540,52 +593,49 @@ export const PolicyManagementPage: React.FC = () => {
                 ) : (
                   noShowPolicies.map((p) => (
                     <tr key={p.id} className="hover:bg-neutral-50/70 transition-colors">
-                      <td className="p-3 text-center">
+                      <td className="p-3.5 text-center align-middle">
                         <input
                           type="checkbox"
+                          aria-label={`Chọn chính sách No-Show ${p.policyCode}`}
                           checked={selectedIds.includes(p.id)}
                           onChange={() => toggleSelectOne(p.id)}
                           className="w-4 h-4 text-red-600 rounded border-neutral-300"
                         />
                       </td>
-                      <td className="p-3 font-mono font-bold text-neutral-900">{p.policyCode}</td>
-                      <td className="p-3">
+                      <td className="p-3.5 font-mono font-bold text-neutral-900 whitespace-nowrap align-middle">{p.policyCode}</td>
+                      <td className="p-3.5 min-w-[220px] max-w-[340px] align-middle">
                         <div className="font-semibold text-neutral-800">{p.name}</div>
-                        {p.description && <div className="text-xs text-neutral-500 line-clamp-1">{p.description}</div>}
+                        {p.description && (
+                          <div className="text-xs text-neutral-500 line-clamp-2 mt-0.5" title={p.description}>
+                            {p.description}
+                          </div>
+                        )}
                       </td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700">
-                          {p.bookingType}
+                      <td className="p-3.5 text-center align-middle whitespace-nowrap">
+                        {renderBookingTypeBadge(p.bookingType)}
+                      </td>
+                      <td className="p-3.5 font-semibold text-neutral-700 whitespace-nowrap align-middle">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
+                          <span>{p.releaseRoomTime ? p.releaseRoomTime.substring(0, 5) : '23:59'}</span>
                         </span>
                       </td>
-                      <td className="p-3 font-semibold text-neutral-700 flex items-center gap-1.5 pt-4">
-                        <Clock className="w-4 h-4 text-neutral-400" />
-                        {p.releaseRoomTime ? p.releaseRoomTime.substring(0, 5) : '23:59'}
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                      <td className="p-3.5 whitespace-nowrap align-middle">
+                        <span className="inline-flex items-center whitespace-nowrap px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
                           {p.penaltyType}
                         </span>
                       </td>
-                      <td className="p-3 font-bold text-red-600">
+                      <td className="p-3.5 font-bold text-red-600 whitespace-nowrap align-middle tabular-nums">
                         {p.penaltyType === 'FIXED_AMOUNT'
-                          ? `${Number(p.penaltyValue).toLocaleString()} đ`
+                          ? `${Number(p.penaltyValue).toLocaleString('vi-VN')} đ`
                           : `${p.penaltyValue}%`}
                       </td>
-                      <td className="p-3">
-                        {p.isActive ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Áp dụng
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded-full">
-                            <XCircle className="w-3.5 h-3.5" /> Ngưng
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3 text-right">
+                      <td className="p-3.5 text-center align-middle whitespace-nowrap">{renderStatusBadge(p.isActive)}</td>
+                      <td className="p-3.5 text-right align-middle whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
+                            type="button"
+                            aria-label={`Sửa chính sách No-Show ${p.policyCode}`}
                             onClick={() => {
                               setSelectedNoShowPolicy(p);
                               setIsNoShowModalOpen(true);
@@ -596,6 +646,8 @@ export const PolicyManagementPage: React.FC = () => {
                             <Edit className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
+                            aria-label={`Xóa chính sách No-Show ${p.policyCode}`}
                             onClick={() => handleOpenDelete([p.id])}
                             className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                             title="Xóa chính sách"
@@ -615,24 +667,25 @@ export const PolicyManagementPage: React.FC = () => {
         {activeTab === 'OVERRIDES' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="bg-neutral-100 text-neutral-700 font-semibold border-b border-neutral-200">
+              <thead className="bg-neutral-100 text-neutral-700 text-xs uppercase tracking-wider font-semibold border-b border-neutral-200">
                 <tr>
-                  <th className="p-3 w-10 text-center">
+                  <th className="p-3.5 w-10 text-center">
                     <input
                       type="checkbox"
+                      aria-label="Chọn tất cả cấu hình ghi đè"
                       checked={overrides.length > 0 && selectedIds.length === overrides.length}
                       onChange={(e) => toggleSelectAll(e.target.checked)}
                       className="w-4 h-4 text-red-600 rounded border-neutral-300"
                     />
                   </th>
-                  <th className="p-3">Khách Sạn Cơ Sở</th>
-                  <th className="p-3">Hạng Phòng Ghi Đè</th>
-                  <th className="p-3">Chính Sách Hủy Gán</th>
-                  <th className="p-3">Chính Sách No-Show Gán</th>
-                  <th className="p-3">Thông Số Ghi Đè</th>
-                  <th className="p-3">Lý Do Ghi Đè</th>
-                  <th className="p-3">Trạng Thái</th>
-                  <th className="p-3 text-right">Thao Tác</th>
+                  <th className="p-3.5 whitespace-nowrap">Khách Sạn Cơ Sở</th>
+                  <th className="p-3.5 whitespace-nowrap">Hạng Phòng Ghi Đè</th>
+                  <th className="p-3.5 whitespace-nowrap">Chính Sách Hủy Gán</th>
+                  <th className="p-3.5 whitespace-nowrap">Chính Sách No-Show Gán</th>
+                  <th className="p-3.5 whitespace-nowrap">Thông Số Ghi Đè</th>
+                  <th className="p-3.5 whitespace-nowrap">Lý Do Ghi Đè</th>
+                  <th className="p-3.5 whitespace-nowrap text-center">Trạng Thái</th>
+                  <th className="p-3.5 whitespace-nowrap text-right">Thao Tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200">
@@ -645,26 +698,29 @@ export const PolicyManagementPage: React.FC = () => {
                 ) : (
                   overrides.map((o) => (
                     <tr key={o.id} className="hover:bg-neutral-50/70 transition-colors">
-                      <td className="p-3 text-center">
+                      <td className="p-3.5 text-center align-middle">
                         <input
                           type="checkbox"
+                          aria-label={`Chọn ghi đè ${o.hotelName}`}
                           checked={selectedIds.includes(o.id)}
                           onChange={() => toggleSelectOne(o.id)}
                           className="w-4 h-4 text-red-600 rounded border-neutral-300"
                         />
                       </td>
-                      <td className="p-3 font-semibold text-neutral-900 flex items-center gap-1.5 pt-4">
-                        <Building className="w-4 h-4 text-red-600" />
-                        {o.hotelName}
+                      <td className="p-3.5 font-semibold text-neutral-900 whitespace-nowrap align-middle">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Building className="w-4 h-4 text-red-600 shrink-0" />
+                          <span>{o.hotelName}</span>
+                        </span>
                       </td>
-                      <td className="p-3">
+                      <td className="p-3.5 align-middle whitespace-nowrap">
                         {o.roomTypeName ? (
                           <span className="font-medium text-neutral-800">{o.roomTypeName}</span>
                         ) : (
                           <span className="text-xs text-neutral-400 italic">Toàn bộ khách sạn</span>
                         )}
                       </td>
-                      <td className="p-3">
+                      <td className="p-3.5 align-middle whitespace-nowrap">
                         {o.cancellationPolicyCode ? (
                           <span className="font-mono font-semibold text-neutral-800 bg-neutral-100 px-2 py-0.5 rounded-lg text-xs">
                             {o.cancellationPolicyCode}
@@ -673,7 +729,7 @@ export const PolicyManagementPage: React.FC = () => {
                           <span className="text-xs text-neutral-400">Dùng mặc định chuỗi</span>
                         )}
                       </td>
-                      <td className="p-3">
+                      <td className="p-3.5 align-middle whitespace-nowrap">
                         {o.noShowPolicyCode ? (
                           <span className="font-mono font-semibold text-neutral-800 bg-neutral-100 px-2 py-0.5 rounded-lg text-xs">
                             {o.noShowPolicyCode}
@@ -682,7 +738,7 @@ export const PolicyManagementPage: React.FC = () => {
                           <span className="text-xs text-neutral-400">Dùng mặc định chuỗi</span>
                         )}
                       </td>
-                      <td className="p-3 text-xs space-y-0.5">
+                      <td className="p-3.5 text-xs space-y-0.5 align-middle whitespace-nowrap">
                         {o.freeCancellationBeforeDaysOverride !== null && o.freeCancellationBeforeDaysOverride !== undefined && (
                           <div className="text-neutral-700">
                             Miễn phí hủy: <strong>{o.freeCancellationBeforeDaysOverride} ngày</strong>
@@ -697,23 +753,15 @@ export const PolicyManagementPage: React.FC = () => {
                           <span className="text-neutral-400 italic">Không ghi đè thông số</span>
                         )}
                       </td>
-                      <td className="p-3 text-xs text-neutral-600 max-w-xs truncate" title={o.overrideReason}>
+                      <td className="p-3.5 text-xs text-neutral-600 max-w-xs truncate align-middle" title={o.overrideReason}>
                         {o.overrideReason}
                       </td>
-                      <td className="p-3">
-                        {o.isActive ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Áp dụng
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded-full">
-                            <XCircle className="w-3.5 h-3.5" /> Ngưng
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3 text-right">
+                      <td className="p-3.5 text-center align-middle whitespace-nowrap">{renderStatusBadge(o.isActive)}</td>
+                      <td className="p-3.5 text-right align-middle whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
+                            type="button"
+                            aria-label={`Sửa ghi đè ${o.hotelName}`}
                             onClick={() => {
                               setSelectedOverride(o);
                               setIsOverrideModalOpen(true);
@@ -724,6 +772,8 @@ export const PolicyManagementPage: React.FC = () => {
                             <Edit className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
+                            aria-label={`Xóa ghi đè ${o.hotelName}`}
                             onClick={() => handleOpenDelete([o.id])}
                             className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                             title="Xóa ghi đè"

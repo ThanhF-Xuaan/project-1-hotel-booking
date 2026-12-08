@@ -1,5 +1,6 @@
-export type DocumentType = 'CCCD' | 'PASSPORT' | 'CMND' | 'DRIVER_LICENSE' | 'OTHER';
+export type DocumentType = 'CCCD' | 'PASSPORT' | 'VNEID' | 'CMND' | 'DRIVER_LICENSE' | 'OTHER';
 export type Gender = 'MALE' | 'FEMALE' | 'OTHER';
+export type BookingGuestType = 'ADULT' | 'CHILD' | 'INFANT';
 
 export interface StayGuestResponse {
   id: number;
@@ -11,6 +12,7 @@ export interface StayGuestResponse {
   roomNumber: string;
   fullName: string;
   dateOfBirth?: string;
+  guestType?: BookingGuestType;
   gender?: Gender;
   nationality?: string;
   documentType?: DocumentType;
@@ -21,6 +23,13 @@ export interface StayGuestResponse {
   expectedCheckOutTime?: string;
   actualCheckOutTime?: string;
   reasonForStay?: string;
+  visaNumber?: string;
+  visaExpiryDate?: string;
+  entryDate?: string;
+  entryPort?: string;
+  missingIdExceptionReason?: string;
+  exceptionApprovedBy?: number;
+  exceptionApprovedAt?: string;
   documentImageUrl?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -34,6 +43,7 @@ export interface StayGuestCreateRequest {
   roomNumber: string;
   fullName: string;
   dateOfBirth?: string;
+  guestType?: BookingGuestType;
   gender?: Gender;
   nationality?: string;
   documentType?: DocumentType;
@@ -43,12 +53,18 @@ export interface StayGuestCreateRequest {
   checkInTime?: string;
   expectedCheckOutTime?: string;
   reasonForStay?: string;
+  visaNumber?: string;
+  visaExpiryDate?: string;
+  entryDate?: string;
+  entryPort?: string;
+  missingIdExceptionReason?: string;
   documentImageUrl?: string;
 }
 
 export interface StayGuestUpdateRequest {
   fullName?: string;
   dateOfBirth?: string;
+  guestType?: BookingGuestType;
   gender?: Gender;
   nationality?: string;
   documentType?: DocumentType;
@@ -58,5 +74,10 @@ export interface StayGuestUpdateRequest {
   expectedCheckOutTime?: string;
   actualCheckOutTime?: string;
   reasonForStay?: string;
+  visaNumber?: string;
+  visaExpiryDate?: string;
+  entryDate?: string;
+  entryPort?: string;
+  missingIdExceptionReason?: string;
   documentImageUrl?: string;
 }

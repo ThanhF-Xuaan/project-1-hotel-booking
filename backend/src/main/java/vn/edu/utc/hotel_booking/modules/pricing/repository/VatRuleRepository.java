@@ -21,11 +21,16 @@ public interface VatRuleRepository extends JpaRepository<VatRule, Integer> {
             "AND vr.isDeleted = false " +
             "AND vr.startDate <= :date " +
             "AND (vr.endDate IS NULL OR vr.endDate >= :date) " +
-            "ORDER BY vr.startDate DESC")
-    Optional<VatRule> findActiveVatRule(
+            "ORDER BY vr.startDate DESC, CASE WHEN vr.endDate IS NOT NULL THEN 0 ELSE 1 END ASC, vr.id DESC")
+    List<VatRule> findActiveVatRules(
             @Param("taxCategoryId") Integer taxCategoryId,
             @Param("date") LocalDate date
     );
+
+    default Optional<VatRule> findActiveVatRule(Integer taxCategoryId, LocalDate date) {
+        List<VatRule> matches = findActiveVatRules(taxCategoryId, date);
+        return (matches != null && !matches.isEmpty()) ? Optional.of(matches.get(0)) : Optional.empty();
+    }
 
     Optional<VatRule> findByIdAndIsDeletedFalse(Integer id);
 

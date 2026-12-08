@@ -16,10 +16,14 @@ export type TransactionType = 'PAYMENT' | 'REFUND';
 
 export type InvoiceStatus = 'DRAFT' | 'ISSUED' | 'PAID' | 'CANCELLED';
 
+export type EinvoiceStatus = 'NOT_ISSUED' | 'DRAFT_XML' | 'ISSUED' | 'CANCELLED';
+
 export type InvoiceLineType = 'ROOM_RATE' | 'PRODUCT' | 'SERVICE' | 'SURCHARGE' | 'PENALTY';
 
 export interface PaymentCreateRequest {
-  bookingId: number;
+  bookingId?: number;
+  contractId?: number;
+  masterFolioId?: number;
   totalAmount: number;
   paymentPurpose?: PaymentPurpose;
   paymentMethod: PaymentMethod;
@@ -48,8 +52,10 @@ export interface PaymentSearchDto {
 
 export interface PaymentResponse {
   id: number;
-  bookingId: number;
-  bookingNumber: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  groupContractId?: number;
+  contractNumber?: string;
   totalAmount: number;
   paymentPurpose: PaymentPurpose;
   paymentMethod: PaymentMethod;
@@ -74,7 +80,8 @@ export interface PaymentResponse {
 export interface TransactionResponse {
   id: number;
   paymentId: number;
-  bookingId: number;
+  bookingId?: number;
+  groupContractId?: number;
   transactionType: TransactionType;
   amount: number;
   referenceCode?: string;
@@ -101,15 +108,23 @@ export interface InvoiceDetailResponse {
 
 export interface InvoiceResponse {
   id: number;
-  bookingId: number;
-  bookingNumber: string;
+  bookingId?: number;
+  bookingNumber?: string;
+  masterFolioId?: number;
+  masterFolioNumber?: string;
   invoiceNumber: string;
+  buyerName?: string;
+  buyerTaxCode?: string;
+  buyerAddress?: string;
+  paymentMethodSummary?: string;
+  vatBreakdownJson?: string;
   subTotal: number;
   serviceFeeRate: number;
   serviceFeeAmount: number;
   vatAmount: number;
   grandTotal: number;
   status: InvoiceStatus;
+  einvoiceStatus?: EinvoiceStatus;
   issuedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -158,4 +173,59 @@ export interface PaymentUrlResponse {
 
 /** Trạng thái hiển thị ở trang kết quả (poll PENDING → PAID/FAILED) */
 export type CallbackStatus = 'PENDING' | 'PAID' | 'FAILED';
+
+export interface FolioRoomSummary {
+  bookingRoomId: number;
+  roomInstanceId?: number;
+  roomNumber?: string;
+  roomTypeName?: string;
+  status?: string;
+  adultCount?: number;
+  childCount?: number;
+  guestNames: string[];
+}
+
+export interface FolioLineItem {
+  referenceId?: number;
+  lineType: string;
+  description: string;
+  itemDate?: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  serviceFeeRate: number;
+  serviceFeeAmount: number;
+  vatRate: number;
+  vatAmount: number;
+  totalAmount: number;
+  roomNumber?: string;
+  coveredByMasterFolio?: boolean;
+  routingTarget?: 'MASTER' | 'SUB_FOLIO' | string;
+}
+
+export interface FolioResponse {
+  bookingId: number;
+  bookingNumber: string;
+  bookingStatus?: string;
+  hotelId?: number;
+  hotelName?: string;
+  leadGuestName?: string;
+  leadGuestPhone?: string;
+  leadGuestEmail?: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  rooms: FolioRoomSummary[];
+  debits: FolioLineItem[];
+  subTotal: number;
+  serviceFeeAmount: number;
+  vatAmount: number;
+  totalDebits: number;
+  totalCredits: number;
+  balance: number;
+  canCheckOut: boolean;
+  hasOverpayment: boolean;
+  overpaymentAmount: number;
+  coveredByMasterFolioAmount?: number;
+  personalBalance?: number;
+}
 

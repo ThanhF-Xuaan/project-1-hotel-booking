@@ -4,12 +4,16 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentCreateRequest;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.PaymentSearchDto;
 import vn.edu.utc.hotel_booking.modules.finance.dto.request.ProcessRefundRequest;
+import vn.edu.utc.hotel_booking.modules.finance.dto.request.TransactionSearchDto;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.CashFlowSummaryResponse;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
+import vn.edu.utc.hotel_booking.modules.finance.dto.response.TransactionResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.PaymentMethod;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.CreatePaymentRequest;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.dto.PaymentUrlResponse;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -49,4 +53,14 @@ public interface PaymentService {
      * Phê duyệt hoặc từ chối yêu cầu hoàn tiền (REFUND PENDING) sinh ra từ Hủy phòng / No-Show / Folio netting.
      */
     PaymentResponse processRefund(Long id, ProcessRefundRequest request);
+
+    /**
+     * Lọc nhật ký bút toán dòng tiền thực tế (transactions) theo cơ sở, phương thức và nguồn phát sinh.
+     */
+    PageResponse<TransactionResponse> filterTransactions(TransactionSearchDto searchDto);
+
+    /**
+     * Tổng hợp dòng tiền thực thu/thực chi và tách theo phương thức thanh toán / nguồn phát sinh.
+     */
+    CashFlowSummaryResponse getCashFlowSummary(Short hotelId, LocalDate fromDate, LocalDate toDate, PaymentMethod paymentMethod);
 }

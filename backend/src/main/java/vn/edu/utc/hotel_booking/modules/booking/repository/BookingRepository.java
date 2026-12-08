@@ -21,7 +21,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long>, JpaSpec
 
     @Query("SELECT DISTINCT b FROM Booking b " +
             "JOIN FETCH b.bookingDetails bd " +
-            "LEFT JOIN FETCH bd.bookingRooms br " +
             "WHERE b.hotel.id = :hotelId AND b.status = :status")
     List<Booking> findByHotelIdAndStatusWithDetails(
             @Param("hotelId") Short hotelId,

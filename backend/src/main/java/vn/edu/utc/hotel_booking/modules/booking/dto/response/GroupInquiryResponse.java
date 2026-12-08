@@ -29,6 +29,9 @@ public class GroupInquiryResponse {
     LocalDate checkOutDate;
     Integer totalRooms;
     Integer totalGuests;
+    Integer adultsCount;
+    Integer childrenCount;
+    Integer infantsCount;
     BigDecimal estimatedBudget;
     String specialRequests;
     GroupInquiryStatus status;

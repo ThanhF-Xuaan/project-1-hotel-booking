@@ -18,6 +18,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
+import DateInput from '../../../core/components/ui/DateInput';
 import Select, { type SelectOption } from '../../../core/components/ui/Select';
 import PublicFooter from '../../../core/components/layout/PublicFooter';
 import type {
@@ -621,17 +622,24 @@ export const SearchPage: React.FC = () => {
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
             <button
               onClick={() => setIsAdvisorOpen(true)}
-              className="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl transition-colors flex items-center gap-1.5 border border-red-200 shadow-2xs cursor-pointer"
+              className="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl transition-colors flex items-center gap-1.5 border border-red-200 shadow-2xs cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-4 h-4 fill-red-500 text-red-600" />
+              <Sparkles className="w-4 h-4 fill-red-500 text-red-600 shrink-0" />
               Trợ lý AI Tìm Phòng
             </button>
             <button
               onClick={() => navigate('/portal/my-bookings')}
-              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5"
+              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <FileSearch className="w-4 h-4" />
+              <FileSearch className="w-4 h-4 shrink-0" />
               Tra cứu đơn đặt phòng
+            </button>
+            <button
+              onClick={() => navigate('/portal/group-lookup')}
+              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 border border-neutral-200 cursor-pointer whitespace-nowrap"
+            >
+              <Building2 className="w-4 h-4 shrink-0 text-red-600" />
+              Tra cứu hợp đồng đoàn
             </button>
           </div>
         </div>
@@ -690,12 +698,11 @@ export const SearchPage: React.FC = () => {
                 <span>Ngày nhận phòng</span>
                 <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInput
                 min={new Date().toISOString().split('T')[0]}
                 value={criteria.checkInDate}
-                onChange={(e) => setCriteria({ ...criteria, checkInDate: e.target.value })}
-                className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
+                onChange={(val) => setCriteria({ ...criteria, checkInDate: val })}
+                inputClassName="font-semibold"
                 required
               />
             </div>
@@ -707,12 +714,11 @@ export const SearchPage: React.FC = () => {
                 <span>Ngày trả phòng</span>
                 <span className="text-red-500">*</span>
               </label>
-              <input
-                type="date"
+              <DateInput
                 min={criteria.checkInDate || new Date().toISOString().split('T')[0]}
                 value={criteria.checkOutDate}
-                onChange={(e) => setCriteria({ ...criteria, checkOutDate: e.target.value })}
-                className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
+                onChange={(val) => setCriteria({ ...criteria, checkOutDate: val })}
+                inputClassName="font-semibold"
                 required
               />
             </div>
@@ -1046,7 +1052,11 @@ export const SearchPage: React.FC = () => {
         isOpen={isGroupModalOpen}
         onClose={() => setIsGroupModalOpen(false)}
         initialRoomsCount={criteria.roomsCount ?? 6}
+        hotelId={criteria.hotelId}
         hotelName={selectedHotelName}
+        hotels={destinations
+          .filter((d) => d.type === 'HOTEL')
+          .map((d) => ({ id: d.id, name: d.title }))}
         checkInDate={criteria.checkInDate}
         checkOutDate={criteria.checkOutDate}
         onSwitchToFit={() => {

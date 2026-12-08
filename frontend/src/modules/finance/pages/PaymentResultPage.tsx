@@ -63,6 +63,8 @@ export const PaymentResultPage: React.FC = () => {
   const paymentIdParam = searchParams.get('paymentId');
   const paymentId = paymentIdParam ? Number(paymentIdParam) : undefined;
   const bookingIdParam = searchParams.get('bookingId');
+  const contractNumberParam = searchParams.get('contractNumber');
+  const contractIdParam = searchParams.get('contractId');
 
   const isPaidByParams =
     statusParam === 'PAID' ||
@@ -98,6 +100,12 @@ export const PaymentResultPage: React.FC = () => {
     }
   }, [paymentId]);
 
+  const activeContractNumber =
+    payment?.contractNumber || contractNumberParam || sessionData?.contractNumber;
+  const isGroupContract = Boolean(
+    activeContractNumber || payment?.groupContractId || contractIdParam || sessionData?.isGroupContract
+  );
+
   // Kiểm tra vai trò nội bộ của user hiện tại (Lễ tân, Quản lý, Giám đốc, Buồng phòng...)
   const currentUser = useMemo(() => getCurrentUser(), []);
   const isStaffUser = useMemo(() => {
@@ -112,6 +120,14 @@ export const PaymentResultPage: React.FC = () => {
     return currentUser.roles.some((r) => staffRoles.includes(r));
   }, [currentUser]);
 
+  const groupLookupBase =
+    isStaffUser && sessionData?.source !== 'GROUP_PORTAL'
+      ? '/booking/group-lookup'
+      : '/portal/group-lookup';
+  const contractLookupUrl = activeContractNumber
+    ? `${groupLookupBase}?contractNumber=${encodeURIComponent(activeContractNumber)}`
+    : groupLookupBase;
+
   const isWalkInSource = sessionData?.source === 'WALK_IN';
   const isAdminPopup = Boolean(
     window.opener ||
@@ -121,7 +137,13 @@ export const PaymentResultPage: React.FC = () => {
     isStaffUser
   );
 
-  const targetReturnUrl = sessionData?.returnUrl || (isAdminPopup ? '/booking/list' : '/portal/search');
+  const targetReturnUrl =
+    sessionData?.returnUrl ||
+    (isGroupContract
+      ? contractLookupUrl
+      : isAdminPopup
+      ? '/booking/list'
+      : '/portal/search');
   const [closeCountdown, setCloseCountdown] = useState<number>(20);
 
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -266,6 +288,8 @@ export const PaymentResultPage: React.FC = () => {
             status: statusStr,
             paymentId,
             bookingId: bookingIdParam,
+            contractNumber: activeContractNumber,
+            contractId: contractIdParam || payment?.groupContractId,
             txnRef,
           },
           window.location.origin
@@ -283,6 +307,8 @@ export const PaymentResultPage: React.FC = () => {
         status: statusStr,
         paymentId,
         bookingId: bookingIdParam,
+        contractNumber: activeContractNumber,
+        contractId: contractIdParam || payment?.groupContractId,
         txnRef,
       });
       bc.close();
@@ -304,7 +330,7 @@ export const PaymentResultPage: React.FC = () => {
     } catch {
       void 0;
     }
-  }, [isPaidByParams, displayStatus, paymentId, bookingIdParam, txnRef]);
+  }, [isPaidByParams, displayStatus, paymentId, bookingIdParam, activeContractNumber, contractIdParam, payment?.groupContractId, txnRef]);
 
   // Dữ liệu đối chiếu từ backend hoặc params
   const rawPayloadMap = payment?.rawCallbackPayload
@@ -406,13 +432,19 @@ export const PaymentResultPage: React.FC = () => {
               <div className="space-y-2">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  Đã đặt phòng thành công
+                  {isGroupContract ? 'Đã xác nhận đặt cọc đoàn 50% (DEFINITE)' : 'Đã đặt phòng thành công'}
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 tracking-tight">
-                  Đặt Phòng & Thanh Toán Thành Công!
+                  {isGroupContract ? 'Đặt Cọc Hợp Đồng Đoàn Thành Công!' : 'Đặt Phòng & Thanh Toán Thành Công!'}
                 </h1>
                 <p className="text-sm text-neutral-600 max-w-md mx-auto">
-                  {isAdminPopup ? (
+                  {isGroupContract ? (
+                    <>
+                      Cảm ơn Quý Khách/Doanh Nghiệp. Khoản đặt cọc 50% theo Điều 328 BLDS 2015 cho hợp đồng{' '}
+                      <strong className="text-neutral-900 font-mono">{activeContractNumber}</strong>{' '}
+                      đã được xác nhận thanh toán thành công qua cổng VNPAY Sandbox. Quỹ phòng (Room Blocks) đã kích hoạt DEFINITE và MasterFolio đoàn đã sẵn sàng!
+                    </>
+                  ) : isAdminPopup ? (
                     'Giao dịch thanh toán dịch vụ phòng qua VNPay đã được hoàn tất và ghi nhận vào hệ thống.'
                   ) : (
                     <>
@@ -491,6 +523,15 @@ export const PaymentResultPage: React.FC = () => {
               </span>
             </div>
 
+            {activeContractNumber && (
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-neutral-500 font-medium">Mã hợp đồng đoàn</span>
+                <span className="font-bold text-red-600 font-mono">
+                  {activeContractNumber} (Cọc 50% DEFINITE)
+                </span>
+              </div>
+            )}
+
             {(payment?.bookingNumber || bookingIdParam) && (
               <div className="flex justify-between items-center text-xs">
                 <span className="text-neutral-500 font-medium">Mã đơn đặt phòng</span>
@@ -567,13 +608,13 @@ export const PaymentResultPage: React.FC = () => {
             </div>
           ) : (
             <>
-              {/* BANNER TỰ ĐỘNG CHUYỂN HƯỚNG ĐẾM NGƯỢC (10 GIÂY) */}
+              {/* BANNER TỰ ĐỘNG CHUYỂN HƯỚNG ĐẾM NGƯỢC (20 GIÂY) */}
               {isPaid && (
                 <div className="bg-red-50/80 border border-red-200/60 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-neutral-700 flex items-center gap-1.5">
                     <Clock className="w-4 h-4 text-red-600 animate-pulse" />
                     <span>
-                      Tự động chuyển về trang tìm kiếm sau{' '}
+                      Tự động chuyển về {isGroupContract ? 'tiến độ hợp đồng đoàn' : 'trang tìm kiếm'} sau{' '}
                       <strong className="text-red-600 font-bold text-sm">{countdown}s</strong>
                     </span>
                   </span>
@@ -591,7 +632,7 @@ export const PaymentResultPage: React.FC = () => {
               {isFailed ? (
                 <div className="space-y-3 pt-2">
                   <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs text-red-700 font-medium text-left">
-                    ⚠️ Giao dịch chưa được ghi nhận thanh toán. Đơn đặt phòng chưa được quyết toán thanh toán. Vui lòng bấm <strong>Thực hiện thanh toán lại</strong> bên dưới để tiếp tục giao dịch qua VNPAY, hoặc quay lại trang Quản lý Folio.
+                    ⚠️ Giao dịch chưa được ghi nhận thanh toán. {isGroupContract ? 'Hợp đồng đoàn chưa ghi nhận khoản cọc 50%.' : 'Đơn đặt phòng chưa được quyết toán thanh toán.'} Vui lòng thực hiện thanh toán lại hoặc kiểm tra lại thông tin.
                   </div>
                   {retryError && (
                     <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-xs text-amber-700 font-medium text-left">
@@ -599,30 +640,45 @@ export const PaymentResultPage: React.FC = () => {
                     </div>
                   )}
                   <div className="flex flex-col sm:flex-row gap-3">
-                    <Button
-                      variant="primary"
-                      className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-md"
-                      onClick={handleRetryPayment}
-                      isLoading={isRetrying}
-                      leftIcon={<RotateCcw className="w-5 h-5" />}
-                    >
-                      Thực Hiện Thanh Toán Lại (VNPAY)
-                    </Button>
+                    {isGroupContract ? (
+                      <Button
+                        variant="primary"
+                        className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-md"
+                        onClick={() => navigate(contractLookupUrl)}
+                        leftIcon={<RotateCcw className="w-5 h-5" />}
+                      >
+                        Quay Lại Tra Cứu Hợp Đồng Đoàn
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-md"
+                        onClick={handleRetryPayment}
+                        isLoading={isRetrying}
+                        leftIcon={<RotateCcw className="w-5 h-5" />}
+                      >
+                        Thực Hiện Thanh Toán Lại (VNPAY)
+                      </Button>
+                    )}
 
                     <Button
                       variant="outline"
                       className="w-full sm:flex-1 h-12 border-neutral-300 text-neutral-800 hover:bg-neutral-50 font-semibold rounded-xl"
                       onClick={() => {
-                        const bNum = payment?.bookingNumber;
-                        if (bNum) {
-                          navigate(`/portal/my-bookings?bookingNumber=${encodeURIComponent(bNum)}`);
+                        if (isGroupContract) {
+                          navigate(contractLookupUrl);
                         } else {
-                          navigate('/portal/my-bookings');
+                          const bNum = payment?.bookingNumber;
+                          if (bNum) {
+                            navigate(`/portal/my-bookings?bookingNumber=${encodeURIComponent(bNum)}`);
+                          } else {
+                            navigate('/portal/my-bookings');
+                          }
                         }
                       }}
                       leftIcon={<List className="w-5 h-5" />}
                     >
-                      Danh Sách Đơn Của Tôi
+                      {isGroupContract ? 'Cổng Doanh Nghiệp B2B' : 'Danh Sách Đơn Của Tôi'}
                     </Button>
                   </div>
                 </div>
@@ -631,26 +687,30 @@ export const PaymentResultPage: React.FC = () => {
                   <Button
                     variant="primary"
                     className="w-full sm:flex-1 h-12 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-md hover:shadow-lg transition-all"
-                    onClick={() => navigate('/portal/search')}
-                    leftIcon={<Search className="w-5 h-5" />}
+                    onClick={() => navigate(isGroupContract ? contractLookupUrl : '/portal/search')}
+                    leftIcon={isGroupContract ? <Building2 className="w-5 h-5" /> : <Search className="w-5 h-5" />}
                   >
-                    Tiếp Tục Đặt Phòng
+                    {isGroupContract ? 'Xem Tiến Độ Hợp Đồng Đoàn' : 'Tiếp Tục Đặt Phòng'}
                   </Button>
 
                   <Button
                     variant="outline"
                     className="w-full sm:flex-1 h-12 border-neutral-300 text-neutral-800 hover:bg-neutral-50 font-semibold rounded-xl"
                     onClick={() => {
-                      const bNum = payment?.bookingNumber;
-                      if (bNum) {
-                        navigate(`/portal/my-bookings?bookingNumber=${encodeURIComponent(bNum)}`);
+                      if (isGroupContract) {
+                        navigate('/');
                       } else {
-                        navigate('/portal/my-bookings');
+                        const bNum = payment?.bookingNumber;
+                        if (bNum) {
+                          navigate(`/portal/my-bookings?bookingNumber=${encodeURIComponent(bNum)}`);
+                        } else {
+                          navigate('/portal/my-bookings');
+                        }
                       }
                     }}
-                    leftIcon={<FileText className="w-5 h-5" />}
+                    leftIcon={isGroupContract ? <ArrowLeft className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
                   >
-                    Tra Cứu Đơn Đặt Phòng
+                    {isGroupContract ? 'Về Trang Chủ' : 'Tra Cứu Đơn Đặt Phòng'}
                   </Button>
                 </div>
               )}

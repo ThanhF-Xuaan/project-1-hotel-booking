@@ -150,6 +150,7 @@ public enum ErrorCode {
     INVOICE_NOT_FOUND(8011, "Không tìm thấy hóa đơn", HttpStatus.NOT_FOUND),
     INVOICE_ALREADY_ISSUED(8012, "Hóa đơn đã được phát hành, không thể chỉnh sửa", HttpStatus.BAD_REQUEST),
     TRANSACTION_FAILED(8021, "Giao dịch thanh toán thất bại", HttpStatus.INTERNAL_SERVER_ERROR),
+    FOLIO_SYNC_FAILED(8025, "Không thể đồng bộ bút toán vào Sổ cái Folio", HttpStatus.INTERNAL_SERVER_ERROR),
 
     // Operation & Housekeeping & POS Module Errors (9000s)
     MENU_ITEM_NOT_FOUND(9001, "Không tìm thấy món ăn / dịch vụ trong thực đơn", HttpStatus.NOT_FOUND),

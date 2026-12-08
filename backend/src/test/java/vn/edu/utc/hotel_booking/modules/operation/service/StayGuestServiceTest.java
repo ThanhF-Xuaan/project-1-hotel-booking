@@ -741,4 +741,184 @@ public class StayGuestServiceTest {
         assertFalse(matcher.find(), "Query must not contain raw uncast :keyword references to avoid lower(bytea) JDBC errors: " + jpql);
         assertTrue(jpql.contains("CAST(:keyword AS string)"), "Query must cast :keyword to string");
     }
+
+    @Test
+    void syncLodgingQueueOnRoomSwap_requeuesExportedGuestToPendingForBcaCompliance() {
+        StayGuest guest = StayGuest.builder()
+                .id(12L)
+                .hotel(sampleHotel)
+                .fullName("NGUYỄN VĂN A")
+                .dateOfBirth(LocalDate.of(1992, 5, 10))
+                .gender(Gender.MALE)
+                .nationality("Việt Nam")
+                .documentType(DocumentType.CCCD)
+                .documentNumber("001200001234")
+                .permanentAddress("Hà Nội")
+                .currentAddress("Sapa")
+                .reasonForStay("Công tác")
+                .roomNumber("306")
+                .checkInTime(OffsetDateTime.now().minusHours(2))
+                .expectedCheckOutTime(OffsetDateTime.now().plusDays(2))
+                .build();
+        LodgingQueue exportedQueue = LodgingQueue.builder()
+                .id(55L)
+                .stayGuest(guest)
+                .hotel(sampleHotel)
+                .status(LodgingQueueStatus.EXPORTED)
+                .batchReference("BATCH-20261201-01")
+                .exportedAt(OffsetDateTime.now().minusHours(1))
+                .build();
+
+        when(stayGuestRepository.findByBookingRoomId(305L)).thenReturn(List.of(guest));
+        when(lodgingQueueRepository.findByStayGuestIdAndIsDeletedFalse(12L)).thenReturn(Optional.of(exportedQueue));
+
+        stayGuestService.syncLodgingQueueOnRoomSwap(305L, "305", "306");
+
+        assertEquals(LodgingQueueStatus.PENDING, exportedQueue.getStatus());
+        assertNull(exportedQueue.getBatchReference());
+        assertNull(exportedQueue.getExportedAt());
+        assertNotNull(exportedQueue.getErrorMessage());
+        assertTrue(exportedQueue.getErrorMessage().contains("305 → 306"));
+        verify(lodgingQueueRepository).save(exportedQueue);
+    }
+
+    @Test
+    void syncLodgingQueueOnRoomSwap_throwsConflictWhenQueueIsProcessing() {
+        StayGuest guest = StayGuest.builder()
+                .id(13L)
+                .hotel(sampleHotel)
+                .fullName("NGUYỄN VĂN B")
+                .build();
+        LodgingQueue processingQueue = LodgingQueue.builder()
+                .id(56L)
+                .stayGuest(guest)
+                .hotel(sampleHotel)
+                .status(LodgingQueueStatus.PROCESSING)
+                .build();
+
+        when(stayGuestRepository.findByBookingRoomId(305L)).thenReturn(List.of(guest));
+        when(lodgingQueueRepository.findByStayGuestIdAndIsDeletedFalse(13L)).thenReturn(Optional.of(processingQueue));
+
+        AppException ex = assertThrows(AppException.class,
+                () -> stayGuestService.syncLodgingQueueOnRoomSwap(305L, "305", "306"));
+        assertEquals(ErrorCode.LODGING_QUEUE_STATE_CONFLICT, ex.getErrorCode());
+        verify(lodgingQueueRepository, never()).save(any());
+    }
+
+    @Test
+    void createOrCheckIn_withBookingRoom_syncsBookingRoomGuestCounts() {
+        mockChainAdminAuth();
+
+        var booking = vn.edu.utc.hotel_booking.modules.booking.entity.Booking.builder().id(100L).hotel(sampleHotel).build();
+        var roomInst = vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance.builder()
+                .id(13).hotel(sampleHotel).roomNumber("102C").build();
+        var bookingRoom = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder()
+                .id(40L)
+                .bookingDetail(vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail.builder().booking(booking).build())
+                .roomInstance(roomInst)
+                .build();
+
+        StayGuestCreateRequest request = StayGuestCreateRequest.builder()
+                .hotelId((short) 1)
+                .bookingId(100L)
+                .bookingRoomId(40L)
+                .roomId(13)
+                .roomNumber("102C")
+                .fullName("LÊ MINH KHÔI")
+                .dateOfBirth(LocalDate.of(2017, 6, 18))
+                .gender(Gender.MALE)
+                .nationality("Việt Nam")
+                .documentType(DocumentType.OTHER)
+                .checkInTime(OffsetDateTime.now())
+                .expectedCheckOutTime(OffsetDateTime.now().plusDays(1))
+                .build();
+
+        StayGuest existingAdult = StayGuest.builder().id(70L).bookingRoom(bookingRoom)
+                .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT).build();
+        StayGuest mappedChild = StayGuest.builder().fullName("LÊ MINH KHÔI")
+                .dateOfBirth(LocalDate.of(2017, 6, 18)).gender(Gender.MALE).nationality("Việt Nam")
+                .documentType(DocumentType.OTHER).checkInTime(request.getCheckInTime())
+                .expectedCheckOutTime(request.getExpectedCheckOutTime()).build();
+        StayGuest savedChild = StayGuest.builder().id(71L).hotel(sampleHotel).booking(booking).bookingRoom(bookingRoom)
+                .room(roomInst).roomNumber("102C").fullName("LÊ MINH KHÔI").dateOfBirth(LocalDate.of(2017, 6, 18))
+                .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD).build();
+
+        when(hotelRepository.findByIdAndIsDeletedFalse((short) 1)).thenReturn(Optional.of(sampleHotel));
+        when(bookingLookupService.getBookingEntityById(100L)).thenReturn(booking);
+        when(bookingLookupService.getBookingRoomEntityById(40L)).thenReturn(bookingRoom);
+        when(roomInstanceRepository.findById(13)).thenReturn(Optional.of(roomInst));
+        when(stayGuestMapper.toEntity(request)).thenReturn(mappedChild);
+        when(stayGuestRepository.save(any(StayGuest.class))).thenReturn(savedChild);
+        when(stayGuestRepository.findByBookingRoomId(40L)).thenReturn(List.of(existingAdult, savedChild));
+        when(stayGuestMapper.toResponse(savedChild)).thenReturn(StayGuestResponse.builder().id(71L).bookingRoomId(40L).build());
+
+        stayGuestService.createOrCheckIn(request);
+
+        verify(bookingLookupService).syncBookingRoomGuestCounts(eq(40L), argThat(list -> list != null && list.size() == 2), eq(true));
+    }
+
+    @Test
+    void update_changingBookingRoom_syncsOldAndNewBookingRoomCounts() {
+        mockChainAdminAuth();
+
+        var booking = vn.edu.utc.hotel_booking.modules.booking.entity.Booking.builder().id(100L).hotel(sampleHotel).build();
+        var detail = vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail.builder().booking(booking).build();
+        var roomInstOld = vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance.builder()
+                .id(12).hotel(sampleHotel).roomNumber("101C").build();
+        var roomInstNew = vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance.builder()
+                .id(13).hotel(sampleHotel).roomNumber("102C").build();
+        var oldBr = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder()
+                .id(39L).bookingDetail(detail).roomInstance(roomInstOld).build();
+        var newBr = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder()
+                .id(40L).bookingDetail(detail).roomInstance(roomInstNew).build();
+
+        StayGuest existingGuest = StayGuest.builder()
+                .id(68L).hotel(sampleHotel).booking(booking).bookingRoom(oldBr).room(roomInstOld).roomNumber("101C")
+                .fullName("TRẦN THỊ BÍCH").guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT)
+                .documentType(DocumentType.CCCD).documentNumber("001200001234")
+                .checkInTime(OffsetDateTime.now().minusHours(1)).expectedCheckOutTime(OffsetDateTime.now().plusDays(1))
+                .build();
+
+        var updateReq = vn.edu.utc.hotel_booking.modules.operation.dto.request.StayGuestUpdateRequest.builder()
+                .bookingRoomId(40L)
+                .roomId(13)
+                .roomNumber("102C")
+                .build();
+
+        when(stayGuestRepository.findById(68L)).thenReturn(Optional.of(existingGuest));
+        when(bookingLookupService.getBookingRoomEntityById(40L)).thenReturn(newBr);
+        when(roomInstanceRepository.findById(13)).thenReturn(Optional.of(roomInstNew));
+        when(stayGuestRepository.save(any(StayGuest.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(stayGuestRepository.findByBookingRoomId(39L)).thenReturn(List.of());
+        when(stayGuestRepository.findByBookingRoomId(40L)).thenReturn(List.of(existingGuest));
+        when(stayGuestMapper.toResponse(any(StayGuest.class))).thenReturn(StayGuestResponse.builder().id(68L).bookingRoomId(40L).build());
+
+        stayGuestService.update(68L, updateReq);
+
+        verify(bookingLookupService).syncBookingRoomGuestCounts(eq(39L), argThat(list -> list != null && list.isEmpty()), eq(true));
+        verify(bookingLookupService).syncBookingRoomGuestCounts(eq(40L), argThat(list -> list != null && list.size() == 1), eq(true));
+    }
+
+    @Test
+    void delete_syncsAffectedBookingRoomGuestCountsWithResetWhenEmpty() {
+        mockChainAdminAuth();
+
+        var bookingRoom = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder().id(41L).build();
+        StayGuest guest = StayGuest.builder()
+                .id(73L)
+                .hotel(sampleHotel)
+                .bookingRoom(bookingRoom)
+                .fullName("PHẠM BẢO NGỌC")
+                .guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.INFANT)
+                .documentType(DocumentType.OTHER)
+                .build();
+
+        when(stayGuestRepository.findAllByIdInAndIsDeletedFalse(List.of(73L))).thenReturn(List.of(guest));
+        when(stayGuestRepository.findByBookingRoomId(41L)).thenReturn(List.of(guest));
+
+        stayGuestService.delete(List.of(73L));
+
+        assertTrue(Boolean.TRUE.equals(guest.getIsDeleted()));
+        verify(bookingLookupService).syncBookingRoomGuestCounts(eq(41L), argThat(list -> list != null && list.size() == 1 && Boolean.TRUE.equals(list.iterator().next().getIsDeleted())), eq(true));
+    }
 }

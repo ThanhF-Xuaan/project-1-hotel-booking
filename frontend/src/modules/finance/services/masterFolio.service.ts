@@ -4,6 +4,7 @@ import type {
   BillingRoutingRuleResponse,
   BillingRoutingRuleRequest,
   MasterFolioAdjustmentRequest,
+  MasterFolioPaymentRequest,
   MasterFolioStatusUpdateRequest,
 } from '../types/masterFolio.types';
 
@@ -63,6 +64,12 @@ export const masterFolioService = {
    */
   updateStatus: (id: number, request: MasterFolioStatusUpdateRequest) =>
     apiClient.patch<MasterFolioResponse>(`${BASE_URL}/${id}/status`, request),
+
+  /**
+   * Ghi nhận thanh toán / quyết toán công nợ trực tiếp vào Master Folio (bảo toàn cọc 50%)
+   */
+  recordPayment: (id: number, request: MasterFolioPaymentRequest) =>
+    apiClient.post<MasterFolioResponse>(`${BASE_URL}/${id}/payments`, request),
 };
 
 export default masterFolioService;

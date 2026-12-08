@@ -50,6 +50,15 @@ public class GroupContractResponse {
     String governingLaw;
     GroupContractStatus status;
     String cancellationReason;
+    Integer cancellationPolicyId;
+    String cancellationPolicySnapshot;
+    BigDecimal cancellationPenaltyAmount;
+    BigDecimal refundAmount;
+    String refundBankName;
+    String refundBankAccount;
+    String refundAccountHolder;
+    OffsetDateTime cancelledAt;
+    String cancelledBy;
     String specialRequests;
     Long masterFolioId;
     String masterFolioNumber;

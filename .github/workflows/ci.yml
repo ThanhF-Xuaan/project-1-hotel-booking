@@ -178,6 +178,10 @@ jobs:
         run: ./tools/acceptance/Test-RagRuntimeConfiguration.ps1
       - name: Replay immutable historical source audits (not current application verification)
         shell: bash
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.abbrev
+          GIT_CONFIG_VALUE_0: '7'
         run: |
           historical="$RUNNER_TEMP/member1-historical-audit"
           git worktree add --detach "$historical" eedeaf9fda584c8d10629d09961d86e2821fe7b3

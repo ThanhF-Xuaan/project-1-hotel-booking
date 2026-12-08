@@ -8,7 +8,9 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
 import vn.edu.utc.hotel_booking.modules.operation.entity.ServiceOrder;
+import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -28,8 +30,16 @@ public class Payment {
     Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "booking_id", nullable = false)
+    @JoinColumn(name = "hotel_id")
+    Hotel hotel;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "booking_id")
     Booking booking;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "group_contract_id")
+    GroupContract groupContract;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "service_order_id")

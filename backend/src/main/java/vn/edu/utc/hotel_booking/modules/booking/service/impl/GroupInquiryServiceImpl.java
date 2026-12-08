@@ -12,6 +12,9 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import jakarta.servlet.http.HttpServletRequest;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
@@ -23,8 +26,10 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.GroupInquiryRoomType;
 import vn.edu.utc.hotel_booking.modules.booking.entity.GroupInquiryStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.GroupInquiryRepository;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupInquiryService;
+import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.service.HotelRoomTypeService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.service.HotelService;
 
@@ -42,6 +47,8 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
     GroupInquiryRepository groupInquiryRepository;
     HotelService hotelService;
     HotelRoomTypeService hotelRoomTypeService;
+    AuditLogService auditLogService;
+    RoomAvailabilityService roomAvailabilityService;
 
     @Override
     @Transactional
@@ -56,6 +63,25 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
 
         Hotel hotel = hotelService.getEntityById(request.getHotelId());
 
+        if (roomAvailabilityService != null) {
+            int availableRooms = roomAvailabilityService.getHotelMinAvailableRooms(
+                    hotel.getId(), request.getCheckInDate(), request.getCheckOutDate());
+            if (availableRooms < request.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.GROUP_ROOM_BLOCK_INSUFFICIENT_INVENTORY,
+                        String.format("Khách sạn chỉ còn tối đa %d phòng trống từ %s đến %s (yêu cầu %d phòng)",
+                                availableRooms, request.getCheckInDate(), request.getCheckOutDate(), request.getTotalRooms())
+                );
+            }
+        }
+
+        int adultsCount = request.getAdultsCount() != null
+                ? request.getAdultsCount()
+                : (request.getTotalGuests() != null ? Math.max(1, request.getTotalGuests()) : 1);
+        int childrenCount = request.getChildrenCount() != null ? request.getChildrenCount() : 0;
+        int infantsCount = request.getInfantsCount() != null ? request.getInfantsCount() : 0;
+        int totalGuests = adultsCount + childrenCount + infantsCount;
+
         String inquiryNumber = generateInquiryNumber();
 
         GroupInquiry inquiry = GroupInquiry.builder()
@@ -69,14 +95,27 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
                 .checkInDate(request.getCheckInDate())
                 .checkOutDate(request.getCheckOutDate())
                 .totalRooms(request.getTotalRooms())
-                .totalGuests(request.getTotalGuests())
+                .totalGuests(totalGuests)
+                .adultsCount(adultsCount)
+                .childrenCount(childrenCount)
+                .infantsCount(infantsCount)
                 .estimatedBudget(request.getEstimatedBudget())
                 .specialRequests(request.getSpecialRequests())
                 .status(GroupInquiryStatus.PENDING)
                 .build();
 
         List<GroupInquiryRoomType> roomTypes = new ArrayList<>();
-        if (request.getRequestedRoomTypes() != null) {
+        if (request.getRequestedRoomTypes() != null && !request.getRequestedRoomTypes().isEmpty()) {
+            int allocatedRooms = request.getRequestedRoomTypes().stream()
+                    .mapToInt(item -> item.getRequestedRooms() != null ? item.getRequestedRooms() : 0)
+                    .sum();
+            if (allocatedRooms != request.getTotalRooms()) {
+                throw new AppException(
+                        ErrorCode.INVALID_REQUEST_DATA,
+                        String.format("Tổng số phòng phân bổ theo hạng phòng (%d) phải bằng tổng số phòng yêu cầu (%d)",
+                                allocatedRooms, request.getTotalRooms())
+                );
+            }
             for (GroupInquiryCreateRequest.InquiryRoomTypeItem item : request.getRequestedRoomTypes()) {
                 HotelRoomType roomType = hotelRoomTypeService.getEntityById(item.getHotelRoomTypeId());
 
@@ -84,6 +123,7 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
                         .inquiry(inquiry)
                         .hotelRoomType(roomType)
                         .requestedRooms(item.getRequestedRooms())
+                        .estimatedRatePerNight(roomType.getBasePrice())
                         .build();
                 roomTypes.add(inquiryRoomType);
             }
@@ -91,6 +131,28 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
         inquiry.setRequestedRoomTypes(roomTypes);
 
         GroupInquiry savedInquiry = groupInquiryRepository.save(inquiry);
+
+        if (auditLogService != null) {
+            auditLogService.recordLog(
+                    null,
+                    "PUBLIC_INQUIRY_SUBMITTED",
+                    "GROUP_INQUIRY",
+                    String.valueOf(savedInquiry.getId()),
+                    null,
+                    String.format("Inquiry=%s, Hotel=%d, Rooms=%d, Guests=%d (A:%d,C:%d,I:%d), RoomTypes=%d",
+                            savedInquiry.getInquiryNumber(),
+                            hotel.getId(),
+                            savedInquiry.getTotalRooms(),
+                            savedInquiry.getTotalGuests(),
+                            adultsCount,
+                            childrenCount,
+                            infantsCount,
+                            roomTypes.size()),
+                    resolveClientIp(),
+                    resolveUserAgent()
+            );
+        }
+
         return mapToResponse(savedInquiry);
     }
 
@@ -223,6 +285,9 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
                 .checkOutDate(inquiry.getCheckOutDate())
                 .totalRooms(inquiry.getTotalRooms())
                 .totalGuests(inquiry.getTotalGuests())
+                .adultsCount(inquiry.getAdultsCount())
+                .childrenCount(inquiry.getChildrenCount())
+                .infantsCount(inquiry.getInfantsCount())
                 .estimatedBudget(inquiry.getEstimatedBudget())
                 .specialRequests(inquiry.getSpecialRequests())
                 .status(inquiry.getStatus())
@@ -234,5 +299,27 @@ public class GroupInquiryServiceImpl implements GroupInquiryService {
                 .createdAt(inquiry.getCreatedAt())
                 .requestedRoomTypes(roomTypeResponses)
                 .build();
+    }
+
+    private String resolveClientIp() {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            HttpServletRequest req = attrs.getRequest();
+            String forwarded = req.getHeader("X-Forwarded-For");
+            if (StringUtils.hasText(forwarded)) {
+                return forwarded.split(",")[0].trim();
+            }
+            return req.getRemoteAddr();
+        }
+        return "PUBLIC_PORTAL";
+    }
+
+    private String resolveUserAgent() {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            String ua = attrs.getRequest().getHeader("User-Agent");
+            if (StringUtils.hasText(ua)) {
+                return ua.length() > 250 ? ua.substring(0, 250) : ua;
+            }
+        }
+        return "PublicGroupInquiryPortal";
     }
 }

@@ -4,10 +4,28 @@ import type {
   GroupContractResponse,
   GroupContractSearchDto,
   GroupContractCreateRequest,
+  GroupContractQuoteRequest,
+  GroupContractQuoteResponse,
   GroupContractDepositRequest,
   GroupContractCancelRequest,
+  GroupContractCancelPreviewResponse,
   GroupRoomBlockResponse,
+  GroupInquiryCreateRequest,
+  GroupInquiryResponse,
+  GroupInquirySearchDto,
+  GroupBatchAssignRoomsRequest,
+  GroupCheckInRequest,
+  GroupCheckInPreviewResponse,
+  GroupCheckInResultResponse,
+  GroupCheckOutRequest,
+  GroupCheckOutPreviewResponse,
+  GroupCheckOutResultResponse,
 } from '../types/groupBooking.types';
+import type {
+  RoomingListConfirmRequest,
+  RoomingListImportResultResponse,
+  RoomingListPreviewResponse,
+} from '../types/booking.types';
 
 const BASE_URL = '/api/v1/group-contracts';
 const BLOCK_URL = '/api/v1/group-bookings';
@@ -70,6 +88,12 @@ export const groupBookingService = {
     }),
 
   /**
+   * Tính báo giá hợp đồng khách đoàn theo từng hạng phòng và từng đêm lưu trú (hỗ trợ giao thoa VAT)
+   */
+  quoteContract: (data: GroupContractQuoteRequest) =>
+    apiClient.post<GroupContractQuoteResponse>(`${BASE_URL}/quote`, data),
+
+  /**
    * Tạo mới hợp đồng khách đoàn (Báo giá & Giữ chỗ 3 ngày)
    */
   create: (data: GroupContractCreateRequest, staffId?: number) =>
@@ -89,6 +113,50 @@ export const groupBookingService = {
    */
   cancel: (id: number, data: GroupContractCancelRequest) =>
     apiClient.post<GroupContractResponse>(`${BASE_URL}/${id}/cancel`, data),
+
+  /**
+   * Báo giá và tính toán phạt hủy hợp đồng theo bậc thang (SRS D.428)
+   */
+  previewCancelContract: (id: number) =>
+    apiClient.get<GroupContractCancelPreviewResponse>(`${BASE_URL}/${id}/cancel-preview`),
+
+  /**
+   * Đánh dấu khách đoàn vắng mặt (No-Show), thu 100% cọc (Điều 328 BLDS 2015) và giải phóng phòng
+   */
+  markNoShow: (id: number, reason?: string) =>
+    apiClient.post<GroupContractResponse>(`${BASE_URL}/${id}/no-show`, { reason }),
+
+  /**
+   * Tra cứu công khai hợp đồng đoàn cho cổng Doanh nghiệp B2B (Public Portal - yêu cầu xác thực MST/SĐT)
+   */
+  getPublicContractByNumber: (contractNumber: string, taxCode?: string) =>
+    apiClient.get<GroupContractResponse>(
+      `/api/v1/public/group-contracts/lookup?contractNumber=${encodeURIComponent(contractNumber)}&taxCode=${encodeURIComponent(taxCode || '')}`
+    ),
+
+  /**
+   * Gửi yêu cầu báo giá đặt phòng đoàn trực tuyến (B2B Portal Inquiry)
+   */
+  submitPublicInquiry: (data: GroupInquiryCreateRequest) =>
+    apiClient.post<GroupInquiryResponse>('/api/v1/public/group-inquiries', data),
+
+  /**
+   * Phân trang tìm kiếm yêu cầu báo giá khách đoàn (Inquiry Inbox) cho Sales Staff
+   */
+  filterInquiries: (searchDto: GroupInquirySearchDto) =>
+    apiClient.post<PageResponse<GroupInquiryResponse>>('/api/v1/group-inquiries/filter', searchDto),
+
+  /**
+   * Xem chi tiết yêu cầu báo giá
+   */
+  getInquiryById: (id: number) =>
+    apiClient.get<GroupInquiryResponse>(`/api/v1/group-inquiries/${id}`),
+
+  /**
+   * Từ chối yêu cầu báo giá khách đoàn với lý do
+   */
+  rejectInquiry: (id: number, reason: string) =>
+    apiClient.post<GroupInquiryResponse>(`/api/v1/group-inquiries/${id}/reject`, { reason }),
 
   /**
    * Xem danh sách Quỹ phòng đoàn (Room Blocks) của hợp đồng
@@ -188,4 +256,87 @@ export const groupBookingService = {
       return [];
     }
   },
+
+  /**
+   * Tạo giao dịch thanh toán đặt cọc 50% qua cổng VNPAY Sandbox trên B2B Corporate Portal
+   */
+  createPublicGroupVnPayPayment: (contractNumber: string, taxCodeOrPhone?: string, amount?: number) => {
+    const params = new URLSearchParams();
+    if (taxCodeOrPhone) params.set('taxCode', taxCodeOrPhone);
+    if (amount !== undefined) params.set('amount', String(amount));
+    const qs = params.toString();
+    return apiClient.post<{
+      paymentUrl: string;
+      paymentId: number;
+      txnRef: string;
+      expiresAt: string;
+    }>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/create-vnpay${qs ? `?${qs}` : ''}`,
+      {}
+    );
+  },
+
+  /**
+   * Lấy trạng thái giao dịch thanh toán mới nhất của hợp đồng đoàn (cho B2B Portal polling)
+   */
+  getLatestPaymentStatus: (contractNumber: string, taxCode?: string) =>
+    apiClient.get<{
+      paymentId: number;
+      contractId: number;
+      contractNumber: string;
+      status: string;
+      amount: number;
+      gatewayTxnId: string;
+      transactionReference?: string;
+      updatedAt?: string;
+    } | null>(
+      `/api/v1/public/group-contracts/${encodeURIComponent(contractNumber)}/payments/latest-status?taxCode=${encodeURIComponent(taxCode || '')}`
+    ),
+
+  /**
+   * Tạo giao dịch thanh toán cọc VNPAY Sandbox tại quầy cho Lễ tân / Nhân viên nội bộ
+   */
+  createGroupVnPayPayment: (contractId: number, amount?: number) =>
+    apiClient.post<{
+      paymentUrl: string;
+      paymentId: number;
+      txnRef: string;
+      expiresAt: string;
+    }>(`${BASE_URL}/${contractId}/payments/create-vnpay`, {
+      amount,
+    }),
+
+  downloadRoomingListTemplate: (contractId: number) =>
+    apiClient.getBlob(`${BASE_URL}/${contractId}/rooming-list/template`),
+
+  previewRoomingList: (contractId: number, file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return apiClient.post<RoomingListPreviewResponse>(
+      `${BASE_URL}/${contractId}/rooming-list/preview`,
+      formData,
+      { headers: { 'Content-Type': 'multipart/form-data' } }
+    );
+  },
+
+  confirmRoomingList: (contractId: number, data: RoomingListConfirmRequest) =>
+    apiClient.post<RoomingListImportResultResponse>(
+      `${BASE_URL}/${contractId}/rooming-list/confirm`,
+      data
+    ),
+
+  previewCheckIn: (contractId: number) =>
+    apiClient.get<GroupCheckInPreviewResponse>(`${BASE_URL}/${contractId}/check-in-preview`),
+
+  batchAssignRooms: (contractId: number, data?: GroupBatchAssignRoomsRequest) =>
+    apiClient.post<GroupCheckInPreviewResponse>(`${BASE_URL}/${contractId}/assign-rooms-batch`, data || {}),
+
+  checkInGroup: (contractId: number, data?: GroupCheckInRequest) =>
+    apiClient.post<GroupCheckInResultResponse>(`${BASE_URL}/${contractId}/check-in`, data || {}),
+
+  previewCheckOut: (contractId: number) =>
+    apiClient.get<GroupCheckOutPreviewResponse>(`${BASE_URL}/${contractId}/check-out-preview`),
+
+  checkOutGroup: (contractId: number, data?: GroupCheckOutRequest) =>
+    apiClient.post<GroupCheckOutResultResponse>(`${BASE_URL}/${contractId}/check-out`, data || {}),
 };

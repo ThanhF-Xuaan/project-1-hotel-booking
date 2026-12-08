@@ -27,5 +27,7 @@ public interface StayGuestService {
 
     void syncLodgingQueueForBookingRoom(Long bookingRoomId);
 
+    void syncLodgingQueueOnRoomSwap(Long bookingRoomId, String previousRoomNumber, String newRoomNumber);
+
     void cancelLodgingQueueForBookingRoom(Long bookingRoomId);
 }

@@ -7,6 +7,9 @@ import type {
   RoomInstanceSearchDto,
   RoomAssignmentCandidateDto,
   RoomAssignmentCandidateSearchDto,
+  RoomSlotTimelineDto,
+  RoomSlotBatchStatusRequest,
+  RoomSlotBatchStatusResponse,
 } from '../types/inventory.types'
 
 const BASE_URL = '/api/v1/inventory/rooms'
@@ -34,6 +37,11 @@ export const roomInstanceService = {
 
   getById: (id: number) => apiClient.get<RoomInstanceDto>(`${BASE_URL}/${id}`),
 
+  getTimelineSlots: (hotelId: number, fromDate: string, toDate: string) =>
+    apiClient.get<RoomSlotTimelineDto[]>(`${BASE_URL}/timeline-slots`, {
+      params: { hotelId, fromDate, toDate },
+    }),
+
   create: (data: RoomInstanceCreateRequest) => apiClient.post<RoomInstanceDto>(BASE_URL, data),
 
   update: (id: number, data: RoomInstanceUpdateRequest) =>
@@ -41,6 +49,9 @@ export const roomInstanceService = {
 
   updateStatus: (id: number, status: string) =>
     apiClient.patch<RoomInstanceDto>(`${BASE_URL}/${id}/status?status=${status}`),
+
+  batchUpdateSlotStatus: (data: RoomSlotBatchStatusRequest) =>
+    apiClient.post<RoomSlotBatchStatusResponse>(`${BASE_URL}/batch-slot-status`, data),
 
   deleteBatch: (ids: number[]) => apiClient.delete<void>(`${BASE_URL}/delete`, { data: ids }),
 }

@@ -17,9 +17,14 @@ import java.time.OffsetDateTime;
 public class PaymentResponse {
 
     Long id;
+    Short hotelId;
+    String hotelName;
     Long bookingId;
     String bookingNumber;
+    Long groupContractId;
+    String contractNumber;
     Long serviceOrderId;
+    String serviceOrderNumber;
     BigDecimal totalAmount;
     PaymentPurpose paymentPurpose;
     PaymentMethod paymentMethod;

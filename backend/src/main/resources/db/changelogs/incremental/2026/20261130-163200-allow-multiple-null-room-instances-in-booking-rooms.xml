@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261130-163200-allow-multiple-null-room-instances-in-booking-rooms" author="utc-hotel-team">
+        <comment>Cho phep nhieu ban ghi booking_rooms co room_instance_id = NULL tren cung booking_detail_id</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261130-163200-allow-multiple-null-room-instances-in-booking-rooms.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE booking_rooms
+                    DROP CONSTRAINT IF EXISTS uk_booking_room_instance;
+                DROP INDEX IF EXISTS uk_booking_room_instance;
+                ALTER TABLE booking_rooms
+                    ADD CONSTRAINT uk_booking_room_instance UNIQUE NULLS NOT DISTINCT (booking_detail_id, room_instance_id);
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

@@ -3,6 +3,8 @@ package vn.edu.utc.hotel_booking.modules.booking.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import vn.edu.utc.hotel_booking.common.entity.BaseEntity;
 import vn.edu.utc.hotel_booking.modules.finance.entity.MasterFolio;
 import vn.edu.utc.hotel_booking.modules.identity.entity.Company;
@@ -135,6 +137,36 @@ public class GroupContract extends BaseEntity {
 
     @Column(name = "cancellation_reason", columnDefinition = "TEXT")
     String cancellationReason;
+
+    @Column(name = "cancellation_policy_id")
+    Integer cancellationPolicyId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "cancellation_policy_snapshot", columnDefinition = "jsonb")
+    String cancellationPolicySnapshot;
+
+    @Column(name = "cancellation_penalty_amount", nullable = false, precision = 15, scale = 2)
+    @Builder.Default
+    BigDecimal cancellationPenaltyAmount = BigDecimal.ZERO;
+
+    @Column(name = "refund_amount", nullable = false, precision = 15, scale = 2)
+    @Builder.Default
+    BigDecimal refundAmount = BigDecimal.ZERO;
+
+    @Column(name = "refund_bank_name", length = 150)
+    String refundBankName;
+
+    @Column(name = "refund_bank_account", length = 100)
+    String refundBankAccount;
+
+    @Column(name = "refund_account_holder", length = 150)
+    String refundAccountHolder;
+
+    @Column(name = "cancelled_at")
+    OffsetDateTime cancelledAt;
+
+    @Column(name = "cancelled_by", length = 100)
+    String cancelledBy;
 
     @Column(name = "special_requests", columnDefinition = "TEXT")
     String specialRequests;

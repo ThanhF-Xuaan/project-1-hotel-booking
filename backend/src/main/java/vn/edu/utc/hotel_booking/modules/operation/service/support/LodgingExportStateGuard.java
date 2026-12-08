@@ -39,6 +39,7 @@ public final class LodgingExportStateGuard {
     private static List<Object> exportValues(StayGuest guest) {
         return Arrays.asList(guest.getFullName(), guest.getDateOfBirth(), guest.getGender(), guest.getNationality(),
                 guest.getDocumentType(), guest.getDocumentNumber(), guest.getPermanentAddress(), guest.getCurrentAddress(),
+                guest.getVisaNumber(), guest.getVisaExpiryDate(), guest.getEntryDate(), guest.getEntryPort(),
                 instant(guest.getCheckInTime()), instant(guest.getExpectedCheckOutTime()), guest.getRoomNumber(), guest.getReasonForStay(),
                 guest.getHotel() == null ? null : guest.getHotel().getId(),
                 guest.getBooking() == null ? null : guest.getBooking().getId(),

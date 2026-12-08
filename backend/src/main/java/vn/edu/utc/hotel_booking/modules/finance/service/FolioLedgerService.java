@@ -33,7 +33,7 @@ public interface FolioLedgerService {
     /**
      * Ghi nhận bút toán Nợ (DEBIT) - Chi phí phát sinh trong kỳ lưu trú.
      */
-    FolioTransaction postDebit(
+    default FolioTransaction postDebit(
             Long folioId,
             String category,
             String sourceType,
@@ -47,6 +47,33 @@ public interface FolioLedgerService {
             BigDecimal vatRate,
             BigDecimal vatAmount,
             BigDecimal totalAmount
+    ) {
+        return postDebit(
+                folioId, category, sourceType, sourceId, description,
+                quantity, unitPrice, subtotal,
+                serviceFeeRate, serviceFeeAmount, vatRate, vatAmount, totalAmount,
+                null
+        );
+    }
+
+    /**
+     * Ghi nhận bút toán Nợ (DEBIT) kèm phương thức hạch toán (POST_TO_ROOM, CASH, ...).
+     */
+    FolioTransaction postDebit(
+            Long folioId,
+            String category,
+            String sourceType,
+            Long sourceId,
+            String description,
+            Integer quantity,
+            BigDecimal unitPrice,
+            BigDecimal subtotal,
+            BigDecimal serviceFeeRate,
+            BigDecimal serviceFeeAmount,
+            BigDecimal vatRate,
+            BigDecimal vatAmount,
+            BigDecimal totalAmount,
+            String paymentMethod
     );
 
     /**
@@ -125,5 +152,12 @@ public interface FolioLedgerService {
      * Lấy số dư nợ còn lại (Balance Due) của toàn bộ các Folio thuộc booking.
      */
     BigDecimal getRemainingBalanceByBookingId(Long bookingId);
+
+    /**
+     * Tổng tiền khách lẻ đã tự thanh toán trực tiếp vào Sub-Folio của phòng (loại trừ bút toán điều chuyển nội bộ sang Master Folio).
+     */
+    default BigDecimal getPersonalPaidAmountByBookingRoomId(Long bookingRoomId) {
+        return BigDecimal.ZERO;
+    }
 }
 

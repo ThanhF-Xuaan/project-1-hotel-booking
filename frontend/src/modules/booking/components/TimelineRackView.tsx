@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import Select from '../../../core/components/ui/Select';
 import {
   Building,
@@ -27,13 +28,60 @@ import {
   Eye,
   RefreshCw,
   AlertTriangle,
+  Check,
+  Lock,
+  Unlock,
+  Loader2,
 } from 'lucide-react';
 import type {
   BookingResponse,
   BookingRoomResponse,
   BookingDetailResponse,
 } from '../types/booking.types';
-import type { RoomInstanceDto } from '../../inventory/types/inventory.types';
+import type {
+  RackBatchSelectableStatus,
+  RoomInstanceDto,
+  RoomSlotBatchStatusRequest,
+  RoomSlotTimelineDto,
+} from '../../inventory/types/inventory.types';
+import roomInstanceService from '../../inventory/services/roomInstance.service';
+
+type RackExactStatus =
+  | 'READY'
+  | 'PAST_EMPTY'
+  | 'OCCUPIED'
+  | 'RESERVED'
+  | 'DIRTY'
+  | 'CLEANING'
+  | 'MAINTENANCE'
+  | 'BLOCKED';
+
+interface SelectedRackCell {
+  cellKey: string;
+  roomId: number;
+  roomNumber: string;
+  roomTypeName: string;
+  hotelId: number;
+  dateStr: string;
+  isToday: boolean;
+  exactStatus: RackBatchSelectableStatus;
+}
+
+const BATCH_STATUS_LABELS: Record<RackBatchSelectableStatus, string> = {
+  READY: 'Sẵn sàng',
+  DIRTY: 'Chờ dọn',
+  CLEANING: 'Đang dọn',
+  MAINTENANCE: 'Bảo trì',
+  BLOCKED: 'Khóa ảo',
+};
+
+const BATCH_STATUS_BADGE_CLASSES: Record<RackBatchSelectableStatus, string> = {
+  READY: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+  DIRTY: 'bg-purple-100 text-purple-900 border-purple-300',
+  CLEANING: 'bg-purple-100 text-purple-900 border-purple-300',
+  MAINTENANCE: 'bg-neutral-200 text-neutral-800 border-neutral-300',
+  BLOCKED: 'bg-yellow-100 text-yellow-900 border-yellow-300',
+};
 
 const ROOM_TYPE_PRIORITY: Record<string, number> = {
   STD: 1,
@@ -102,6 +150,7 @@ export interface TimelineRackViewProps {
     guestName?: string;
   }) => void;
   onUpdateRoomStatus?: (roomId: number, status: string) => Promise<void>;
+  onBatchUpdateRoomSlots?: (request: RoomSlotBatchStatusRequest) => Promise<void>;
   hotelList?: { id: number; name: string }[];
   selectedHotelId?: number;
   onSelectHotelId?: (id: number) => void;
@@ -119,6 +168,119 @@ const parseLocalDate = (str: string): Date => {
   return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
 };
 
+const DEFAULT_ROOM_TYPE_COL_WIDTH = 200;
+const MIN_ROOM_TYPE_COL_WIDTH = 120;
+const MAX_ROOM_TYPE_COL_WIDTH = 440;
+
+const DEFAULT_ROOM_NUMBER_COL_WIDTH = 80;
+const MIN_ROOM_NUMBER_COL_WIDTH = 64;
+const MAX_ROOM_NUMBER_COL_WIDTH = 200;
+
+const DEFAULT_DAY_COL_WIDTH = 100;
+const MIN_DAY_COL_WIDTH = 72;
+const MAX_DAY_COL_WIDTH = 360;
+
+const COL_WIDTHS_STORAGE_KEY = 'smartstay_timeline_col_widths_v1';
+
+interface TimelineColumnWidths {
+  roomType: number;
+  roomNumber: number;
+  days: Record<string, number>;
+}
+
+const clampWidth = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(value)));
+
+const loadSavedColumnWidths = (): TimelineColumnWidths => {
+  try {
+    const raw = window.localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+        roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+        days: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<TimelineColumnWidths>;
+    const days: Record<string, number> = {};
+    if (parsed.days && typeof parsed.days === 'object') {
+      Object.entries(parsed.days).forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          days[k] = clampWidth(v, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+        }
+      });
+    }
+    return {
+      roomType:
+        typeof parsed.roomType === 'number' && Number.isFinite(parsed.roomType)
+          ? clampWidth(parsed.roomType, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH)
+          : DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber:
+        typeof parsed.roomNumber === 'number' && Number.isFinite(parsed.roomNumber)
+          ? clampWidth(parsed.roomNumber, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH)
+          : DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days,
+    };
+  } catch {
+    return {
+      roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days: {},
+    };
+  }
+};
+
+const measureTextPx = (text: string, font = '700 12px sans-serif'): number => {
+  if (typeof document === 'undefined') return text.length * 8;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return text.length * 8;
+  ctx.font = font;
+  return ctx.measureText(text).width;
+};
+
+const getRoomDisplayGuestLabel = (
+  booking: BookingResponse,
+  bookingRoom: BookingRoomResponse
+): { cellLabel: string; tooltipDetail: string; stayingGuestNames: string[] } => {
+  const stayingGuestNames = (bookingRoom.bookingGuests || [])
+    .map((g) => g.fullName?.trim())
+    .filter((name): name is string => Boolean(name));
+
+  if (stayingGuestNames.length > 0) {
+    const primary = stayingGuestNames[0];
+    const extraCount = stayingGuestNames.length - 1;
+    const cellLabel = extraCount > 0 ? `${primary} (+${extraCount})` : primary;
+    const extraInfo = [
+      booking.companyName?.trim() ? `Đoàn: ${booking.companyName.trim()}` : '',
+      booking.guestName?.trim() ? `Người đặt: ${booking.guestName.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    return {
+      cellLabel,
+      tooltipDetail: `Khách ở: ${stayingGuestNames.join(', ')}${extraInfo ? ` (${extraInfo})` : ''}`,
+      stayingGuestNames,
+    };
+  }
+
+  if (booking.bookingType === 'GIT' && booking.companyName?.trim()) {
+    const company = booking.companyName.trim();
+    return {
+      cellLabel: company,
+      tooltipDetail: `Đoàn/Công ty: ${company}${booking.guestName?.trim() ? ` | Đại diện: ${booking.guestName.trim()}` : ''}`,
+      stayingGuestNames: [],
+    };
+  }
+
+  const fallback = booking.guestName?.trim() || '';
+  return {
+    cellLabel: fallback,
+    tooltipDetail: fallback || 'Chưa có thông tin khách',
+    stayingGuestNames: [],
+  };
+};
+
 export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   rooms,
   bookings,
@@ -134,6 +296,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   onOpenRoomNoShow,
   onOpenStayGuests,
   onUpdateRoomStatus,
+  onBatchUpdateRoomSlots,
   hotelList = [],
   selectedHotelId,
   onSelectHotelId,
@@ -157,10 +320,43 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   const [activeCellInfo, setActiveCellInfo] = useState<{
     room: RoomInstanceDto;
     dateStr: string;
+    isPast: boolean;
     booking?: BookingResponse;
     bookingRoom?: BookingRoomResponse;
     bookingDetail?: BookingDetailResponse;
-    statusType: 'READY' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED';
+    statusType:
+      | 'READY'
+      | 'PAST_EMPTY'
+      | 'OCCUPIED'
+      | 'RESERVED'
+      | 'CLEANING'
+      | 'MAINTENANCE'
+      | 'BLOCKED';
+  } | null>(null);
+  const [timelineSlots, setTimelineSlots] = useState<RoomSlotTimelineDto[]>([]);
+  const [slotsRefreshNonce, setSlotsRefreshNonce] = useState<number>(0);
+
+  // Multi-select (Ctrl+Click & Drag) & Batch Action Bar states
+  const [selectedCells, setSelectedCells] = useState<Record<string, SelectedRackCell>>({});
+  const [isDraggingSelection, setIsDraggingSelection] = useState<boolean>(false);
+  const [skippedDragCount, setSkippedDragCount] = useState<number>(0);
+  const [selectionWarning, setSelectionWarning] = useState<string | null>(null);
+  const [isBatchSubmitting, setIsBatchSubmitting] = useState<boolean>(false);
+  const [pendingBlockTarget, setPendingBlockTarget] = useState<'MAINTENANCE' | 'BLOCKED' | null>(null);
+  const [batchBlockReason, setBatchBlockReason] = useState<string>('');
+  const warningTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef<boolean>(false);
+  const dragSessionRef = useRef<{
+    pointerDown: boolean;
+    isDragging: boolean;
+    invalidDrag: boolean;
+    startRowIdx: number;
+    startColIdx: number;
+    startExactStatus: RackExactStatus;
+    startIsBatchSelectable: boolean;
+    anchorStatus: RackBatchSelectableStatus | null;
+    additive: boolean;
+    baseSnapshot: Record<string, SelectedRackCell>;
   } | null>(null);
 
   // UX Optimization States for Large-scale Room Counts
@@ -170,9 +366,34 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'OCCUPIED' | 'OUT_OF_SERVICE'>('ALL');
   const [density, setDensity] = useState<'STANDARD' | 'COMPACT'>('STANDARD');
 
+  // Excel-like column resizing states
+  const [colWidths, setColWidths] = useState<TimelineColumnWidths>(loadSavedColumnWidths);
+  const [resizingColKey, setResizingColKey] = useState<string | null>(null);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COL_WIDTHS_STORAGE_KEY, JSON.stringify(colWidths));
+    } catch {
+      // Ignore storage quota/privacy mode errors
+    }
+  }, [colWidths]);
+
+  useEffect(() => {
+    return () => {
+      cleanupResizeRef.current?.();
+    };
+  }, []);
+
   // Compute days in the selected date range
   const daysRange = useMemo(() => {
-    const days: { dateStr: string; dayName: string; dateDisplay: string; isToday: boolean }[] = [];
+    const days: {
+      dateStr: string;
+      dayName: string;
+      dateDisplay: string;
+      isToday: boolean;
+      isPast: boolean;
+    }[] = [];
     const start = parseLocalDate(startDateStr);
     const end = parseLocalDate(endDateStr);
     const todayStr = toLocalDateStr(new Date());
@@ -193,6 +414,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         dayName,
         dateDisplay,
         isToday: dateStr === todayStr,
+        isPast: dateStr < todayStr,
       });
 
       // Limit to 31 days max to prevent memory overload
@@ -201,6 +423,33 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
     return days;
   }, [startDateStr, endDateStr]);
+
+  // Fetch room_slots history & upcoming schedule for accurate timeline state (past stays, room swaps, blocks)
+  useEffect(() => {
+    const activeHotelId = selectedHotelId || hotelList[0]?.id;
+    if (!activeHotelId || daysRange.length === 0) return;
+
+    let cancelled = false;
+    const fromDate = daysRange[0].dateStr;
+    const toDate = daysRange[daysRange.length - 1].dateStr;
+
+    roomInstanceService
+      .getTimelineSlots(activeHotelId, fromDate, toDate)
+      .then((res) => {
+        if (!cancelled) {
+          setTimelineSlots(Array.isArray(res?.result) ? res.result : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTimelineSlots([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedHotelId, hotelList, daysRange, bookings, rooms, slotsRefreshNonce]);
 
   // Navigate date range by +/- days
   const handleShiftDays = (days: number) => {
@@ -264,16 +513,45 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       : rooms;
   }, [rooms, selectedHotelId, hotelList]);
 
+  // Map persisted room_slots by roomInstanceId_slotDate and track which room held each bookingRoomId on each date
+  const { slotMap, bookingRoomSlotRoomMap } = useMemo(() => {
+    const sMap = new Map<string, RoomSlotTimelineDto>();
+    const brRoomMap = new Map<string, number>();
+
+    timelineSlots.forEach((slot) => {
+      sMap.set(`${slot.roomInstanceId}_${slot.slotDate}`, slot);
+      if (slot.bookingRoomId) {
+        brRoomMap.set(`${slot.bookingRoomId}_${slot.slotDate}`, slot.roomInstanceId);
+      }
+    });
+
+    return { slotMap: sMap, bookingRoomSlotRoomMap: brRoomMap };
+  }, [timelineSlots]);
+
+  type ResolvedBookingContext = {
+    booking: BookingResponse;
+    bookingRoom: BookingRoomResponse;
+    bookingDetail: BookingDetailResponse;
+  };
+
+  // Lookup booking context by bookingRoom.id (includes checked-out stays for historical slot resolution)
+  const bookingRoomByIdMap = useMemo(() => {
+    const map = new Map<number, ResolvedBookingContext>();
+    bookings.forEach((b) => {
+      b.bookingDetails?.forEach((bd) => {
+        bd.bookingRooms?.forEach((br: BookingRoomResponse) => {
+          if (br.id) {
+            map.set(br.id, { booking: b, bookingRoom: br, bookingDetail: bd });
+          }
+        });
+      });
+    });
+    return map;
+  }, [bookings]);
+
   // Active bookings mapped by roomInstanceId and date
   const roomBookingMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        booking: BookingResponse;
-        bookingRoom: BookingRoomResponse;
-        bookingDetail: BookingDetailResponse;
-      }
-    >();
+    const map = new Map<string, ResolvedBookingContext>();
 
     bookings.forEach((b) => {
       if (b.status === 'CANCELLED' || b.status === 'NO_SHOW') return;
@@ -299,33 +577,259 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     return map;
   }, [bookings]);
 
-  // Mini KPI Occupancy Dashboard Calculations
+  // Unified single source of truth for cell status resolution across KPI, filters, occupancy rollup, and grid
+  const resolveCellState = useCallback(
+    (
+      room: RoomInstanceDto,
+      day: { dateStr: string; isToday: boolean; isPast: boolean }
+    ): {
+      statusType:
+        | 'READY'
+        | 'PAST_EMPTY'
+        | 'OCCUPIED'
+        | 'RESERVED'
+        | 'CLEANING'
+        | 'MAINTENANCE'
+        | 'BLOCKED';
+      exactStatus: RackExactStatus;
+      isBatchSelectable: boolean;
+      bookingInfo?: ResolvedBookingContext;
+      cellBgClass: string;
+      cellText: string;
+      cellTitle: string;
+      isOutOfService: boolean;
+      isBusyForOccupancy: boolean;
+    } => {
+      const cellKey = `${room.id}_${day.dateStr}`;
+      const slot = slotMap.get(cellKey);
+      const rawBookingInfo = roomBookingMap.get(cellKey);
+
+      // Ignore bookingInfo on this date if room_slots shows the bookingRoom was occupying another room (e.g. pre-swap history)
+      // or if the room already checked out when viewing today/future dates
+      const bookingInfo =
+        rawBookingInfo &&
+        (() => {
+          const slotOwnerRoomId = bookingRoomSlotRoomMap.get(
+            `${rawBookingInfo.bookingRoom.id}_${day.dateStr}`
+          );
+          if (slotOwnerRoomId && slotOwnerRoomId !== room.id) return undefined;
+          if (!day.isPast && rawBookingInfo.bookingRoom.status === 'CHECKED_OUT') return undefined;
+          return rawBookingInfo;
+        })();
+
+      // 1. Authoritative slot history / booking occupancy
+      if (slot?.status === 'OCCUPIED' || slot?.status === 'RESERVED') {
+        const matchedBooking =
+          (slot.bookingRoomId ? bookingRoomByIdMap.get(slot.bookingRoomId) : undefined) ??
+          bookingInfo;
+        const guestDisplay = matchedBooking
+          ? getRoomDisplayGuestLabel(matchedBooking.booking, matchedBooking.bookingRoom)
+          : undefined;
+
+        if (slot.status === 'OCCUPIED') {
+          const fallbackLabel = day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở';
+          return {
+            statusType: 'OCCUPIED',
+            exactStatus: 'OCCUPIED',
+            isBatchSelectable: false,
+            bookingInfo: matchedBooking,
+            cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
+            cellText: guestDisplay?.cellLabel || fallbackLabel,
+            cellTitle: guestDisplay?.tooltipDetail || fallbackLabel,
+            isOutOfService: false,
+            isBusyForOccupancy: true,
+          };
+        }
+
+        return {
+          statusType: 'RESERVED',
+          exactStatus: 'RESERVED',
+          isBatchSelectable: false,
+          bookingInfo: matchedBooking,
+          cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
+          cellText: guestDisplay?.cellLabel || 'ĐÃ ĐẶT',
+          cellTitle: guestDisplay?.tooltipDetail || 'Đã đặt trước',
+          isOutOfService: false,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 2. Fallback to booking context if slot has no explicit non-ready operational state
+      const slotOperational =
+        slot?.status === 'MAINTENANCE' ||
+        slot?.status === 'BLOCKED' ||
+        slot?.status === 'DIRTY' ||
+        slot?.status === 'CLEANING';
+
+      if (bookingInfo && !slotOperational) {
+        const guestDisplay = getRoomDisplayGuestLabel(
+          bookingInfo.booking,
+          bookingInfo.bookingRoom
+        );
+        const rStatus = bookingInfo.bookingRoom.status;
+        if (rStatus === 'CHECKED_IN' || (day.isPast && rStatus === 'CHECKED_OUT')) {
+          return {
+            statusType: 'OCCUPIED',
+            exactStatus: 'OCCUPIED',
+            isBatchSelectable: false,
+            bookingInfo,
+            cellBgClass: 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold',
+            cellText: guestDisplay.cellLabel || (day.isPast ? 'ĐÃ LƯU TRÚ' : 'ĐANG Ở'),
+            cellTitle: guestDisplay.tooltipDetail,
+            isOutOfService: false,
+            isBusyForOccupancy: true,
+          };
+        }
+
+        return {
+          statusType: 'RESERVED',
+          exactStatus: 'RESERVED',
+          isBatchSelectable: false,
+          bookingInfo,
+          cellBgClass: 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold',
+          cellText: guestDisplay.cellLabel || 'ĐÃ ĐẶT',
+          cellTitle: guestDisplay.tooltipDetail,
+          isOutOfService: false,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 3. Explicit slot operational state (historical, today, or future maintenance/blocks)
+      if (slot?.status === 'DIRTY' || slot?.status === 'CLEANING') {
+        const text = slot.status === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
+        return {
+          statusType: 'CLEANING',
+          exactStatus: slot.status === 'DIRTY' ? 'DIRTY' : 'CLEANING',
+          isBatchSelectable: !day.isPast,
+          cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
+          cellText: text,
+          cellTitle: text,
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+      if (slot?.status === 'MAINTENANCE') {
+        return {
+          statusType: 'MAINTENANCE',
+          exactStatus: 'MAINTENANCE',
+          isBatchSelectable: !day.isPast,
+          cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
+          cellText: 'BẢO TRÌ',
+          cellTitle: 'Bảo trì',
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+      if (slot?.status === 'BLOCKED') {
+        return {
+          statusType: 'BLOCKED',
+          exactStatus: 'BLOCKED',
+          isBatchSelectable: !day.isPast,
+          cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
+          cellText: 'KHÓA ẢO',
+          cellTitle: 'Khóa ảo',
+          isOutOfService: true,
+          isBusyForOccupancy: true,
+        };
+      }
+
+      // 4. For TODAY only, reflect physical room.currentStatus if no explicit slot state overrode it
+      if (day.isToday) {
+        if (room.currentStatus === 'CLEANING' || room.currentStatus === 'DIRTY') {
+          const text = room.currentStatus === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
+          return {
+            statusType: 'CLEANING',
+            exactStatus: room.currentStatus === 'DIRTY' ? 'DIRTY' : 'CLEANING',
+            isBatchSelectable: true,
+            cellBgClass: 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold',
+            cellText: text,
+            cellTitle: text,
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+        if (room.currentStatus === 'MAINTENANCE') {
+          return {
+            statusType: 'MAINTENANCE',
+            exactStatus: 'MAINTENANCE',
+            isBatchSelectable: true,
+            cellBgClass: 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold',
+            cellText: 'BẢO TRÌ',
+            cellTitle: 'Bảo trì',
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+        if (
+          (room.currentStatus as string) === 'BLOCKED' ||
+          (room.currentStatus as string) === 'OUT_OF_SERVICE'
+        ) {
+          return {
+            statusType: 'BLOCKED',
+            exactStatus: 'BLOCKED',
+            isBatchSelectable: true,
+            cellBgClass: 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold',
+            cellText: 'KHÓA ẢO',
+            cellTitle: 'Khóa ảo',
+            isOutOfService: true,
+            isBusyForOccupancy: true,
+          };
+        }
+      }
+
+      // 5. Empty historical vs sellable today/future
+      if (day.isPast) {
+        return {
+          statusType: 'PAST_EMPTY',
+          exactStatus: 'PAST_EMPTY',
+          isBatchSelectable: false,
+          cellBgClass: 'bg-neutral-100/80 text-neutral-400 hover:bg-neutral-200/70 font-medium',
+          cellText: 'TRỐNG',
+          cellTitle: 'Ngày đã qua - Phòng trống',
+          isOutOfService: false,
+          isBusyForOccupancy: false,
+        };
+      }
+
+      return {
+        statusType: 'READY',
+        exactStatus: 'READY',
+        isBatchSelectable: true,
+        cellBgClass: 'bg-white text-neutral-700 hover:bg-neutral-100',
+        cellText: 'SẴN SÀNG',
+        cellTitle: 'Sẵn sàng đón khách',
+        isOutOfService: false,
+        isBusyForOccupancy: false,
+      };
+    },
+    [slotMap, roomBookingMap, bookingRoomSlotRoomMap, bookingRoomByIdMap]
+  );
+
+  // Mini KPI Occupancy Dashboard Calculations (prefers today if visible, else first column)
   const kpiStats = useMemo(() => {
     const totalRooms = currentHotelRooms.length;
     if (totalRooms === 0) {
       return { total: 0, available: 0, occupied: 0, reserved: 0, outOfService: 0, rate: 0 };
     }
 
-    const targetDateStr = daysRange[0]?.dateStr || toLocalDateStr(new Date());
+    const targetDay =
+      daysRange.find((d) => d.isToday) ||
+      daysRange[0] || {
+        dateStr: toLocalDateStr(new Date()),
+        isToday: true,
+        isPast: false,
+      };
     let occupiedCount = 0;
     let reservedCount = 0;
     let outOfServiceCount = 0;
 
     currentHotelRooms.forEach((r) => {
-      const cellKey = `${r.id}_${targetDateStr}`;
-      const bookingInfo = roomBookingMap.get(cellKey);
-      if (bookingInfo) {
-        if (bookingInfo.bookingRoom.status === 'CHECKED_IN') {
-          occupiedCount++;
-        } else {
-          reservedCount++;
-        }
-      } else if (
-        r.currentStatus === 'MAINTENANCE' ||
-        (r.currentStatus as string) === 'BLOCKED' ||
-        r.currentStatus === 'CLEANING' ||
-        r.currentStatus === 'DIRTY'
-      ) {
+      const resolved = resolveCellState(r, targetDay);
+      if (resolved.statusType === 'OCCUPIED') {
+        occupiedCount++;
+      } else if (resolved.statusType === 'RESERVED') {
+        reservedCount++;
+      } else if (resolved.isOutOfService) {
         outOfServiceCount++;
       }
     });
@@ -341,7 +845,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       outOfService: outOfServiceCount,
       rate: occupancyRate,
     };
-  }, [currentHotelRooms, daysRange, roomBookingMap]);
+  }, [currentHotelRooms, daysRange, resolveCellState]);
 
   // Room type filter options
   const roomTypeOptions = useMemo(() => {
@@ -374,8 +878,16 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         const matchType = typeName.toLowerCase().includes(query);
         let matchGuest = false;
         for (const day of daysRange) {
-          const bookingInfo = roomBookingMap.get(`${room.id}_${day.dateStr}`);
-          if (bookingInfo?.booking?.guestName?.toLowerCase().includes(query)) {
+          const resolved = resolveCellState(room, day);
+          const bookingInfo = resolved.bookingInfo;
+          if (!bookingInfo) continue;
+          const matchesBooker = bookingInfo.booking.guestName?.toLowerCase().includes(query);
+          const matchesCompany = bookingInfo.booking.companyName?.toLowerCase().includes(query);
+          const matchesBookingNumber = bookingInfo.booking.bookingNumber?.toLowerCase().includes(query);
+          const matchesStayGuest = bookingInfo.bookingRoom.bookingGuests?.some((g) =>
+            g.fullName?.toLowerCase().includes(query)
+          );
+          if (matchesBooker || matchesCompany || matchesBookingNumber || matchesStayGuest) {
             matchGuest = true;
             break;
           }
@@ -389,7 +901,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       if (statusFilter !== 'ALL') {
         let hasOccupied = false;
         let hasAvailable = false;
-        const isOutOfService =
+        let isOutOfService =
           room.currentStatus === 'MAINTENANCE' ||
           room.currentStatus === 'CLEANING' ||
           room.currentStatus === 'DIRTY' ||
@@ -397,10 +909,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           (room.currentStatus as string) === 'OUT_OF_SERVICE';
 
         for (const day of daysRange) {
-          const cellKey = `${room.id}_${day.dateStr}`;
-          if (roomBookingMap.has(cellKey)) {
+          const resolved = resolveCellState(room, day);
+          if (resolved.statusType === 'OCCUPIED' || resolved.statusType === 'RESERVED') {
             hasOccupied = true;
-          } else {
+          } else if (resolved.isOutOfService) {
+            isOutOfService = true;
+          } else if (resolved.statusType === 'READY') {
             hasAvailable = true;
           }
         }
@@ -447,7 +961,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
       return typeA.localeCompare(typeB);
     });
-  }, [currentHotelRooms, selectedRoomTypeFilter, searchQuery, statusFilter, daysRange, roomBookingMap]);
+  }, [currentHotelRooms, selectedRoomTypeFilter, searchQuery, statusFilter, daysRange, resolveCellState]);
 
   // Dynamic Occupancy Rollup per Room Type per Date
   const groupOccupancy = useMemo(() => {
@@ -460,17 +974,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       daysRange.forEach((day) => {
         let busy = 0;
         gRooms.forEach((r) => {
-          const cellKey = `${r.id}_${day.dateStr}`;
-          if (roomBookingMap.has(cellKey)) {
-            busy++;
-          } else if (
-            day.isToday &&
-            (r.currentStatus === 'MAINTENANCE' ||
-              r.currentStatus === 'CLEANING' ||
-              r.currentStatus === 'DIRTY' ||
-              (r.currentStatus as string) === 'BLOCKED' ||
-              (r.currentStatus as string) === 'OUT_OF_SERVICE')
-          ) {
+          if (resolveCellState(r, day).isBusyForOccupancy) {
             busy++;
           }
         });
@@ -481,7 +985,333 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     });
 
     return map;
-  }, [filteredRoomGroups, daysRange, roomBookingMap]);
+  }, [filteredRoomGroups, daysRange, resolveCellState]);
+
+  // Visible physical rows ordered top-to-bottom for rectangle marquee drag selection
+  const visibleRoomsOrdered = useMemo(() => {
+    const list: { room: RoomInstanceDto; roomTypeName: string }[] = [];
+    filteredRoomGroups.forEach(([roomTypeName, groupRooms]) => {
+      const isCollapsed = !searchQuery.trim() && collapsedGroups.has(roomTypeName);
+      if (!isCollapsed) {
+        groupRooms.forEach((room) => list.push({ room, roomTypeName }));
+      }
+    });
+    return list;
+  }, [filteredRoomGroups, collapsedGroups, searchQuery]);
+
+  const rowIdxByRoomId = useMemo(() => {
+    const map = new Map<number, number>();
+    visibleRoomsOrdered.forEach(({ room }, idx) => map.set(room.id, idx));
+    return map;
+  }, [visibleRoomsOrdered]);
+
+  const selectedCellList = useMemo(() => {
+    const activeHotelId = selectedHotelId || hotelList[0]?.id;
+    const all = Object.values(selectedCells);
+    return activeHotelId ? all.filter((c) => c.hotelId === activeHotelId) : all;
+  }, [selectedCells, selectedHotelId, hotelList]);
+
+  const selectionStatus: RackBatchSelectableStatus | null = useMemo(() => {
+    if (selectedCellList.length === 0) return null;
+    return selectedCellList[0].exactStatus;
+  }, [selectedCellList]);
+
+  const selectionStats = useMemo(() => {
+    const count = selectedCellList.length;
+    if (count === 0) {
+      return {
+        count: 0,
+        uniqueRoomsCount: 0,
+        minDateStr: '',
+        maxDateStr: '',
+        allToday: false,
+      };
+    }
+    const roomIds = new Set<number>();
+    let minDateStr = selectedCellList[0].dateStr;
+    let maxDateStr = selectedCellList[0].dateStr;
+    let allToday = true;
+
+    selectedCellList.forEach((cell) => {
+      roomIds.add(cell.roomId);
+      if (cell.dateStr < minDateStr) minDateStr = cell.dateStr;
+      if (cell.dateStr > maxDateStr) maxDateStr = cell.dateStr;
+      if (!cell.isToday) allToday = false;
+    });
+
+    return {
+      count,
+      uniqueRoomsCount: roomIds.size,
+      minDateStr,
+      maxDateStr,
+      allToday,
+    };
+  }, [selectedCellList]);
+
+  const showSelectionWarning = useCallback((message: string) => {
+    setSelectionWarning(message);
+    if (warningTimerRef.current !== null) {
+      window.clearTimeout(warningTimerRef.current);
+    }
+    warningTimerRef.current = window.setTimeout(() => {
+      setSelectionWarning(null);
+      warningTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedCells({});
+    setSkippedDragCount(0);
+    setPendingBlockTarget(null);
+    setBatchBlockReason('');
+  }, []);
+
+  // Escape key & global mouseup for marquee drag selection
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedCellList.length > 0 && !isBatchSubmitting) {
+        clearSelection();
+      }
+    };
+    const handleWindowMouseUp = () => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+      if (session.isDragging || session.invalidDrag) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 0);
+      }
+      dragSessionRef.current = null;
+      setIsDraggingSelection(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [selectedCellList.length, isBatchSubmitting, clearSelection]);
+
+  useEffect(() => {
+    return () => {
+      if (warningTimerRef.current !== null) {
+        window.clearTimeout(warningTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCellMouseDown = (
+    e: React.MouseEvent<HTMLTableCellElement>,
+    resolved: ReturnType<typeof resolveCellState>,
+    rowIdx: number,
+    colIdx: number
+  ) => {
+    if (e.button !== 0 || rowIdx < 0 || colIdx < 0 || isBatchSubmitting) return;
+    const additive = e.ctrlKey || e.metaKey;
+    const anchorStatus: RackBatchSelectableStatus | null =
+      additive && selectionStatus
+        ? selectionStatus
+        : resolved.isBatchSelectable
+        ? (resolved.exactStatus as RackBatchSelectableStatus)
+        : null;
+
+    dragSessionRef.current = {
+      pointerDown: true,
+      isDragging: false,
+      invalidDrag: false,
+      startRowIdx: rowIdx,
+      startColIdx: colIdx,
+      startExactStatus: resolved.exactStatus,
+      startIsBatchSelectable: resolved.isBatchSelectable,
+      anchorStatus,
+      additive,
+      baseSnapshot: { ...selectedCells },
+    };
+  };
+
+  const handleCellMouseEnter = (rowIdx: number, colIdx: number) => {
+    const session = dragSessionRef.current;
+    if (!session || !session.pointerDown || session.invalidDrag || rowIdx < 0 || colIdx < 0) {
+      return;
+    }
+
+    if (
+      !session.isDragging &&
+      rowIdx === session.startRowIdx &&
+      colIdx === session.startColIdx
+    ) {
+      return;
+    }
+
+    if (!session.isDragging) {
+      if (!session.startIsBatchSelectable || !session.anchorStatus) {
+        session.invalidDrag = true;
+        suppressNextClickRef.current = true;
+        showSelectionWarning('Không thể kéo chọn các ô Đang ở, Đã đặt hoặc ngày đã qua.');
+        return;
+      }
+      if (
+        session.additive &&
+        selectionStatus &&
+        selectionStatus !== session.startExactStatus
+      ) {
+        session.invalidDrag = true;
+        suppressNextClickRef.current = true;
+        showSelectionWarning(
+          `Chỉ có thể chọn thêm các ô cùng trạng thái "${BATCH_STATUS_LABELS[selectionStatus]}".`
+        );
+        return;
+      }
+      session.isDragging = true;
+      suppressNextClickRef.current = true;
+      setIsDraggingSelection(true);
+      setPendingBlockTarget(null);
+    }
+
+    const minRow = Math.min(session.startRowIdx, rowIdx);
+    const maxRow = Math.max(session.startRowIdx, rowIdx);
+    const minCol = Math.min(session.startColIdx, colIdx);
+    const maxCol = Math.max(session.startColIdx, colIdx);
+    const anchor = session.anchorStatus!;
+
+    const nextMap: Record<string, SelectedRackCell> = session.additive
+      ? { ...session.baseSnapshot }
+      : {};
+    let skipped = 0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      const rowEntry = visibleRoomsOrdered[r];
+      if (!rowEntry) continue;
+      const { room, roomTypeName } = rowEntry;
+
+      for (let c = minCol; c <= maxCol; c++) {
+        const day = daysRange[c];
+        if (!day) continue;
+        const cellResolved = resolveCellState(room, day);
+        if (cellResolved.isBatchSelectable && cellResolved.exactStatus === anchor) {
+          const cellKey = `${room.id}_${day.dateStr}`;
+          nextMap[cellKey] = {
+            cellKey,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            roomTypeName,
+            hotelId: selectedHotelId || room.hotelId || hotelList[0]?.id || 1,
+            dateStr: day.dateStr,
+            isToday: day.isToday,
+            exactStatus: anchor,
+          };
+        } else {
+          skipped++;
+        }
+      }
+    }
+
+    setSelectedCells(nextMap);
+    setSkippedDragCount(skipped);
+  };
+
+  const handleCellClick = (
+    e: React.MouseEvent<HTMLTableCellElement>,
+    room: RoomInstanceDto,
+    roomTypeName: string,
+    day: { dateStr: string; isToday: boolean; isPast: boolean },
+    resolved: ReturnType<typeof resolveCellState>
+  ) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      if (!resolved.isBatchSelectable) {
+        showSelectionWarning(
+          `Ô phòng ${room.roomNumber} (${day.dateStr}) đang ở trạng thái "${resolved.cellText}" không hỗ trợ chọn hàng loạt.`
+        );
+        return;
+      }
+
+      const cellExact = resolved.exactStatus as RackBatchSelectableStatus;
+      if (selectionStatus && selectionStatus !== cellExact) {
+        showSelectionWarning(
+          `Chỉ có thể chọn các ô cùng trạng thái "${BATCH_STATUS_LABELS[selectionStatus]}" (ô vừa bấm là "${BATCH_STATUS_LABELS[cellExact]}").`
+        );
+        return;
+      }
+
+      const cellKey = `${room.id}_${day.dateStr}`;
+      setSkippedDragCount(0);
+      setPendingBlockTarget(null);
+      setSelectedCells((prev) => {
+        const next = { ...prev };
+        if (next[cellKey]) {
+          delete next[cellKey];
+        } else {
+          next[cellKey] = {
+            cellKey,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            roomTypeName,
+            hotelId: selectedHotelId || room.hotelId || hotelList[0]?.id || 1,
+            dateStr: day.dateStr,
+            isToday: day.isToday,
+            exactStatus: cellExact,
+          };
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (selectedCellList.length > 0) {
+      clearSelection();
+    }
+
+    setActiveCellInfo({
+      room,
+      dateStr: day.dateStr,
+      isPast: day.isPast,
+      booking: resolved.bookingInfo?.booking,
+      bookingRoom: resolved.bookingInfo?.bookingRoom,
+      bookingDetail: resolved.bookingInfo?.bookingDetail,
+      statusType: resolved.statusType,
+    });
+  };
+
+  const executeBatchStatusUpdate = async (
+    targetStatus: RackBatchSelectableStatus,
+    reason?: string
+  ) => {
+    if (selectedCellList.length === 0 || isBatchSubmitting) return;
+    const hotelId =
+      selectedHotelId || selectedCellList[0].hotelId || hotelList[0]?.id || 1;
+
+    setIsBatchSubmitting(true);
+    try {
+      const payload: RoomSlotBatchStatusRequest = {
+        hotelId,
+        targetStatus,
+        cells: selectedCellList.map((cell) => ({
+          roomInstanceId: cell.roomId,
+          slotDate: cell.dateStr,
+        })),
+        reason: reason?.trim() ? reason.trim() : undefined,
+      };
+      if (onBatchUpdateRoomSlots) {
+        await onBatchUpdateRoomSlots(payload);
+      } else {
+        await roomInstanceService.batchUpdateSlotStatus(payload);
+        onRefresh();
+      }
+      setSlotsRefreshNonce((n) => n + 1);
+      clearSelection();
+    } catch {
+      // Giữ nguyên vùng chọn để người dùng điều chỉnh nếu có phòng bị xung đột
+    } finally {
+      setIsBatchSubmitting(false);
+    }
+  };
 
   // Accordion toggle handlers
   const toggleGroupCollapse = (roomTypeName: string) => {
@@ -508,6 +1338,161 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
     allGroupsCount > 0 && (!searchQuery.trim() ? collapsedGroups.size === 0 : true);
   const isAllCollapsed =
     allGroupsCount > 0 && !searchQuery.trim() && collapsedGroups.size >= allGroupsCount;
+
+  const getDayColWidth = useCallback(
+    (dateStr: string) => colWidths.days[dateStr] ?? DEFAULT_DAY_COL_WIDTH,
+    [colWidths.days]
+  );
+
+  const totalTableWidth = useMemo(() => {
+    const daysTotal = daysRange.reduce((sum, d) => sum + getDayColWidth(d.dateStr), 0);
+    return colWidths.roomType + colWidths.roomNumber + daysTotal;
+  }, [colWidths.roomType, colWidths.roomNumber, daysRange, getDayColWidth]);
+
+  const hasCustomColWidths =
+    colWidths.roomType !== DEFAULT_ROOM_TYPE_COL_WIDTH ||
+    colWidths.roomNumber !== DEFAULT_ROOM_NUMBER_COL_WIDTH ||
+    Object.keys(colWidths.days).length > 0;
+
+  const handleResetColumnWidths = useCallback(() => {
+    setColWidths({
+      roomType: DEFAULT_ROOM_TYPE_COL_WIDTH,
+      roomNumber: DEFAULT_ROOM_NUMBER_COL_WIDTH,
+      days: {},
+    });
+  }, []);
+
+  const renderColumnResizeHandle = (colKey: string, currentWidth: number) => (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      title="Kéo để chỉnh độ rộng cột (Nhấp đúp để tự căn vừa chữ)"
+      onMouseDown={(e) => handleStartColumnResize(colKey, currentWidth, e)}
+      onDoubleClick={(e) => handleAutoFitColumn(colKey, e)}
+      className={`absolute top-0 -right-1 bottom-0 w-2.5 cursor-col-resize z-50 flex items-center justify-center ${
+        resizingColKey === colKey
+          ? 'opacity-100'
+          : 'opacity-0 group-hover/col:opacity-100 hover:opacity-100'
+      }`}
+    >
+      <span
+        className={`w-[2px] h-full ${
+          resizingColKey === colKey ? 'bg-red-500' : 'bg-red-400/80'
+        }`}
+      />
+    </span>
+  );
+
+  const handleStartColumnResize = useCallback(
+    (colKey: string, startWidth: number, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      cleanupResizeRef.current?.();
+
+      const startX = e.clientX;
+      setResizingColKey(colKey);
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const delta = moveEvent.clientX - startX;
+        const rawNext = startWidth + delta;
+
+        if (colKey === 'roomType') {
+          const next = clampWidth(rawNext, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH);
+          setColWidths((prev) => ({ ...prev, roomType: next }));
+        } else if (colKey === 'roomNumber') {
+          const next = clampWidth(rawNext, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH);
+          setColWidths((prev) => ({ ...prev, roomNumber: next }));
+        } else {
+          const next = clampWidth(rawNext, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+          setColWidths((prev) => ({
+            ...prev,
+            days: { ...prev.days, [colKey]: next },
+          }));
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', cleanup);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        setResizingColKey(null);
+        cleanupResizeRef.current = null;
+      };
+
+      cleanupResizeRef.current = cleanup;
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', cleanup);
+    },
+    []
+  );
+
+  const handleAutoFitColumn = useCallback(
+    (colKey: string, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (colKey === 'roomType') {
+        let maxTextWidth = measureTextPx('LOẠI PHÒNG', '900 12px sans-serif') + 24;
+        filteredRoomGroups.forEach(([typeName, gRooms]) => {
+          const groupHeaderW =
+            measureTextPx(typeName.toUpperCase(), '900 12px sans-serif') +
+            measureTextPx(`${gRooms.length} phòng`, '700 10px sans-serif') +
+            44 -
+            colWidths.roomNumber;
+          const rowTextW = measureTextPx(typeName, '500 11px sans-serif') + 48;
+          maxTextWidth = Math.max(maxTextWidth, groupHeaderW, rowTextW);
+        });
+        const next = clampWidth(maxTextWidth, MIN_ROOM_TYPE_COL_WIDTH, MAX_ROOM_TYPE_COL_WIDTH);
+        setColWidths((prev) => ({ ...prev, roomType: next }));
+        return;
+      }
+
+      if (colKey === 'roomNumber') {
+        let maxTextWidth = measureTextPx('PHÒNG', '900 12px sans-serif') + 24;
+        filteredRoomGroups.forEach(([, gRooms]) => {
+          gRooms.forEach((r) => {
+            maxTextWidth = Math.max(maxTextWidth, measureTextPx(r.roomNumber, '900 12px sans-serif') + 24);
+          });
+        });
+        const next = clampWidth(maxTextWidth, MIN_ROOM_NUMBER_COL_WIDTH, MAX_ROOM_NUMBER_COL_WIDTH);
+        setColWidths((prev) => ({ ...prev, roomNumber: next }));
+        return;
+      }
+
+      const targetDay = daysRange.find((d) => d.dateStr === colKey);
+      let maxTextWidth = measureTextPx(targetDay?.dateDisplay || '00/00', '900 12px sans-serif') + 24;
+      filteredRoomGroups.forEach(([typeName, gRooms]) => {
+        const stats = groupOccupancy.get(typeName)?.get(colKey);
+        if (stats) {
+          const rollupText =
+            stats.available === 0
+              ? `Hết (0/${stats.total})`
+              : `${stats.available}/${stats.total} trống`;
+          maxTextWidth = Math.max(maxTextWidth, measureTextPx(rollupText, '700 10px sans-serif') + 22);
+        }
+        gRooms.forEach((r) => {
+          if (!targetDay) return;
+          const resolved = resolveCellState(r, targetDay);
+          if (resolved.cellText) {
+            maxTextWidth = Math.max(
+              maxTextWidth,
+              measureTextPx(resolved.cellText.toUpperCase(), '700 11px sans-serif') + 24
+            );
+          }
+        });
+      });
+      const next = clampWidth(maxTextWidth, MIN_DAY_COL_WIDTH, MAX_DAY_COL_WIDTH);
+      setColWidths((prev) => ({
+        ...prev,
+        days: { ...prev.days, [colKey]: next },
+      }));
+    },
+    [colWidths.roomNumber, daysRange, filteredRoomGroups, groupOccupancy, resolveCellState]
+  );
 
   // Row and cell styling according to Density
   const isCompact = density === 'COMPACT';
@@ -805,6 +1790,17 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
               </button>
             </div>
 
+            {hasCustomColWidths && (
+              <button
+                type="button"
+                onClick={handleResetColumnWidths}
+                className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 hover:text-red-600 transition-all cursor-pointer shadow-2xs"
+                title="Đặt lại độ rộng các cột về mặc định (Mẹo: kéo viền cột hoặc nhấp đúp để tự căn vừa chữ như Excel)"
+              >
+                ↺ Đặt lại cột
+              </button>
+            )}
+
             {/* Auto-Refresh Control */}
             <div className="inline-flex items-center gap-1.5 pl-2 border-l border-neutral-200">
               <div className="inline-flex rounded-lg p-0.5 bg-neutral-100 border border-neutral-200 text-[11px] font-semibold">
@@ -986,41 +1982,101 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
         </div>
       </div>
 
+      {/* 2.5 Multi-Select Hint & Selection Feedback Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-neutral-200 bg-neutral-50/90 text-xs">
+        <div className="flex items-center gap-2 text-neutral-600">
+          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-neutral-900 text-white text-[10px] font-bold uppercase tracking-wide whitespace-nowrap">
+            Chọn nhanh
+          </span>
+          <span>
+            Giữ <kbd className="px-1.5 py-0.5 bg-white border border-neutral-300 rounded text-[11px] font-bold text-neutral-800">Ctrl</kbd> + Click hoặc <strong>nhấn giữ &amp; kéo</strong> để chọn nhiều ô cùng trạng thái và cập nhật hàng loạt.
+          </span>
+        </div>
+        {selectionWarning ? (
+          <div className="flex items-center gap-1.5 text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>{selectionWarning}</span>
+          </div>
+        ) : selectionStats.count > 0 && selectionStatus ? (
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-red-600">
+              Đang chọn {selectionStats.count} ô ({BATCH_STATUS_LABELS[selectionStatus]})
+            </span>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-100 cursor-pointer whitespace-nowrap"
+            >
+              Bỏ chọn (Esc)
+            </button>
+          </div>
+        ) : null}
+      </div>
+
       {/* 3. Timeline Matrix Grid with Collapsible Groups & Occupancy Rollup */}
-      <div className="bg-white border border-neutral-300 rounded-xl shadow-xs overflow-hidden isolate">
+      <div
+        className={`bg-white border border-neutral-300 rounded-xl shadow-xs overflow-hidden isolate ${
+          isDraggingSelection ? 'select-none cursor-crosshair' : ''
+        }`}
+      >
         <div className="overflow-x-auto max-h-[640px] scrollbar-thin">
-          <table className="w-full border-separate border-spacing-0 text-left bg-white">
+          <table
+            className="border-separate border-spacing-0 text-left bg-white"
+            style={{ width: `${totalTableWidth}px`, tableLayout: 'fixed' }}
+          >
             {/* Table Header: Solid Black matching Brand Standards */}
             <thead className="sticky top-0 z-30 bg-neutral-900 text-white">
               <tr className="bg-neutral-900">
                 <th
                   scope="col"
-                  className="sticky top-0 left-0 z-40 w-[200px] min-w-[200px] max-w-[200px] p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-l border-neutral-700 whitespace-nowrap"
+                  style={{
+                    width: `${colWidths.roomType}px`,
+                    minWidth: `${colWidths.roomType}px`,
+                    maxWidth: `${colWidths.roomType}px`,
+                  }}
+                  className="sticky top-0 left-0 z-40 p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-l border-neutral-700 whitespace-nowrap group/col"
                 >
-                  LOẠI PHÒNG
+                  <span className="block truncate">LOẠI PHÒNG</span>
+                  {renderColumnResizeHandle('roomType', colWidths.roomType)}
                 </th>
                 <th
                   scope="col"
-                  className="sticky top-0 left-[200px] z-40 w-[80px] min-w-[80px] max-w-[80px] p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap"
+                  style={{
+                    left: `${colWidths.roomType}px`,
+                    width: `${colWidths.roomNumber}px`,
+                    minWidth: `${colWidths.roomNumber}px`,
+                    maxWidth: `${colWidths.roomNumber}px`,
+                  }}
+                  className="sticky top-0 z-40 p-3 text-center text-xs font-black uppercase tracking-wider bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap group/col"
                 >
-                  PHÒNG
+                  <span className="block truncate">PHÒNG</span>
+                  {renderColumnResizeHandle('roomNumber', colWidths.roomNumber)}
                 </th>
-                {daysRange.map((day) => (
-                  <th
-                    key={day.dateStr}
-                    scope="col"
-                    className={`sticky top-0 z-30 w-[100px] min-w-[100px] max-w-[100px] p-2 text-center bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap ${
-                      day.isToday ? 'bg-neutral-800 ring-1 ring-red-500/50' : ''
-                    }`}
-                  >
-                    <div className="text-[11px] font-bold text-neutral-300 uppercase">
-                      {day.dayName}
-                    </div>
-                    <div className="text-xs font-black tracking-tight text-white mt-0.5">
-                      {day.dateDisplay}
-                    </div>
-                  </th>
-                ))}
+                {daysRange.map((day) => {
+                  const dayWidth = getDayColWidth(day.dateStr);
+                  return (
+                    <th
+                      key={day.dateStr}
+                      scope="col"
+                      style={{
+                        width: `${dayWidth}px`,
+                        minWidth: `${dayWidth}px`,
+                        maxWidth: `${dayWidth}px`,
+                      }}
+                      className={`sticky top-0 z-30 p-2 text-center bg-neutral-900 text-white border-t border-b border-r border-neutral-700 whitespace-nowrap group/col ${
+                        day.isToday ? 'bg-neutral-800 ring-1 ring-red-500/50' : ''
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold text-neutral-300 uppercase truncate">
+                        {day.dayName}
+                      </div>
+                      <div className="text-xs font-black tracking-tight text-white mt-0.5 truncate">
+                        {day.dateDisplay}
+                      </div>
+                      {renderColumnResizeHandle(day.dateStr, dayWidth)}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
 
@@ -1049,7 +2105,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                         <td
                           colSpan={2}
                           onClick={() => toggleGroupCollapse(roomTypeName)}
-                          className="sticky left-0 z-25 w-[280px] min-w-[280px] max-w-[280px] px-3.5 py-2 font-black text-xs uppercase bg-neutral-100 hover:bg-neutral-200 text-neutral-900 border-b border-r border-l border-neutral-300 cursor-pointer select-none transition-colors"
+                          style={{
+                            width: `${colWidths.roomType + colWidths.roomNumber}px`,
+                            minWidth: `${colWidths.roomType + colWidths.roomNumber}px`,
+                            maxWidth: `${colWidths.roomType + colWidths.roomNumber}px`,
+                          }}
+                          className="sticky left-0 z-25 px-3.5 py-2 font-black text-xs uppercase bg-neutral-100 hover:bg-neutral-200 text-neutral-900 border-b border-r border-l border-neutral-300 cursor-pointer select-none transition-colors"
                         >
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2 min-w-0">
@@ -1070,6 +2131,7 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
 
                         {/* Rollup Summary Cells across all date columns */}
                         {daysRange.map((day) => {
+                          const dayWidth = getDayColWidth(day.dateStr);
                           const stats = groupOccupancy.get(roomTypeName)?.get(day.dateStr) || {
                             total: groupRooms.length,
                             busy: 0,
@@ -1082,7 +2144,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                             <td
                               key={day.dateStr}
                               onClick={() => toggleGroupCollapse(roomTypeName)}
-                              className="w-[100px] min-w-[100px] max-w-[100px] h-9 px-1 border-b border-r border-neutral-300 text-center cursor-pointer select-none bg-neutral-50 hover:bg-neutral-100 transition-colors"
+                              style={{
+                                width: `${dayWidth}px`,
+                                minWidth: `${dayWidth}px`,
+                                maxWidth: `${dayWidth}px`,
+                              }}
+                              className="h-9 px-1 border-b border-r border-neutral-300 text-center cursor-pointer select-none bg-neutral-50 hover:bg-neutral-100 transition-colors"
                               title={`${roomTypeName} ngày ${day.dateDisplay}: Trống ${stats.available}/${stats.total} phòng (Bấm để ${isCollapsed ? 'mở rộng' : 'thu gọn'})`}
                             >
                               <span
@@ -1113,7 +2180,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                             >
                               {/* Col 1: Room Type (Subtle tree branch indicator) */}
                               <td
-                                className="sticky left-0 z-20 w-[200px] min-w-[200px] max-w-[200px] p-2 pl-6 font-medium text-neutral-500 text-[11px] bg-white border-b border-r border-l border-neutral-200 truncate"
+                                style={{
+                                  width: `${colWidths.roomType}px`,
+                                  minWidth: `${colWidths.roomType}px`,
+                                  maxWidth: `${colWidths.roomType}px`,
+                                }}
+                                className="sticky left-0 z-20 p-2 pl-6 font-medium text-neutral-500 text-[11px] bg-white border-b border-r border-l border-neutral-200 truncate"
                                 title={roomTypeName}
                               >
                                 <span className="text-neutral-400 mr-1.5">↳</span>
@@ -1121,68 +2193,65 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                               </td>
 
                               {/* Col 2: PHÒNG Number */}
-                              <td className="sticky left-[200px] z-20 w-[80px] min-w-[80px] max-w-[80px] p-2 text-center font-black text-xs bg-white text-neutral-900 border-b border-r border-neutral-300 whitespace-nowrap">
+                              <td
+                                style={{
+                                  left: `${colWidths.roomType}px`,
+                                  width: `${colWidths.roomNumber}px`,
+                                  minWidth: `${colWidths.roomNumber}px`,
+                                  maxWidth: `${colWidths.roomNumber}px`,
+                                }}
+                                className="sticky z-20 p-2 text-center font-black text-xs bg-white text-neutral-900 border-b border-r border-neutral-300 whitespace-nowrap truncate"
+                              >
                                 {room.roomNumber}
                               </td>
 
                               {/* Days Cells: Flat 1-cell layout matching density */}
-                              {daysRange.map((day) => {
+                              {daysRange.map((day, colIdx) => {
+                                const dayWidth = getDayColWidth(day.dateStr);
+                                const resolved = resolveCellState(room, day);
+                                const rowIdx = rowIdxByRoomId.get(room.id) ?? -1;
                                 const cellKey = `${room.id}_${day.dateStr}`;
-                                const bookingInfo = roomBookingMap.get(cellKey);
-
-                                // Determine status type and styling
-                                let statusType: 'READY' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'MAINTENANCE' | 'BLOCKED' = 'READY';
-                                let cellBgClass = 'bg-white text-neutral-700 hover:bg-neutral-100';
-                                let cellText = 'SẴN SÀNG';
-
-                                if (bookingInfo) {
-                                  const rStatus = bookingInfo.bookingRoom.status;
-                                  if (rStatus === 'CHECKED_IN') {
-                                    statusType = 'OCCUPIED';
-                                    cellBgClass = 'bg-[#2563EB] text-white hover:bg-blue-700 font-bold';
-                                    cellText = bookingInfo.booking.guestName || 'ĐANG Ở';
-                                  } else {
-                                    statusType = 'RESERVED';
-                                    cellBgClass = 'bg-[#FED7AA] text-orange-950 hover:bg-orange-200 font-bold';
-                                    cellText = bookingInfo.booking.guestName || 'ĐÃ ĐẶT';
-                                  }
-                                } else if (day.isToday) {
-                                  // Only apply current physical room status for TODAY
-                                  if (room.currentStatus === 'CLEANING' || room.currentStatus === 'DIRTY') {
-                                    statusType = 'CLEANING';
-                                    cellBgClass = 'bg-[#E9D5FF] text-purple-950 hover:bg-purple-200 font-bold';
-                                    cellText = room.currentStatus === 'DIRTY' ? 'CHỜ DỌN' : 'ĐANG DỌN';
-                                  } else if (room.currentStatus === 'MAINTENANCE') {
-                                    statusType = 'MAINTENANCE';
-                                    cellBgClass = 'bg-[#9CA3AF] text-white hover:bg-neutral-500 font-bold';
-                                    cellText = 'BẢO TRÌ';
-                                  } else if (
-                                    (room.currentStatus as string) === 'BLOCKED' ||
-                                    (room.currentStatus as string) === 'OUT_OF_SERVICE'
-                                  ) {
-                                    statusType = 'BLOCKED';
-                                    cellBgClass = 'bg-[#FDE047] text-yellow-950 hover:bg-yellow-400 font-bold';
-                                    cellText = 'KHÓA ẢO';
-                                  }
-                                }
+                                const isSelected = Boolean(selectedCells[cellKey]);
 
                                 return (
                                   <td
                                     key={day.dateStr}
-                                    onClick={() =>
-                                      setActiveCellInfo({
-                                        room,
-                                        dateStr: day.dateStr,
-                                        booking: bookingInfo?.booking,
-                                        bookingRoom: bookingInfo?.bookingRoom,
-                                        bookingDetail: bookingInfo?.bookingDetail,
-                                        statusType,
-                                      })
+                                    onMouseDown={(e) =>
+                                      handleCellMouseDown(e, resolved, rowIdx, colIdx)
                                     }
-                                    className={`w-[100px] min-w-[100px] max-w-[100px] ${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors cursor-pointer select-none truncate ${cellBgClass}`}
-                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${cellText}`}
+                                    onMouseEnter={() => handleCellMouseEnter(rowIdx, colIdx)}
+                                    onClick={(e) =>
+                                      handleCellClick(e, room, roomTypeName, day, resolved)
+                                    }
+                                    style={{
+                                      width: `${dayWidth}px`,
+                                      minWidth: `${dayWidth}px`,
+                                      maxWidth: `${dayWidth}px`,
+                                    }}
+                                    className={`relative ${rowHeightClass} ${cellPaddingClass} border-b border-r border-neutral-300 text-center ${cellFontSizeClass} font-bold uppercase tracking-tight transition-colors select-none truncate ${
+                                      isDraggingSelection
+                                        ? 'cursor-crosshair'
+                                        : 'cursor-pointer'
+                                    } ${resolved.cellBgClass} ${
+                                      isSelected
+                                        ? 'ring-2 ring-inset ring-red-600 shadow-inner z-10'
+                                        : ''
+                                    }`}
+                                    title={`Phòng ${room.roomNumber} - ${day.dateDisplay}: ${resolved.cellTitle || resolved.cellText}${
+                                      resolved.isBatchSelectable
+                                        ? ' (Ctrl+Click hoặc kéo để chọn hàng loạt)'
+                                        : ''
+                                    }`}
                                   >
-                                    <span className="block truncate">{cellText}</span>
+                                    {isSelected && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="absolute top-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-red-600 text-white flex items-center justify-center shadow-2xs pointer-events-none"
+                                      >
+                                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                      </span>
+                                    )}
+                                    <span className="block truncate">{resolved.cellText}</span>
                                   </td>
                                 );
                               })}
@@ -1208,6 +2277,12 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
           <div className="flex items-center gap-2">
             <span className="w-4 h-4 rounded-sm bg-white border border-neutral-300 inline-block shadow-2xs"></span>
             <span>Sẵn sàng (READY)</span>
+          </div>
+
+          {/* Trống (Ngày đã qua) */}
+          <div className="flex items-center gap-2">
+            <span className="w-4 h-4 rounded-sm bg-neutral-100 border border-neutral-300 inline-block"></span>
+            <span>Trống - Lịch sử (PAST)</span>
           </div>
 
           {/* Đang dọn */}
@@ -1243,9 +2318,10 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
       </div>
 
       {/* 5. Cell Detail & Quick Operations Action Panel Modal */}
-      {activeCellInfo && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-neutral-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      {activeCellInfo &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             {/* Popover Header */}
             <div className="flex items-center justify-between p-4 border-b border-neutral-100 bg-neutral-50/80">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1261,6 +2337,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                       ? 'bg-neutral-600 text-white'
                       : activeCellInfo.statusType === 'BLOCKED'
                       ? 'bg-yellow-500 text-neutral-900'
+                      : activeCellInfo.statusType === 'PAST_EMPTY'
+                      ? 'bg-neutral-300 text-neutral-700'
                       : 'bg-emerald-600 text-white'
                   }`}
                 >
@@ -1283,11 +2361,13 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                           ? 'bg-neutral-200 text-neutral-700 border border-neutral-300'
                           : activeCellInfo.statusType === 'BLOCKED'
                           ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
+                          : activeCellInfo.statusType === 'PAST_EMPTY'
+                          ? 'bg-neutral-100 text-neutral-600 border border-neutral-300'
                           : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                       }`}
                     >
                       {activeCellInfo.statusType === 'OCCUPIED'
-                        ? 'Đang ở'
+                        ? (activeCellInfo.isPast ? 'Đã lưu trú' : 'Đang ở')
                         : activeCellInfo.statusType === 'RESERVED'
                         ? 'Đã đặt trước'
                         : activeCellInfo.statusType === 'CLEANING'
@@ -1296,6 +2376,8 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                         ? 'Bảo trì'
                         : activeCellInfo.statusType === 'BLOCKED'
                         ? 'Khóa ảo'
+                        : activeCellInfo.statusType === 'PAST_EMPTY'
+                        ? 'Trống (Ngày đã qua)'
                         : 'Sẵn sàng'}
                     </span>
                   </div>
@@ -1344,11 +2426,39 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-neutral-400 text-[10px]">KHÁCH HÀNG</div>
+                      <div className="text-neutral-400 text-[10px]">
+                        {activeCellInfo.bookingRoom.bookingGuests?.length
+                          ? 'KHÁCH LƯU TRÚ PHÒNG'
+                          : 'NGƯỜI ĐẶT / ĐẠI DIỆN'}
+                      </div>
                       <div className="font-bold text-neutral-900 truncate">
-                        {activeCellInfo.booking.guestName || 'Khách vãng lai'}
+                        {activeCellInfo.bookingRoom.bookingGuests?.length
+                          ? activeCellInfo.bookingRoom.bookingGuests
+                              .map((g) => g.fullName)
+                              .filter(Boolean)
+                              .join(', ')
+                          : activeCellInfo.booking.guestName || 'Khách vãng lai'}
                       </div>
                     </div>
+                    {(activeCellInfo.bookingRoom.bookingGuests?.length ||
+                      activeCellInfo.booking.companyName) && (
+                      <div className="col-span-2">
+                        <div className="text-neutral-400 text-[10px]">
+                          {activeCellInfo.booking.companyName
+                            ? 'ĐOÀN / CÔNG TY & NGƯỜI ĐẠI DIỆN'
+                            : 'NGƯỜI ĐẶT PHÒNG'}
+                        </div>
+                        <div className="font-medium text-neutral-800 truncate">
+                          {activeCellInfo.booking.companyName
+                            ? `${activeCellInfo.booking.companyName}${
+                                activeCellInfo.booking.guestName
+                                  ? ` (${activeCellInfo.booking.guestName})`
+                                  : ''
+                              }`
+                            : activeCellInfo.booking.guestName || 'Khách vãng lai'}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       <div className="text-neutral-400 text-[10px]">NGÀY NHẬN / TRẢ</div>
                       <div className="font-medium text-neutral-800">
@@ -1369,7 +2479,15 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                   <div className="flex items-center gap-2">
                     <BedDouble className="w-4 h-4 text-neutral-500" />
                     <span className="font-bold text-neutral-800">
-                      Phòng trống, sẵn sàng đón khách
+                      {activeCellInfo.isPast
+                        ? 'Phòng trống trong ngày này'
+                        : activeCellInfo.statusType === 'CLEANING'
+                        ? 'Phòng đang dọn dẹp / chờ buồng'
+                        : activeCellInfo.statusType === 'MAINTENANCE'
+                        ? 'Phòng đang tạm khóa bảo trì'
+                        : activeCellInfo.statusType === 'BLOCKED'
+                        ? 'Phòng đang khóa ảo'
+                        : 'Phòng trống, sẵn sàng đón khách'}
                     </span>
                   </div>
                   <span className="text-[11px] text-neutral-500">
@@ -1379,6 +2497,14 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
               )}
 
               {/* ACTION BUTTONS GRID */}
+              {activeCellInfo.isPast ? (
+                <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-3 text-[11px] text-neutral-600 flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <span>
+                    Dữ liệu lịch sử ngày đã qua (chỉ xem). Không thể tạo Walk-in hoặc thay đổi trạng thái lùi ngày.
+                  </span>
+                </div>
+              ) : (
               <div>
                 <div className="text-[11px] font-bold text-neutral-600 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-neutral-500" />
@@ -1862,10 +2988,251 @@ export const TimelineRackView: React.FC<TimelineRackViewProps> = ({
                   )}
                 </div>
               </div>
+              )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
+
+      {/* 6. Floating Contextual Batch Action Bar (Multi-select) */}
+      {selectionStats.count > 0 &&
+        selectionStatus &&
+        createPortal(
+          <div
+            role="region"
+            aria-label="Thanh thao tác hàng loạt trạng thái phòng"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[9990] w-[min(94vw,920px)] bg-white border-2 border-red-600 rounded-2xl shadow-2xl px-4 py-3 animate-in fade-in slide-in-from-bottom-4 duration-150"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Summary Left */}
+              <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                <span
+                  className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-black uppercase tracking-wide whitespace-nowrap ${BATCH_STATUS_BADGE_CLASSES[selectionStatus]}`}
+                >
+                  {BATCH_STATUS_LABELS[selectionStatus]}
+                </span>
+                <div className="text-xs text-neutral-900 font-bold whitespace-nowrap">
+                  Đã chọn <span className="text-red-600 font-black">{selectionStats.count}</span> ô ·{' '}
+                  <span>{selectionStats.uniqueRoomsCount}</span> phòng
+                </div>
+                <span className="text-xs text-neutral-500 font-medium whitespace-nowrap">
+                  ({selectionStats.minDateStr === selectionStats.maxDateStr
+                    ? selectionStats.minDateStr.split('-').reverse().join('/')
+                    : `${selectionStats.minDateStr.split('-').reverse().slice(0, 2).join('/')} – ${selectionStats.maxDateStr.split('-').reverse().slice(0, 2).join('/')}`}
+                  )
+                </span>
+                {skippedDragCount > 0 && (
+                  <span className="text-[11px] text-neutral-500 italic whitespace-nowrap">
+                    (đã bỏ qua {skippedDragCount} ô khác trạng thái)
+                  </span>
+                )}
+              </div>
+
+              {/* Actions Right */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {isBatchSubmitting && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600 mr-1 whitespace-nowrap">
+                    <Loader2 className="w-4 h-4 animate-spin text-red-600" />
+                    Đang cập nhật...
+                  </span>
+                )}
+
+                {selectionStatus === 'DIRTY' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting || !selectionStats.allToday}
+                      onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                      title={
+                        selectionStats.allToday
+                          ? 'Chuyển các phòng đã chọn sang Đang dọn'
+                          : 'Trạng thái Đang dọn chỉ áp dụng cho ngày hôm nay'
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Bắt đầu dọn
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Xác nhận Sẵn sàng
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-700 hover:bg-neutral-800 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì
+                    </button>
+                  </>
+                )}
+
+                {selectionStatus === 'CLEANING' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Xác nhận Sẵn sàng
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-700 hover:bg-neutral-800 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì
+                    </button>
+                  </>
+                )}
+
+                {selectionStatus === 'READY' && (
+                  <>
+                    {selectionStats.allToday && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBatchSubmitting}
+                          onClick={() => void executeBatchStatusUpdate('DIRTY')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Báo Chờ dọn
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBatchSubmitting}
+                          onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Đang dọn
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('MAINTENANCE')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-neutral-800 hover:bg-neutral-900 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Khóa Bảo trì (OOO)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => setPendingBlockTarget('BLOCKED')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-yellow-400 hover:bg-yellow-500 disabled:opacity-50 text-yellow-950 border border-yellow-500 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      Khóa Ảo (OOS)
+                    </button>
+                  </>
+                )}
+
+                {(selectionStatus === 'MAINTENANCE' || selectionStatus === 'BLOCKED') && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isBatchSubmitting}
+                      onClick={() => void executeBatchStatusUpdate('READY')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Mở lại Sẵn sàng
+                    </button>
+                    {selectionStats.allToday && selectionStatus === 'MAINTENANCE' && (
+                      <button
+                        type="button"
+                        disabled={isBatchSubmitting}
+                        onClick={() => void executeBatchStatusUpdate('CLEANING')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Chuyển Đang dọn
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={clearSelection}
+                  aria-label="Bỏ chọn tất cả ô"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Reason Input when locking MAINTENANCE / BLOCKED */}
+            {pendingBlockTarget && (
+              <div className="mt-3 pt-3 border-t border-neutral-200 flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="batch-block-reason"
+                  className="text-xs font-bold text-neutral-800 whitespace-nowrap"
+                >
+                  {pendingBlockTarget === 'MAINTENANCE'
+                    ? 'Lý do khóa bảo trì (OOO):'
+                    : 'Lý do khóa ảo (OOS):'}
+                </label>
+                <input
+                  id="batch-block-reason"
+                  type="text"
+                  value={batchBlockReason}
+                  onChange={(e) => setBatchBlockReason(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isBatchSubmitting) {
+                      void executeBatchStatusUpdate(pendingBlockTarget, batchBlockReason);
+                    }
+                  }}
+                  placeholder={
+                    pendingBlockTarget === 'MAINTENANCE'
+                      ? 'VD: Bảo trì điều hòa định kỳ (bỏ trống sẽ dùng lý do mặc định)'
+                      : 'VD: Giữ phòng nội bộ / dự phòng sự kiện'
+                  }
+                  className="flex-1 min-w-[220px] px-3 py-1.5 text-xs bg-neutral-50 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600 text-neutral-900"
+                />
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={() => void executeBatchStatusUpdate(pendingBlockTarget, batchBlockReason)}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white cursor-pointer whitespace-nowrap"
+                >
+                  Xác nhận khóa
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchSubmitting}
+                  onClick={() => {
+                    setPendingBlockTarget(null);
+                    setBatchBlockReason('');
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 cursor-pointer whitespace-nowrap"
+                >
+                  Hủy
+                </button>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

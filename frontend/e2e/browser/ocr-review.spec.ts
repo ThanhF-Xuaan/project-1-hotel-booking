@@ -26,7 +26,7 @@ test('seven-field draft requires human review and explicit submit', async ({ pag
   await page.getByLabel('Ảnh giấy tờ').setInputFiles(upload);
   await expect(page.getByText('Bản nháp OCR', { exact: false })).toBeVisible();
   await expect(page.getByPlaceholder('NGUYỄN VĂN A')).toHaveValue('NGUYEN VAN TEST');
-  await expect(page.locator('input[type="date"]')).toHaveValue('1990-06-15');
+  await expect(page.locator('#guest-dob')).toHaveValue('1990-06-15');
   await expect(page.locator('select').nth(0)).toHaveValue('MALE');
   await expect(page.locator('select').nth(1)).toHaveValue('CCCD');
   await expect(page.getByPlaceholder('001200001234')).toHaveValue('079190012345');
@@ -36,8 +36,10 @@ test('seven-field draft requires human review and explicit submit', async ({ pag
   expect(writes).toHaveLength(0);
   await expect(page.getByRole('button', { name: 'Lưu khách lưu trú' })).toBeDisabled();
   await page.getByPlaceholder('NGUYỄN VĂN A').fill('NGUYEN VAN EDIT');
-  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill('2026-10-28T14:00');
-  await page.getByLabel('Giờ dự kiến trả phòng').fill('2026-10-29T12:00');
+  await page.getByLabel('Ngày nhận phòng', { exact: true }).fill('2026-10-28');
+  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill('14:00');
+  await page.getByLabel('Ngày dự kiến trả phòng', { exact: true }).fill('2026-10-29');
+  await page.getByLabel('Giờ dự kiến trả phòng', { exact: true }).fill('12:00');
   await page.getByRole('checkbox').check();
   expect(writes).toHaveLength(0);
   await page.getByRole('button', { name: 'Lưu khách lưu trú' }).click();

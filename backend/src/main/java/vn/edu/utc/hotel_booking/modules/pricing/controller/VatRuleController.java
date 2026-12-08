@@ -16,9 +16,14 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.request.VatRuleCreateRequest;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.request.VatRuleSearchDto;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.request.VatRuleUpdateRequest;
+import vn.edu.utc.hotel_booking.modules.pricing.dto.response.TaxCategoryResponse;
 import vn.edu.utc.hotel_booking.modules.pricing.dto.response.VatRuleResponse;
+import vn.edu.utc.hotel_booking.modules.pricing.service.TaxCategoryService;
 import vn.edu.utc.hotel_booking.modules.pricing.service.VatRuleService;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 
 @RestController
@@ -29,6 +34,30 @@ import java.util.List;
 public class VatRuleController {
 
     VatRuleService vatRuleService;
+    TaxCategoryService taxCategoryService;
+
+    @GetMapping("/effective")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'FINANCE', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Lấy thuế suất VAT đang có hiệu lực tại thời điểm hiện tại theo danh mục thuế")
+    public ResponseEntity<ApiResponse<BigDecimal>> getEffectiveVatPercent(
+            @RequestParam(required = false) Integer taxCategoryId,
+            @RequestParam(required = false) LocalDate date) {
+        Integer resolvedCategoryId = taxCategoryId;
+        if (resolvedCategoryId == null) {
+            List<TaxCategoryResponse> activeCategories = taxCategoryService.getAllActive();
+            if (activeCategories != null && !activeCategories.isEmpty()) {
+                resolvedCategoryId = activeCategories.get(0).getId();
+            }
+        }
+        LocalDate effectiveDate = date != null ? date : LocalDate.now(ZoneOffset.ofHours(7));
+        BigDecimal vatPercent = resolvedCategoryId != null
+                ? vatRuleService.getActiveVatPercent(resolvedCategoryId, effectiveDate)
+                : BigDecimal.valueOf(10.00);
+        if (vatPercent == null || vatPercent.compareTo(BigDecimal.ZERO) <= 0) {
+            vatPercent = BigDecimal.valueOf(10.00);
+        }
+        return ResponseEntity.ok(ApiResponse.success(vatPercent));
+    }
 
     @PostMapping("/filter")
     @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'FINANCE', 'RECEPTIONIST')")

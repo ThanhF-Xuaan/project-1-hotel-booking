@@ -239,11 +239,15 @@ public class RoomMaintenanceBlockServiceImpl implements RoomMaintenanceBlockServ
             roomAvailabilityService.applyOooDelta(room.getHotelRoomType().getId(), block.getStartDate(), block.getEndDate(), -1);
         }
 
+        LocalDate today = LocalDate.now();
         List<RoomSlot> slots = roomSlotRepository.findByMaintenanceBlockIdWithLock(block.getId());
         for (RoomSlot s : slots) {
-            s.setStatus("READY");
-            s.setMaintenanceBlock(null);
-            roomSlotRepository.save(s);
+            if (s.getSlotDate() != null && !s.getSlotDate().isBefore(today)) {
+                // Chỉ giải phóng về READY cho ngày hiện tại & tương lai; giữ nguyên lịch sử bảo trì ở quá khứ (< today)
+                s.setStatus("READY");
+                s.setMaintenanceBlock(null);
+                roomSlotRepository.save(s);
+            }
         }
 
         block.setStatus(targetStatus);
@@ -254,7 +258,7 @@ public class RoomMaintenanceBlockServiceImpl implements RoomMaintenanceBlockServ
         if (hasOtherActive) {
             room.setCurrentStatus("MAINTENANCE");
         } else {
-            Optional<RoomSlot> todaySlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(room.getId(), LocalDate.now());
+            Optional<RoomSlot> todaySlot = roomSlotRepository.findByRoomInstanceIdAndSlotDate(room.getId(), today);
             if (todaySlot.isPresent() && "OCCUPIED".equalsIgnoreCase(todaySlot.get().getStatus())) {
                 room.setCurrentStatus("OCCUPIED");
             } else if (todaySlot.isPresent() && ("DIRTY".equalsIgnoreCase(todaySlot.get().getStatus()) || "CLEANING".equalsIgnoreCase(todaySlot.get().getStatus()))) {
@@ -262,8 +266,10 @@ public class RoomMaintenanceBlockServiceImpl implements RoomMaintenanceBlockServ
             } else {
                 room.setCurrentStatus("READY");
                 todaySlot.ifPresent(s -> {
-                    s.setStatus("READY");
-                    roomSlotRepository.save(s);
+                    if (!"RESERVED".equalsIgnoreCase(s.getStatus())) {
+                        s.setStatus("READY");
+                        roomSlotRepository.save(s);
+                    }
                 });
             }
         }

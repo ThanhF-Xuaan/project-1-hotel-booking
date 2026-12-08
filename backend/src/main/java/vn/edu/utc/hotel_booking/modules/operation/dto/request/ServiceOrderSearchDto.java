@@ -21,6 +21,7 @@ public class ServiceOrderSearchDto extends BaseSearchDto {
 
     // Backward compatibility
     Long bookingId;
+    Long contractId;
     Integer roomInstanceId;
     String orderNumber;
     ServiceOrderStatus status;

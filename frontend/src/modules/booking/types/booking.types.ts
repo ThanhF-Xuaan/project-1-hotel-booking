@@ -208,7 +208,7 @@ export interface SurchargeProposalResponse {
 }
 
 export interface SettlementLineItemDto {
-  lineType: 'ROOM_RATE' | 'SURCHARGE' | 'PENALTY' | 'SERVICE' | 'PRODUCT';
+  lineType: 'ROOM_RATE' | 'SURCHARGE' | 'PENALTY' | 'SERVICE' | 'PRODUCT' | string;
   referenceId?: number;
   description: string;
   quantity: number;
@@ -222,6 +222,18 @@ export interface SettlementLineItemDto {
   paymentMethod?: string;
   paymentStatus?: string;
   orderNumber?: string;
+  masterCoveredAmount?: number;
+  paidAmount?: number;
+  remainingAmount?: number;
+  settlementStatus?:
+    | 'MASTER'
+    | 'PARTIAL_MASTER'
+    | 'PARTIAL_MASTER_PAID'
+    | 'PAID'
+    | 'PARTIAL_PAID'
+    | 'VOIDED'
+    | 'UNPAID'
+    | string;
 }
 
 export interface CheckoutSettlementResponse {
@@ -238,6 +250,8 @@ export interface CheckoutSettlementResponse {
   totalServiceCharges: number;
   grandTotal: number;
   totalPaid: number;
+  masterCoveredAmount?: number;
+  customerPaidAmount?: number;
   balanceDue: number;
   netOverpaymentAmount?: number;
   canCheckOut: boolean;
@@ -482,7 +496,10 @@ export interface RoomingListErrorDto {
 export interface RoomingListRowDto {
   rowNumber: number;
   roomNumber?: string;
+  roomGroup?: string;
   fullName: string;
+  guestType?: string;
+  guestTypeRaw?: string;
   gender?: string;
   genderRaw?: string;
   dateOfBirth?: string;
@@ -491,12 +508,15 @@ export interface RoomingListRowDto {
   documentType?: string;
   documentNumber?: string;
   idNumber?: string;
+  permanentAddress?: string;
   phone?: string;
   email?: string;
   note?: string;
+  bcaReady?: boolean;
   isValid?: boolean;
   valid?: boolean;
   errors?: (string | RoomingListErrorDto)[];
+  warnings?: string[];
 }
 
 export interface RoomingListPreviewResponse {

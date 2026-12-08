@@ -9,10 +9,16 @@ import vn.edu.utc.hotel_booking.modules.pricing.dto.response.VatRuleResponse;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 public interface VatRuleService {
 
     BigDecimal getActiveVatPercent(Integer taxCategoryId, LocalDate effectiveDate);
+
+    default Optional<BigDecimal> findActiveVatPercent(Integer taxCategoryId, LocalDate effectiveDate) {
+        BigDecimal vat = getActiveVatPercent(taxCategoryId, effectiveDate);
+        return vat != null ? Optional.of(vat) : Optional.empty();
+    }
 
     VatRuleResponse getById(Integer id);
 

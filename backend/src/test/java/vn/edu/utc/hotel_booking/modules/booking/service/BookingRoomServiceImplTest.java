@@ -185,4 +185,68 @@ class BookingRoomServiceImplTest {
         assertThat(bookingRoomService.findActiveByRoomInstanceIdInWithDetails(List.of(1), null)).isEmpty();
         verifyNoInteractions(bookingRoomRepository);
     }
+
+    @Test
+    @DisplayName("syncGuestCountsFromActiveGuests - Tính đúng ADULT/CHILD/INFANT, bỏ qua isDeleted và fallback theo DOB")
+    void syncGuestCountsFromActiveGuests_ComputesAccurateBreakdown() {
+        var detail = vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail.builder()
+                .checkInDate(LocalDate.of(2026, 12, 1))
+                .build();
+        BookingRoom room = BookingRoom.builder()
+                .id(39L)
+                .bookingDetail(detail)
+                .adultCount((short) 1)
+                .childCount((short) 0)
+                .infantCount((short) 0)
+                .guestCount((short) 1)
+                .build();
+        when(bookingRoomRepository.findById(39L)).thenReturn(Optional.of(room));
+        when(bookingRoomRepository.save(any(BookingRoom.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var g1 = vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest.builder()
+                .id(68L).guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT).build();
+        var g2 = vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest.builder()
+                .id(69L).guestType(null).dateOfBirth(LocalDate.of(1990, 7, 25)).build(); // null guestType -> ADULT
+        var g3 = vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest.builder()
+                .id(70L).guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.CHILD).build();
+        var g4 = vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest.builder()
+                .id(71L).guestType(null).dateOfBirth(LocalDate.of(2025, 5, 1)).build(); // null guestType, < 2 tuổi -> INFANT
+        var deleted = vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest.builder()
+                .id(72L).guestType(vn.edu.utc.hotel_booking.modules.booking.entity.BookingGuestType.ADULT).build();
+        deleted.setIsDeleted(true);
+
+        BookingRoom updated = bookingRoomService.syncGuestCountsFromActiveGuests(39L, List.of(g1, g2, g3, g4, deleted), true);
+
+        assertThat(updated.getAdultCount()).isEqualTo((short) 2);
+        assertThat(updated.getChildCount()).isEqualTo((short) 1);
+        assertThat(updated.getInfantCount()).isEqualTo((short) 1);
+        assertThat(updated.getGuestCount()).isEqualTo((short) 4);
+        verify(bookingRoomRepository).save(room);
+    }
+
+    @Test
+    @DisplayName("syncGuestCountsFromActiveGuests - Reset về (1,0,0,1) khi rỗng nếu resetToDefaultWhenEmpty=true, giữ nguyên nếu false")
+    void syncGuestCountsFromActiveGuests_EmptyRoomRespectsResetFlag() {
+        BookingRoom room = BookingRoom.builder()
+                .id(40L)
+                .adultCount((short) 2)
+                .childCount((short) 1)
+                .infantCount((short) 0)
+                .guestCount((short) 3)
+                .build();
+        when(bookingRoomRepository.findById(40L)).thenReturn(Optional.of(room));
+        when(bookingRoomRepository.save(any(BookingRoom.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        BookingRoom preserved = bookingRoomService.syncGuestCountsFromActiveGuests(40L, List.of(), false);
+        assertThat(preserved.getAdultCount()).isEqualTo((short) 2);
+        assertThat(preserved.getGuestCount()).isEqualTo((short) 3);
+        verify(bookingRoomRepository, never()).save(any());
+
+        BookingRoom reset = bookingRoomService.syncGuestCountsFromActiveGuests(40L, List.of(), true);
+        assertThat(reset.getAdultCount()).isEqualTo((short) 1);
+        assertThat(reset.getChildCount()).isEqualTo((short) 0);
+        assertThat(reset.getInfantCount()).isEqualTo((short) 0);
+        assertThat(reset.getGuestCount()).isEqualTo((short) 1);
+        verify(bookingRoomRepository).save(room);
+    }
 }

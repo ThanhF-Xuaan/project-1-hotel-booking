@@ -9,5 +9,6 @@ public enum GroupContractStatus {
     SETTLED,
     COMPLETED,
     CANCELLED_NO_DEPOSIT,
-    CANCELLED
+    CANCELLED,
+    NO_SHOW
 }

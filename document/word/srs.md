@@ -898,7 +898,7 @@ Thực trạng vận hành chuỗi đòi hỏi phải xây dựng một **Hệ t
 | AC5 | Hoàn tất thanh toán | Khách thanh toán đầy đủ số tiền theo quy định | Hệ thống ghi nhận việc thanh toán và cho phép hoàn tất thủ tục Check-out |
 | AC6 | Thanh toán chưa đủ | Số tiền khách thanh toán thấp hơn số tiền cần thanh toán | Hệ thống thông báo số tiền còn thiếu và chưa cho phép hoàn tất Check-out |
 | AC7 | Hoàn tất Check-out & Đổi trạng thái phòng | Khách đã hoàn tất thanh toán | Đơn chuyển trạng thái sang *"Đã Check-out"*. Phòng vật lý tự động chuyển sang trạng thái "Cần dọn dẹp" (Dirty) để bộ phận Buồng phòng tiếp nhận làm vệ sinh. |
-| AC8 | đảm bảo Hóa đơn/Folio sau khi chốt là Không thể sửa trực tiếp | Thủ tục Check-out và xuất hóa đơn hoàn tất thành công | Bảng kê chi phí (Folio) và Hóa đơn bị khóa cố định, không cho phép bất kỳ ai sửa đổi, thêm/xóa dòng chi phí trực tiếp. |
+| AC8 | đảm bảo Hóa đơn/Folio sau khi chốt là Không thể sửa trực tiếp | Thủ tục Check-out và xuất hóa đơn hoàn tất thành công | Bảng kê chi phí (Folio) và Hóa đơn đã phát hành chính thức (`ISSUED`) bị khóa cố định, không cho phép bất kỳ ai sửa đổi, thêm/xóa dòng chi phí trực tiếp. Riêng phòng thuộc hợp đồng đoàn khi check-out lẻ chỉ đóng `Sub-Folio` cá nhân của phòng đó, không đóng nhầm `ServiceOrder`/`Invoice` của cả đoàn hay xóa các khoản đã định tuyến về `MasterFolio`. |
 | AC9 | In / Xuất hóa đơn & Lưu lịch sử tra cứu | Lễ tân cần cung cấp chứng từ cho khách hoặc tra cứu lại sau này | Hệ thống hỗ trợ in trực tiếp hoặc xuất file Hóa đơn (PDF/Excel/Email) gửi cho khách. Toàn bộ lịch sử sử dụng dịch vụ và hóa đơn được lưu trữ trên hệ thống để tra cứu lại khi cần. |
 
 #### US12 – Hủy đặt phòng và Xử lý No-show
@@ -946,16 +946,16 @@ Thực trạng vận hành chuỗi đòi hỏi phải xây dựng một **Hệ t
 <td>AC2</td>
 <td>Tính phí phạt hủy Đơn Khách Đoàn (&gt;= 6 phòng)</td>
 <td>Nhân viên Sales/Lễ tân thực hiện hủy đơn đoàn.</td>
-<td><p>1. Trước ngày Cut-off Date (trên hợp đồng): Phí phạt = 0 VNĐ, giải phóng toàn bộ Group Room Block.</p>
-<p>2. Sau ngày Cut-off Date: Tự động tính Phí phạt = 100% Tiền đặt cọc (50% tổng giá trị hợp đồng đã thu).</p></td>
+<td><p>1. Áp dụng bảng bậc phạt hủy của Chính sách Khách đoàn (GIT) cấu hình qua CRUD (mặc định 3 bậc theo D.428: hủy trước &gt;= 30 ngày: phạt 0% - hoàn 100% cọc; từ 6 đến 29 ngày: phạt 50% cọc; dưới 6 ngày hoặc No-Show: phạt 100% tiền cọc theo Điều 328 BLDS 2015), đóng băng snapshot tại thời điểm tạo hợp đồng.</p>
+<p>2. Giải phóng toàn bộ Group Room Block, hủy hàng đợi BCA. Nếu không phát sinh hoàn cọc (refund = 0) thì đóng ngay Master Folio sang CLOSED (balance = 0); nếu có hoàn cọc (refund &gt; 0) thì tạo bản ghi hoàn tiền (Payment REFUND PENDING, giữ nguyên khóa tên chủ tài khoản theo tên Doanh nghiệp/Đoàn), chuyển Master Folio sang LOCKED_FOR_SETTLEMENT (balance âm chờ chi), và chỉ chuyển sang CLOSED (balance = 0) sau khi Kế toán phê duyệt hoàn tiền.</p></td>
 </tr>
 <tr>
 <td>AC3</td>
 <td>Xử lý No-show &amp; Hạch toán tài chính</td>
 <td>Khách không đến check-in tính đến mốc 23:59 ngày check-in (hoặc qua tiến trình Night Audit 00:00).</td>
 <td><p>1. Đổi trạng thái đơn sang No-show.</p>
-<p>2. Mức phạt No-show: Tự động hạch toán Phí phạt = 100% Giá trị đêm đầu tiên vào Folio.</p>
-<p>3. Cấn trừ cọc: Nếu đã có cọc 🡪 Tự động cấn trừ tiền cọc vào tiền phạt No-show. Nếu cọc dư 🡪 Chuyển phần dư sang quy trình Hoàn tiền (nếu dư &gt; 5.000.000 VNĐ).</p></td>
+<p>2. Mức phạt No-show: Đối với đơn Khách lẻ (FIT), tự động hạch toán Phí phạt = 100% Giá trị đêm đầu tiên (hoặc theo chính sách đơn) và chuyển phần cọc dư (&gt; 0 VNĐ) sang PENDING_REFUND. Đối với Hợp đồng Khách đoàn (GIT), tịch thu 100% tiền cọc theo Điều 328 BLDS 2015, chuyển khoản cấn trừ phạt (không chịu VAT) và đóng ngay Master Folio sang CLOSED (balance = 0).</p>
+<p>3. Giải phóng toàn bộ phòng vật lý/Room Block và hủy hàng đợi khai báo tạm trú BCA.</p></td>
 </tr>
 <tr>
 <td>AC4</td>
@@ -1104,7 +1104,7 @@ Thực trạng vận hành chuỗi đòi hỏi phải xây dựng một **Hệ t
 | AC1 | AC1: Khởi tạo Master Folio | Đơn đoàn được xác nhận | Khởi tạo 01 Master Folio chính cho Group ID và liên kết toàn bộ Sub-Folio cá nhân của các phòng. |
 | AC2 | AC2: Cấu hình Định tuyến (Routing Rules) | Cấu hình chính sách thanh toán đoàn | Tự động chuyển Tiền phòng + Ăn sáng về Master Folio (Đoàn trả); Chi phí phát sinh cá nhân (Minibar, Giặt là) giữ lại ở Sub-Folio. |
 | AC3 | AC3: Chuyển giao dịch linh hoạt | Lễ tân thực hiện điều chỉnh khoản thu | Cho phép kéo-thả/chuyển đổi thủ công giao dịch bất kỳ từ Sub-Folio sang Master Folio (hoặc ngược lại) trước khi thanh toán. |
-| AC4 | AC4: Quyết toán & Xuất hóa đơn gộp | Quyết toán đoàn lúc Check-out | Master Folio tổng hợp toàn bộ chi phí chung, trừ khoản Group Deposit (50%) đã cọc và xuất Hóa đơn GTGT gộp cho cả đoàn. |
+| AC4 | AC4: Quyết toán, Đóng sổ & Xuất hóa đơn gộp | Quyết toán đoàn & hoàn tất lưu trú | Master Folio chuyển trạng thái `OPEN -> LOCKED_FOR_SETTLEMENT -> SETTLED` khi thu đủ công nợ (`balance <= 0`), và tự động/thủ công chuyển `CLOSED` (`closed_at`) khi 100% phòng đã kết thúc lưu trú và hoàn tất Hóa đơn GTGT gộp B2B (xuất đủ 100% chi phí Công ty chịu trước khi cấn trừ cọc 50%). |
 
 **AC1 (Khởi tạo Master Folio):** Hệ thống cho phép khởi tạo 01 Master Folio chính cho Group ID và liên kết tất cả các Sub-Folio (hóa đơn cá nhân) của từng thành viên trong đoàn.
 
@@ -1116,7 +1116,7 @@ Các chi phí phát sinh cá nhân (Minibar, Giặt là, Giờ hát) giữ lại
 
 **AC3 (Chuyển tiếp chi phí linh hoạt):** Lễ tân có thể thao tác kéo-thả hoặc chuyển đổi thủ công một giao dịch bất kỳ từ Sub-Folio sang Master Folio (hoặc ngược lại) trước khi thực hiện thanh toán.
 
-**AC4 (Quyết toán & Xuất hóa đơn gộp):** Khi quyết toán đoàn, Master Folio tổng hợp toàn bộ danh sách chi phí chi tiết theo hạng mục, hiển thị tổng tiền cọc, số tiền còn thiếu và xuất Hóa đơn GTGT gộp cho cả đoàn.
+**AC4 (Quyết toán, Đóng sổ & Xuất hóa đơn gộp):** Khi quyết toán đoàn, Master Folio đi qua vòng đời chuẩn PMS: `OPEN` (ghi nhận phát sinh) ➔ `LOCKED_FOR_SETTLEMENT` (khóa kiểm tra công nợ) ➔ `SETTLED` (đã thanh toán đủ `balance <= 0`) ➔ `CLOSED` (đóng sổ vĩnh viễn kèm `closed_at` khi 100% phòng trong hợp đồng đã kết thúc lưu trú `CHECKED_OUT`/`NO_SHOW`/`CANCELLED` và hoàn tất xuất Hóa đơn GTGT B2B, hoặc khi Night Audit chốt ca). Hóa đơn GTGT gộp B2B gắn `master_folio_id` phải xuất đủ 100% đầu mục chi phí Công ty chịu (`masterDebits` gồm tiền phòng, tiệc `POST_TO_MASTER`, phụ thu/POS định tuyến hoặc tách hạn mức về `MASTER`, **không** trộn chi phí cá nhân ở `Sub-Folio` và **không** trừ tiền đặt cọc 50% theo Điều 328 BLDS 2015 khỏi doanh thu chịu thuế GTGT trên `invoice_details`), lưu snapshot Tên/MST/Địa chỉ người mua, tách từng thuế suất VAT và tách riêng khoản phạt/bồi thường hợp đồng `PENALTY` sang nhóm không chịu thuế `KCT` theo Thông tư 219/2013/TT-BTC; tách bạch trạng thái thanh toán (`status`: `DRAFT`/`PAID`/`ISSUED`) và trạng thái phát hành HĐĐT (`einvoice_status`: `NOT_ISSUED` ➔ `DRAFT_XML` ➔ `ISSUED` khóa bất biến theo Điều 19 NĐ 123/2020/NĐ-CP &amp; NĐ 70/2025/NĐ-CP hiệu lực từ 01/06/2025, dưới dạng dữ liệu nháp chờ ký số qua Cổng HĐĐT/TVAN hoặc hóa đơn máy tính tiền, không giả chữ ký số hay mã CQT). Khi Kế toán phê duyệt hoàn tiền hợp đồng đoàn (`process-refund`), hệ thống đồng bộ cập nhật bút toán hoàn cọc trên `MasterFolioTransaction` từ `REFUND_PENDING` sang phương thức thực chi.
 
 #### US17 – Báo cáo và Xuất dữ liệu Khai báo Thông báo Lưu trú
 
@@ -1420,9 +1420,9 @@ Các chi phí phát sinh cá nhân (Minibar, Giặt là, Giờ hát) giữ lại
 
 <!-- -->
 
-- Loại người dùng: Quản lý Doanh thu & Tài chính / Lễ tân.
+- Loại người dùng: Quản lý Doanh thu & Tài chính / Quản lý Khách sạn (`FINANCE`, `PROPERTY_MANAGER`, `CHAIN_ADMIN`).
 
-- Tính năng mong muốn: Chạy tiến trình Night Audit kiểm tra trạng thái phòng, hạch toán phí lưu trú theo đêm và chốt báo cáo doanh thu ngày.
+- Tính năng mong muốn: Chạy tiến trình Night Audit kiểm tra trạng thái phòng, đối soát doanh thu phòng và dịch vụ phát sinh trong ngày kinh doanh theo múi giờ Việt Nam (`UTC+7`) và chốt báo cáo kiểm toán ngày.
 
 - Giá trị mang lại: Đảm bảo tính minh bạch tài chính, ngăn ngừa chỉnh sửa dữ liệu giao dịch quá hạn.
 
@@ -1432,9 +1432,9 @@ Các chi phí phát sinh cá nhân (Minibar, Giặt là, Giờ hát) giữ lại
 
 |  | Kịch bản | Điều kiện | Kết quả mong đợi |
 |----|----|----|----|
-| AC1 | Khởi tạo Đóng sổ ngày | Thực hiện vào thời điểm chốt ngày (ví dụ: 00:00) | Hệ thống kiểm tra các đơn chưa check-in/out quá hạn và đưa ra cảnh báo xử lý trước khi đóng sổ. |
-| AC2 | Hạch toán tự động | Tiến trình Night Audit được xác nhận chạy | Tự động ghi nhận tiền phòng của tất cả phòng đang lưu trú (Occupied) vào Folio tài chính của ngày hiện tại. |
-| AC3 | Đóng băng giao dịch | Hoàn tất Night Audit ngày T | Toàn bộ giao dịch tài chính ngày T bị khóa (Read-only), hệ thống chuyển ngày làm việc sang T+1. |
+| AC1 | Khởi tạo Đóng sổ ngày | Thực hiện chốt sổ cho ngày kinh doanh (`<= ngày hiện tại`, không cho phép ngày tương lai) | Hệ thống tổng hợp số liệu preview (chọn khách sạn từ danh sách cơ sở thực tế) và quét các đơn khách lẻ chưa check-in quá hạn để chuyển `NO_SHOW` (đơn đoàn xử lý qua chu trình `GroupContract`). |
+| AC2 | Tổng hợp doanh thu tự động | Tiến trình Night Audit được xác nhận chạy | Tổng hợp doanh thu tiền phòng thực lưu trú (`CHECKED_IN`/`CHECKED_OUT`, đã hạch toán lúc Check-in — không ghi lặp bút toán) và doanh thu dịch vụ hợp lệ trong ngày (`UTC+7`) thành bản ghi bất biến tại bảng `night_audits` (`COMPLETED`). |
+| AC3 | Đóng băng giao dịch & Đóng sổ Master Folio | Hoàn tất Night Audit ngày T | Toàn bộ giao dịch tài chính ngày T trên Sub-Folio và Master Folio bị khóa (`Read-only`), tự động chuyển `MasterFolio` đang `SETTLED` có `balance <= 0` và 100% phòng đã kết thúc lưu trú sang `CLOSED`, đồng thời chặn chạy trùng Night Audit cho ngày T. |
 
 ### Nhóm Ban Quản lý & Giám đốc
 

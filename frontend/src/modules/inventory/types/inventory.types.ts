@@ -272,4 +272,42 @@ export interface RoomAssignmentCandidateSearchDto {
   excludeBookingRoomId?: number
 }
 
+// ==================== ROOM SLOT TIMELINE HISTORY ====================
+export interface RoomSlotTimelineDto {
+  roomInstanceId: number
+  roomNumber: string
+  slotDate: string
+  status: string
+  bookingRoomId?: number | null
+  maintenanceBlockId?: number | null
+}
+
+// ==================== ROOM SLOT BATCH UPDATE (RACK VIEW) ====================
+export type RackBatchSelectableStatus =
+  | 'READY'
+  | 'DIRTY'
+  | 'CLEANING'
+  | 'MAINTENANCE'
+  | 'BLOCKED'
+
+export interface RoomSlotCellKeyDto {
+  roomInstanceId: number
+  slotDate: string
+}
+
+export interface RoomSlotBatchStatusRequest {
+  hotelId: number
+  targetStatus: RackBatchSelectableStatus
+  cells: RoomSlotCellKeyDto[]
+  reason?: string
+}
+
+export interface RoomSlotBatchStatusResponse {
+  updatedCount: number
+  affectedRoomIds: number[]
+  targetStatus: string
+  updatedSlots: RoomSlotTimelineDto[]
+}
+
+
 

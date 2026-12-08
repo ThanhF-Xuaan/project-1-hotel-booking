@@ -63,6 +63,8 @@ export interface BookingDetailModalProps {
   ) => void;
   onDeleteCharge: (chargeId: number, itemName: string) => void;
   onNoShowBooking: (booking: BookingResponse) => void;
+  onBatchCheckIn?: (booking: BookingResponse) => void;
+  onBatchCheckOut?: (booking: BookingResponse) => void;
 }
 
 export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
@@ -81,6 +83,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   onAddCharge,
   onDeleteCharge,
   onNoShowBooking,
+  onBatchCheckIn,
+  onBatchCheckOut,
 }) => {
   const [copiedPhone, setCopiedPhone] = useState(false);
 
@@ -123,9 +127,18 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     }
   };
 
-  // Tính tổng số lượng phòng
+  const getRoomGuestCount = (room: BookingRoomResponse) =>
+    Math.max(room.guestCount || 1, room.bookingGuests?.length || 0);
+
+  // Tính tổng số lượng phòng và tổng số khách
   const totalRoomsCount =
     booking.bookingDetails?.reduce((acc, detail) => acc + (detail.bookingRooms?.length || 0), 0) || 0;
+  const totalGuestsCount =
+    booking.bookingDetails?.reduce(
+      (acc, detail) =>
+        acc + (detail.bookingRooms?.reduce((rAcc, room) => rAcc + getRoomGuestCount(room), 0) || 0),
+      0
+    ) || 0;
 
   return (
     <Modal
@@ -219,11 +232,60 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
 
         {/* DANH SÁCH PHÒNG LƯU TRÚ */}
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-neutral-800 uppercase tracking-wider flex items-center gap-2">
               <DoorClosed className="w-4 h-4 text-red-600" />
-              Danh sách phòng lưu trú ({totalRoomsCount} phòng)
+              Danh sách phòng lưu trú ({totalRoomsCount} phòng • {totalGuestsCount} khách)
             </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {onBatchCheckIn &&
+                booking.status === 'CONFIRMED' &&
+                (() => {
+                  const expectedCnt = (booking.bookingDetails || []).reduce(
+                    (acc, d) =>
+                      acc + (d.bookingRooms || []).filter((r) => r.status === 'EXPECTED').length,
+                    0
+                  );
+                  return (
+                    expectedCnt >= 1 &&
+                    (booking.bookingType === 'GIT' || expectedCnt >= 2)
+                  );
+                })() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => onBatchCheckIn(booking)}
+                    className="bg-red-600 hover:bg-red-700 text-white"
+                  >
+                    <UserCheck className="w-4 h-4 mr-1.5" />
+                    Xếp phòng & Check-in Hàng Loạt
+                  </Button>
+                )}
+
+              {onBatchCheckOut &&
+                booking.status === 'CONFIRMED' &&
+                (() => {
+                  const checkedInCnt = (booking.bookingDetails || []).reduce(
+                    (acc, d) =>
+                      acc + (d.bookingRooms || []).filter((r) => r.status === 'CHECKED_IN').length,
+                    0
+                  );
+                  return (
+                    checkedInCnt >= 1 &&
+                    (booking.bookingType === 'GIT' || checkedInCnt >= 2)
+                  );
+                })() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onBatchCheckOut(booking)}
+                  >
+                    <LogOut className="w-4 h-4 mr-1.5 text-red-600" />
+                    Check-out Hàng Loạt
+                  </Button>
+                )}
+            </div>
           </div>
 
           {booking.bookingDetails?.map((detail) => (
@@ -416,7 +478,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                           {/* Thông tin số khách */}
                           <span className="text-xs text-neutral-500 hidden sm:inline-flex items-center gap-1">
                             <Users className="w-3.5 h-3.5 text-neutral-400" />
-                            {room.guestCount || 1} khách
+                            {getRoomGuestCount(room)} khách
                           </span>
                         </div>
 

@@ -9,8 +9,10 @@ import org.springframework.transaction.annotation.Transactional;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
+import vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRoomRepository;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingRoomService;
+import vn.edu.utc.hotel_booking.modules.booking.service.support.BookingRoomGuestCountSupport;
 
 import java.time.LocalDate;
 import java.util.Collection;
@@ -34,6 +36,36 @@ public class BookingRoomServiceImpl implements BookingRoomService {
     @Override
     @Transactional
     public BookingRoom save(BookingRoom bookingRoom) {
+        return bookingRoomRepository.save(bookingRoom);
+    }
+
+    @Override
+    @Transactional
+    public BookingRoom syncGuestCountsFromActiveGuests(
+            Long bookingRoomId,
+            Collection<StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+        if (bookingRoomId == null) {
+            return null;
+        }
+        BookingRoom bookingRoom = getEntityById(bookingRoomId);
+        return syncGuestCountsFromActiveGuests(bookingRoom, activeGuests, resetToDefaultWhenEmpty);
+    }
+
+    @Override
+    @Transactional
+    public BookingRoom syncGuestCountsFromActiveGuests(
+            BookingRoom bookingRoom,
+            Collection<StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+        if (bookingRoom == null) {
+            return null;
+        }
+        if (!BookingRoomGuestCountSupport.applyCountsFromActiveGuests(bookingRoom, activeGuests, resetToDefaultWhenEmpty)) {
+            return bookingRoom;
+        }
         return bookingRoomRepository.save(bookingRoom);
     }
 

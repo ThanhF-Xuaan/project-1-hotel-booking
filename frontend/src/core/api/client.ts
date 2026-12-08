@@ -288,6 +288,14 @@ export const apiClient = {
       throw err
     }
   },
+
+  getBlob: async (url: string, config?: AxiosRequestConfig): Promise<Blob> => {
+    const res = await axiosInstance.get(url, {
+      ...config,
+      responseType: 'blob',
+    })
+    return res.data as Blob
+  },
 }
 
 export default apiClient

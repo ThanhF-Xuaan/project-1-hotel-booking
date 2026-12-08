@@ -17,6 +17,7 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.BookingStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRoomRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAssignmentCandidateSearchDto;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAssignmentCandidateResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotTimelineResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomSlot;
@@ -297,5 +298,58 @@ class RoomInstanceServiceImplTest {
         assertThat(staleDirtySlot.getStatus()).isEqualTo("READY");
         assertThat(staleDirtySlot.getBookingRoomId()).isNull();
         verify(roomSlotRepository).save(staleDirtySlot);
+    }
+
+    @Test
+    @DisplayName("updateRoomStatusEntity - Khi chuyển sang READY, KHÔNG ghi đè slot OCCUPIED hoặc RESERVED")
+    void updateRoomStatusEntity_WhenReady_DoesNotOverwriteOccupiedSlot() {
+        LocalDate today = LocalDate.now();
+        RoomSlot occupiedSlot = RoomSlot.builder()
+                .id(5L)
+                .roomInstance(sampleRoom)
+                .slotDate(today)
+                .status("OCCUPIED")
+                .bookingRoomId(99L)
+                .build();
+
+        when(roomInstanceRepository.findByIdWithDetails(101)).thenReturn(Optional.of(sampleRoom));
+        when(roomInstanceRepository.save(sampleRoom)).thenReturn(sampleRoom);
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today)).thenReturn(Optional.of(occupiedSlot));
+
+        RoomInstance updated = roomInstanceService.updateRoomStatusEntity(101, "READY");
+
+        assertThat(updated.getCurrentStatus()).isEqualTo("READY");
+        assertThat(occupiedSlot.getStatus()).isEqualTo("OCCUPIED");
+        assertThat(occupiedSlot.getBookingRoomId()).isEqualTo(99L);
+        verify(roomSlotRepository, never()).save(any(RoomSlot.class));
+    }
+
+    @Test
+    @DisplayName("getTimelineSlots - Trả về lịch sử room_slots và giới hạn tối đa 62 ngày")
+    void getTimelineSlots_SuccessAndBoundsDateRange() {
+        LocalDate from = LocalDate.now().minusDays(2);
+        LocalDate requestedTo = from.plusDays(90);
+        LocalDate expectedBoundedTo = from.plusDays(62);
+
+        RoomSlot slot = RoomSlot.builder()
+                .id(10L)
+                .roomInstance(sampleRoom)
+                .slotDate(from)
+                .status("OCCUPIED")
+                .bookingRoomId(55L)
+                .build();
+
+        when(roomSlotRepository.findTimelineSlotsByHotelAndDateRange((short) 1, from, expectedBoundedTo))
+                .thenReturn(List.of(slot));
+
+        List<RoomSlotTimelineResponse> result = roomInstanceService.getTimelineSlots((short) 1, from, requestedTo);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).getRoomInstanceId()).isEqualTo(101);
+        assertThat(result.get(0).getRoomNumber()).isEqualTo("101");
+        assertThat(result.get(0).getSlotDate()).isEqualTo(from);
+        assertThat(result.get(0).getStatus()).isEqualTo("OCCUPIED");
+        assertThat(result.get(0).getBookingRoomId()).isEqualTo(55L);
+        verify(roomSlotRepository).findTimelineSlotsByHotelAndDateRange((short) 1, from, expectedBoundedTo);
     }
 }

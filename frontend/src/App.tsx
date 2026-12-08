@@ -24,6 +24,7 @@ const HolidayCalendarListPage = lazy(() => import('./modules/pricing/pages/Holid
 const SurchargeRuleListPage = lazy(() => import('./modules/pricing/pages/SurchargeRuleListPage'))
 const VoucherListPage = lazy(() => import('./modules/pricing/pages/VoucherListPage'))
 const BookingListPage = lazy(() => import('./modules/booking/pages/BookingListPage'))
+const GroupBookingLookupPage = lazy(() => import('./modules/booking-portal/pages/GroupBookingLookupPage'))
 const WalkInBookingPage = lazy(() => import('./modules/booking/pages/WalkInBookingPage'))
 const RoomingListImportPage = lazy(() => import('./modules/booking/pages/RoomingListImportPage'))
 const PolicyManagementPage = lazy(() => import('./modules/booking/pages/PolicyManagementPage'))
@@ -86,6 +87,7 @@ export function App() {
             <Route path="search" element={<SearchPage />} />
             <Route path="checkout" element={<CheckoutPage />} />
             <Route path="my-bookings" element={<MyBookingsPage />} />
+            <Route path="group-lookup" element={<GroupBookingLookupPage />} />
             <Route path="hotels/:hotelId/room-types/:hotelRoomTypeId" element={<RoomDetailsPage />} />
             <Route path="privacy" element={<PrivacyPage />} />
             <Route element={<ProtectedRoute roles={['CUSTOMER']} />}>
@@ -122,6 +124,7 @@ export function App() {
                 <Route path="/admin/groups" element={<GroupManagementPage />} />
                 <Route path="/booking/groups" element={<GroupManagementPage />} />
                 <Route path="/booking/lookup" element={<MyBookingsPage />} />
+                <Route path="/booking/group-lookup" element={<GroupBookingLookupPage />} />
               </Route>
               <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST']} />}>
                 <Route path="/booking/walk-in" element={<WalkInBookingPage />} />

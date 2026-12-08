@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261202-194500-add-2027-vat-rules-and-overlap-guard" author="utc-hotel-team">
+        <comment>Bo sung quy tac thue VAT 10% tu 2027-01-01 (sau khi NQ 204/2025/QH15 &amp; ND 174/2025/ND-CP het hieu luc) va rang buoc chong chong lan dai ngay</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261202-194500-add-2027-vat-rules-and-overlap-guard.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="false"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE vat_rules DROP CONSTRAINT IF EXISTS ex_vat_rules_no_overlap;
+                DELETE FROM vat_rules WHERE vat_code IN (
+                    'ROOM_VAT_10_2027',
+                    'FOOD_VAT_10_2027',
+                    'NON_ALCOHOLIC_DRINK_VAT_10_2027',
+                    'SUGARY_DRINK_VAT_10_2027',
+                    'RENTAL_VAT_10_2027',
+                    'TRANSPORT_VAT_10_2027',
+                    'LAUNDRY_VAT_10_2027',
+                    'SPA_VAT_10_2027',
+                    'OTHER_VAT_10_2027'
+                );
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

@@ -85,6 +85,40 @@ class BookingDailyRateServiceImplTest {
     }
 
     @Test
+    @DisplayName("calculateDailyRoomRevenue - Chỉ tính phòng CHECKED_IN/CHECKED_OUT và cộng đủ phí dịch vụ + VAT")
+    void calculateDailyRoomRevenue_ExcludesExpectedAndIncludesTaxFee() {
+        var checkedInRoom = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder()
+                .status(vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus.CHECKED_IN)
+                .build();
+        var expectedRoom = vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom.builder()
+                .status(vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus.EXPECTED)
+                .build();
+
+        BookingDailyRate stayedRate = BookingDailyRate.builder()
+                .id(1L)
+                .bookingRoom(checkedInRoom)
+                .netPrice(BigDecimal.valueOf(1000000))
+                .serviceFeeAmount(BigDecimal.valueOf(50000))
+                .vatAmount(BigDecimal.valueOf(84000))
+                .build();
+        BookingDailyRate unarrivedRate = BookingDailyRate.builder()
+                .id(2L)
+                .bookingRoom(expectedRoom)
+                .netPrice(BigDecimal.valueOf(2000000))
+                .serviceFeeAmount(BigDecimal.valueOf(100000))
+                .vatAmount(BigDecimal.valueOf(168000))
+                .build();
+
+        LocalDate date = LocalDate.of(2026, 6, 1);
+        when(bookingDailyRateRepository.findActiveDailyRatesForHotelAndDate((short) 1, date))
+                .thenReturn(List.of(stayedRate, unarrivedRate));
+
+        BigDecimal total = bookingDailyRateService.calculateDailyRoomRevenue((short) 1, date);
+
+        assertThat(total).isEqualByComparingTo(BigDecimal.valueOf(1134000));
+    }
+
+    @Test
     @DisplayName("calculateDailyRoomRevenue - Trả về 0 khi tham số là null")
     void calculateDailyRoomRevenue_NullArgs_ReturnsZero() {
         assertThat(bookingDailyRateService.calculateDailyRoomRevenue(null, LocalDate.now())).isEqualByComparingTo(BigDecimal.ZERO);

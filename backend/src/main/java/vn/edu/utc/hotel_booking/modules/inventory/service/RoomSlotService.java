@@ -12,6 +12,8 @@ public interface RoomSlotService {
 
     void occupySlots(Integer roomInstanceId, LocalDate checkIn, LocalDate checkOut);
 
+    void occupySlots(RoomInstance roomInstance, LocalDate checkIn, LocalDate checkOut, Long bookingRoomId);
+
     void markSlotsDirty(Integer roomInstanceId, LocalDate checkIn, LocalDate checkOut);
 
     void updateTodaySlotStatus(Integer roomInstanceId, String status);
@@ -19,4 +21,6 @@ public interface RoomSlotService {
     void swapSlots(Integer oldRoomId, RoomInstance newRoomInstance, LocalDate effectiveDate, LocalDate checkOutDate, Long bookingRoomId, boolean isInHouse);
 
     boolean isRoomBusyBetween(Integer roomInstanceId, LocalDate checkIn, LocalDate checkOut, Long excludeBookingRoomId);
+
+    boolean hasBlockingSlotForCheckIn(Integer roomInstanceId, LocalDate checkIn, LocalDate checkOut, Long excludeBookingRoomId);
 }

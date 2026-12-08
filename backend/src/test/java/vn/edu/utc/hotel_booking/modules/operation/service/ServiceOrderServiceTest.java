@@ -13,6 +13,8 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingDetail;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.operation.dto.request.ServiceOrderCreateRequest;
@@ -51,6 +53,8 @@ class ServiceOrderServiceTest {
     @Mock VatRuleService vatRuleService;
     @Mock OperationMapper operationMapper;
     @Mock vn.edu.utc.hotel_booking.modules.finance.service.FolioLedgerService folioLedgerService;
+    @Mock vn.edu.utc.hotel_booking.modules.finance.service.FinanceCashLedgerService financeCashLedgerService;
+    @Mock org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     ServiceOrderServiceImpl serviceOrderService;
@@ -387,5 +391,285 @@ class ServiceOrderServiceTest {
         assertThat(serviceOrderService.getDailyServiceRevenue(null, LocalDate.now())).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(serviceOrderService.getDailyServiceRevenue((short) 1, null)).isEqualByComparingTo(BigDecimal.ZERO);
         verifyNoInteractions(serviceOrderRepository);
+    }
+
+    @Test
+    @DisplayName("TC_GIT_009: Tạo đơn tiệc đoàn cấp CONTRACT với POST_TO_MASTER thành công")
+    void createOrder_ContractBanquet_PostToMaster_Success() {
+        GroupContract contract = GroupContract.builder()
+                .id(500L)
+                .contractNumber("HD-001")
+                .groupName("FPT Software")
+                .hotel(testHotel)
+                .status(GroupContractStatus.IN_HOUSE)
+                .build();
+
+        Menu galaMenu = Menu.builder()
+                .id(88)
+                .hotel(testHotel)
+                .menuType(MenuType.SERVICE)
+                .name("Set Tiệc Gala Dinner")
+                .basePrice(BigDecimal.valueOf(5_000_000))
+                .taxCategory(testMenu.getTaxCategory())
+                .status("ACTIVE")
+                .build();
+
+        when(bookingLookupService.getGroupContractEntityById(500L)).thenReturn(contract);
+        when(menuService.getEntityById(88)).thenReturn(galaMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(BigDecimal.TEN);
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(901L);
+            return so;
+        });
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .orderNumber(so.getOrderNumber())
+                    .referenceType(so.getReferenceType())
+                    .referenceId(so.getReferenceId())
+                    .paymentMethod(so.getPaymentMethod())
+                    .paymentStatus(so.getPaymentStatus())
+                    .totalAmount(so.getTotalAmount())
+                    .build();
+        });
+
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.CONTRACT)
+                .referenceId(500L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_MASTER)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(88).quantity(3).build()))
+                .build();
+
+        ServiceOrderResponse response = serviceOrderService.createOrder(request);
+
+        assertThat(response.getReferenceType()).isEqualTo(ServiceOrderReferenceType.CONTRACT);
+        assertThat(response.getPaymentMethod()).isEqualTo(ServiceOrderPaymentMethod.POST_TO_MASTER);
+        assertThat(response.getOrderNumber()).startsWith("SO-BANQUET-");
+        assertThat(response.getContractNumber()).isEqualTo("HD-001");
+        assertThat(response.getGroupName()).isEqualTo("FPT Software");
+        // 15,000,000 + 5% (750,000) = 15,750,000 + 10% VAT (1,575,000) = 17,325,000
+        assertThat(response.getTotalAmount()).isEqualByComparingTo("17325000.00");
+        verifyNoInteractions(folioLedgerService);
+        verify(eventPublisher, times(2)).publishEvent(any(vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent.class));
+        verify(eventPublisher).publishEvent(argThat((Object ev) ->
+                ev instanceof vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent cse
+                        && cse.phase() == vn.edu.utc.hotel_booking.modules.operation.event.ContractServiceOrderEvent.Phase.CREATED
+                        && cse.vatRate() != null
+                        && cse.vatRate().compareTo(new BigDecimal("10.00")) == 0));
+    }
+
+    @Test
+    @DisplayName("TC_GIT_009: Từ chối tạo đơn CONTRACT nếu hợp đồng chưa kích hoạt hoặc dùng POST_TO_ROOM")
+    void createOrder_ContractInvalidStatusOrPaymentMethod_ThrowsException() {
+        GroupContract draftContract = GroupContract.builder()
+                .id(501L)
+                .hotel(testHotel)
+                .status(GroupContractStatus.DRAFT)
+                .build();
+        when(bookingLookupService.getGroupContractEntityById(501L)).thenReturn(draftContract);
+
+        ServiceOrderCreateRequest draftRequest = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.CONTRACT)
+                .referenceId(501L)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+        assertThatThrownBy(() -> serviceOrderService.createOrder(draftRequest))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.GROUP_CONTRACT_INVALID_STATUS);
+
+        GroupContract activeContract = GroupContract.builder()
+                .id(502L)
+                .hotel(testHotel)
+                .status(GroupContractStatus.IN_HOUSE)
+                .build();
+        when(bookingLookupService.getGroupContractEntityById(502L)).thenReturn(activeContract);
+
+        ServiceOrderCreateRequest wrongPaymentRequest = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.CONTRACT)
+                .referenceId(502L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+        assertThatThrownBy(() -> serviceOrderService.createOrder(wrongPaymentRequest))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST_DATA);
+    }
+
+    @Test
+    @DisplayName("TC_GIT_010: Đơn POST_TO_ROOM cấp BOOKING_ROOM phải đồng bộ DEBIT FOOD_AND_BEVERAGE vào đúng Sub-Folio phòng")
+    void createOrder_BookingRoomPostToRoom_SyncsSubFolioDebit() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        vn.edu.utc.hotel_booking.modules.finance.entity.Folio subFolio = vn.edu.utc.hotel_booking.modules.finance.entity.Folio.builder()
+                .id(77L)
+                .folioNumber("FOL-BK12345678-301")
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(new BigDecimal("10.00"));
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(555L);
+            return so;
+        });
+        when(folioLedgerService.getOrCreateFolio(100L, 20L)).thenReturn(subFolio);
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .orderNumber(so.getOrderNumber())
+                    .referenceType(so.getReferenceType())
+                    .referenceId(so.getReferenceId())
+                    .totalAmount(so.getTotalAmount())
+                    .build();
+        });
+
+        ServiceOrderResponse response = serviceOrderService.createOrder(request);
+
+        assertThat(response.getId()).isEqualTo(555L);
+        verify(folioLedgerService).getOrCreateFolio(100L, 20L);
+        verify(folioLedgerService).postDebit(
+                eq(77L),
+                eq("FOOD_AND_BEVERAGE"),
+                eq("SERVICE_ORDER"),
+                eq(555L),
+                contains("Snack khoai tây Lays"),
+                eq(1),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                eq(new BigDecimal("10.00")),
+                any(BigDecimal.class),
+                any(BigDecimal.class),
+                eq("POST_TO_ROOM")
+        );
+    }
+
+    @Test
+    @DisplayName("TC_GIT_010: Fail-fast rollback nếu ghi nợ Folio cho đơn POST_TO_ROOM bị lỗi (không nuốt exception)")
+    void createOrder_PostToRoom_FolioFailure_ThrowsAndRollsBack() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        vn.edu.utc.hotel_booking.modules.finance.entity.Folio subFolio = vn.edu.utc.hotel_booking.modules.finance.entity.Folio.builder()
+                .id(77L)
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(BigDecimal.ZERO);
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(556L);
+            return so;
+        });
+        when(folioLedgerService.getOrCreateFolio(100L, 20L)).thenReturn(subFolio);
+        when(folioLedgerService.postDebit(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("DB constraint violation"));
+
+        assertThatThrownBy(() -> serviceOrderService.createOrder(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.FOLIO_SYNC_FAILED);
+    }
+
+    @Test
+    @DisplayName("TC_GIT_012: Đơn BOOKING_ROOM thanh toán CASH trả tại quầy KHÔNG ghi DEBIT vào Folio Ledger")
+    void createOrder_BookingRoomCash_DoesNotPostToFolio() {
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.CASH)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(2).build()))
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+        when(menuService.getEntityById(10)).thenReturn(testMenu);
+        when(vatRuleService.getActiveVatPercent(1, LocalDate.now())).thenReturn(BigDecimal.ZERO);
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            so.setId(557L);
+            return so;
+        });
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .paymentMethod(so.getPaymentMethod())
+                    .paymentStatus(so.getPaymentStatus())
+                    .build();
+        });
+
+        ServiceOrderResponse resp = serviceOrderService.createOrder(request);
+
+        assertThat(resp.getPaymentMethod()).isEqualTo(ServiceOrderPaymentMethod.CASH);
+        assertThat(resp.getPaymentStatus()).isEqualTo(ServiceOrderPaymentStatus.PAID);
+        verify(folioLedgerService, never()).postDebit(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(financeCashLedgerService, times(1)).recordDirectServiceOrderCashPayment(any(ServiceOrder.class));
+    }
+
+    @Test
+    @DisplayName("TC_GIT_012: Hủy đơn POS CASH đã PAID không hoàn tự động mà tạo Payment(REFUND, PENDING) chờ kế toán duyệt")
+    void updateStatus_CancelPaidCashOrder_CreatesPendingRefundForApproval() {
+        ServiceOrder existingOrder = ServiceOrder.builder()
+                .id(558L)
+                .hotel(testHotel)
+                .orderNumber("SO-558")
+                .referenceType(ServiceOrderReferenceType.WALK_IN)
+                .status(ServiceOrderStatus.PENDING)
+                .paymentMethod(ServiceOrderPaymentMethod.CASH)
+                .paymentStatus(ServiceOrderPaymentStatus.PAID)
+                .totalAmount(new BigDecimal("400000.00"))
+                .details(List.of(ServiceOrderDetail.builder().id(1L).menu(testMenu).quantity(2).build()))
+                .build();
+
+        when(serviceOrderRepository.findById(558L)).thenReturn(Optional.of(existingOrder));
+        when(serviceOrderRepository.save(any(ServiceOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(operationMapper.toResponse(any(ServiceOrder.class))).thenAnswer(inv -> {
+            ServiceOrder so = inv.getArgument(0);
+            return ServiceOrderResponse.builder()
+                    .id(so.getId())
+                    .status(so.getStatus())
+                    .paymentMethod(so.getPaymentMethod())
+                    .paymentStatus(so.getPaymentStatus())
+                    .build();
+        });
+
+        ServiceOrderResponse resp = serviceOrderService.updateStatus(558L, ServiceOrderStatus.CANCELLED);
+
+        assertThat(resp.getStatus()).isEqualTo(ServiceOrderStatus.CANCELLED);
+        verify(menuService).restoreStock(10, 2);
+        verify(folioLedgerService, never()).postCredit(any(), any(), any(), any(), any(), any());
+        verify(financeCashLedgerService, times(1)).recordServiceOrderRefundPending(eq(existingOrder), contains("SO-558"));
+    }
+
+    @Test
+    @DisplayName("SQ-12: Chặn POST_TO_ROOM khi phòng chưa Check-in (EXPECTED)")
+    void createOrder_PostToRoomWhenExpected_ThrowsRoomNotOccupied() {
+        testBookingRoom.setStatus(BookingRoomStatus.EXPECTED);
+        ServiceOrderCreateRequest request = ServiceOrderCreateRequest.builder()
+                .referenceType(ServiceOrderReferenceType.BOOKING_ROOM)
+                .referenceId(20L)
+                .paymentMethod(ServiceOrderPaymentMethod.POST_TO_ROOM)
+                .items(List.of(ServiceOrderCreateRequest.OrderItemRequest.builder().menuId(10).quantity(1).build()))
+                .build();
+
+        when(bookingLookupService.getBookingRoomEntityById(20L)).thenReturn(testBookingRoom);
+
+        assertThatThrownBy(() -> serviceOrderService.createOrder(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ROOM_NOT_OCCUPIED);
     }
 }

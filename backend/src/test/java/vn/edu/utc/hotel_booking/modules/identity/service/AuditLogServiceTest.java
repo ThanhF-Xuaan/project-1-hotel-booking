@@ -115,5 +115,27 @@ class AuditLogServiceTest {
         // Đảm bảo không tự ý xóa log để tuân thủ thời hạn lưu trữ tối thiểu 12 tháng theo Luật An ninh mạng 2018
         verify(auditLogRepository, never()).purgeOldAuditLogsExceedingLimit();
     }
+
+    @Test
+    @DisplayName("TC_GIT_019: recordLog escape an toàn xuống dòng và dấu backslash thành JSONB hợp lệ")
+    void recordLog_WithNewLinesAndBackslashes_ProducesValidJson() throws Exception {
+        auditLogService.recordLog(
+                null,
+                "GROUP_CONTRACT_CANCELLED",
+                "GROUP_CONTRACT",
+                "4",
+                null,
+                "[STAFF] Hủy hợp đồng GC-20261202-0CFF\nLý do: \"Thay đổi\" \\ đường dẫn",
+                "ADMIN_PORTAL",
+                "GroupContractService"
+        );
+
+        var captor = org.mockito.ArgumentCaptor.forClass(AuditLog.class);
+        verify(auditLogRepository).saveAndFlush(captor.capture());
+        String savedJson = captor.getValue().getNewValues();
+        var parsed = new com.fasterxml.jackson.databind.ObjectMapper().readTree(savedJson);
+        assertThat(parsed.get("message").asText()).contains("GC-20261202-0CFF");
+        assertThat(parsed.get("message").asText()).contains("\n");
+    }
 }
 

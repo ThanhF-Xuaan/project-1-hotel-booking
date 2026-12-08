@@ -1,3 +1,5 @@
+import type { EinvoiceStatus, InvoiceStatus } from './finance.types';
+
 export type MasterFolioStatus = 'OPEN' | 'LOCKED_FOR_SETTLEMENT' | 'SETTLED' | 'CLOSED';
 
 export type ChargeCategory =
@@ -30,6 +32,7 @@ export interface BillingRoutingRuleRequest {
 
 export interface MasterFolioLineItemDto {
   referenceId: number;
+  bookingRoomId?: number;
   itemType: string;
   chargeCategory: ChargeCategory;
   description: string;
@@ -44,6 +47,8 @@ export interface MasterFolioLineItemDto {
   vatRate?: number;
   vatAmount?: number;
   totalAmount: number;
+  originalTotalAmount?: number;
+  isCapSplit?: boolean;
   routingTarget: RoutingTarget;
   isManuallyAdjusted?: boolean;
   adjustmentReason?: string;
@@ -61,6 +66,34 @@ export interface SubFolioSummaryDto {
   personalDebitAmount: number;
   personalPaidAmount: number;
   personalBalance: number;
+  personalItems?: MasterFolioLineItemDto[];
+}
+
+export interface MasterFolioTransactionDto {
+  id: number;
+  transactionType: 'DEBIT' | 'CREDIT';
+  category: string;
+  sourceType: string;
+  sourceId?: number;
+  description: string;
+  quantity?: number;
+  unitPrice?: number;
+  subtotal?: number;
+  serviceFeeAmount?: number;
+  vatAmount?: number;
+  amount: number;
+  paymentMethod?: string;
+  referenceCode?: string;
+  postedAt: string;
+  postedBy: string;
+}
+
+export interface MasterFolioPaymentRequest {
+  amount: number;
+  paymentMethod?: string;
+  referenceCode?: string;
+  note?: string;
+  autoSettleWhenZero?: boolean;
 }
 
 export interface MasterFolioResponse {
@@ -68,6 +101,7 @@ export interface MasterFolioResponse {
   folioNumber: string;
   contractId: number;
   contractNumber?: string;
+  contractStatus?: string;
   hotelId: number;
   hotelName?: string;
   companyId: number;
@@ -86,9 +120,15 @@ export interface MasterFolioResponse {
   status: MasterFolioStatus;
   closedAt?: string;
   createdAt?: string;
+  b2bInvoiceId?: number;
+  b2bInvoiceNumber?: string;
+  b2bInvoiceStatus?: InvoiceStatus;
+  b2bEinvoiceStatus?: EinvoiceStatus;
+  b2bInvoiceDetailCount?: number;
   routingRules: BillingRoutingRuleResponse[];
   debits: MasterFolioLineItemDto[];
   subFolios: SubFolioSummaryDto[];
+  transactions?: MasterFolioTransactionDto[];
 }
 
 export interface MasterFolioAdjustmentRequest {

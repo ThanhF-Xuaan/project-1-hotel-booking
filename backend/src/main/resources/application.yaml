@@ -193,6 +193,8 @@ springdoc:
     tryItOutEnabled: true
 
 app:
+  invoice:
+    seller-tax-code: ${INVOICE_SELLER_TAX_CODE:0101234567}
   mail:
     from-address: ${MAIL_FROM_ADDRESS:booking@smartstay.utc.edu.vn}
     from-name: ${MAIL_FROM_NAME:SmartStay Hotel Booking}

@@ -192,4 +192,20 @@ class NightAuditServiceTest {
 
         verifyNoInteractions(bookingService);
     }
+
+    @Test
+    @DisplayName("executeNightAudit - Chặn chốt sổ cho ngày tương lai theo múi giờ Việt Nam (UTC+7)")
+    void executeNightAudit_FutureDate_ThrowsException() {
+        LocalDate tomorrowVn = LocalDate.now(java.time.ZoneOffset.ofHours(7)).plusDays(1);
+        NightAuditRequest request = NightAuditRequest.builder()
+                .hotelId((short) 1)
+                .auditDate(tomorrowVn)
+                .build();
+
+        assertThatThrownBy(() -> nightAuditService.executeNightAudit(request))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_REQUEST_DATA));
+
+        verifyNoInteractions(nightAuditRepository, hotelService, bookingService);
+    }
 }

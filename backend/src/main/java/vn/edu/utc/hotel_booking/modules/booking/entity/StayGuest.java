@@ -107,6 +107,27 @@ public class StayGuest extends BaseEntity {
     @Builder.Default
     String reasonForStay = "Du lịch";
 
+    @Column(name = "visa_number", length = 50)
+    String visaNumber;
+
+    @Column(name = "visa_expiry_date")
+    LocalDate visaExpiryDate;
+
+    @Column(name = "entry_date")
+    LocalDate entryDate;
+
+    @Column(name = "entry_port", length = 100)
+    String entryPort;
+
+    @Column(name = "missing_id_exception_reason", columnDefinition = "TEXT")
+    String missingIdExceptionReason;
+
+    @Column(name = "exception_approved_by")
+    Integer exceptionApprovedBy;
+
+    @Column(name = "exception_approved_at")
+    OffsetDateTime exceptionApprovedAt;
+
     @Column(name = "document_image_url", columnDefinition = "TEXT")
     String documentImageUrl;
 

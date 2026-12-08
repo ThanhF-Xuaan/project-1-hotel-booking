@@ -13,6 +13,8 @@ import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRepository;
+import vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository;
+import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
 import vn.edu.utc.hotel_booking.modules.finance.dto.response.PaymentResponse;
 import vn.edu.utc.hotel_booking.modules.finance.entity.*;
 import vn.edu.utc.hotel_booking.modules.finance.gateway.PaymentGateway;
@@ -50,6 +52,8 @@ class VnPayCallbackTest {
     @Mock TransactionRepository transactionRepository;
     @Mock InvoiceRepository invoiceRepository;
     @Mock BookingRepository bookingRepository;
+    @Mock GroupContractRepository groupContractRepository;
+    @Mock GroupContractService groupContractService;
     @Mock ServiceOrderRepository serviceOrderRepository;
     @Mock FinanceMapper financeMapper;
     @Mock FolioLedgerService folioLedgerService;
@@ -74,6 +78,7 @@ class VnPayCallbackTest {
         List<PaymentGateway> gateways = List.of(vnPayGateway);
         paymentService = new PaymentServiceImpl(
                 paymentRepository, transactionRepository, invoiceRepository, bookingRepository,
+                groupContractRepository, groupContractService,
                 serviceOrderRepository, financeMapper, folioLedgerService, redisTemplate, gateways);
         paymentService.setApplicationEventPublisher(eventPublisher);
 

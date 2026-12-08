@@ -20,6 +20,7 @@ import vn.edu.utc.hotel_booking.modules.operation.dto.request.LodgingQueueSearch
 import vn.edu.utc.hotel_booking.modules.operation.dto.response.LodgingQueueResponse;
 import vn.edu.utc.hotel_booking.modules.operation.entity.LodgingQueue;
 import vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest;
+import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingGuestCategory;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingQueueStatus;
 import vn.edu.utc.hotel_booking.modules.operation.mapper.LodgingQueueMapper;
 import vn.edu.utc.hotel_booking.modules.operation.repository.LodgingQueueRepository;
@@ -43,13 +44,26 @@ public class LodgingQueueServiceImpl implements LodgingQueueService {
         Short effectiveHotelId = resolveEffectiveHotelId(request.getHotelId());
         Pageable pageable = PageRequest.of(request.getPage(), request.getPageSize(), Sort.by("createdAt").descending());
 
-        Page<LodgingQueue> page = repository.search(
-                effectiveHotelId,
-                request.getStatus(),
-                request.getFromDate(),
-                request.getToDate(),
-                pageable
-        );
+        Page<LodgingQueue> page;
+        if (request.getCategory() == null) {
+            page = repository.search(
+                    effectiveHotelId,
+                    request.getStatus(),
+                    request.getFromDate(),
+                    request.getToDate(),
+                    pageable
+            );
+        } else {
+            boolean isVietnamese = request.getCategory() == LodgingGuestCategory.VIETNAMESE;
+            page = repository.searchByCategory(
+                    effectiveHotelId,
+                    request.getStatus(),
+                    request.getFromDate(),
+                    request.getToDate(),
+                    isVietnamese,
+                    pageable
+            );
+        }
 
         return PageResponse.from(page.map(mapper::toResponse));
     }

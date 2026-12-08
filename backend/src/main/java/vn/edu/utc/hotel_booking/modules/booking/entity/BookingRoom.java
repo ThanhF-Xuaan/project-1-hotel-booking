@@ -62,6 +62,9 @@ public class BookingRoom {
     @Builder.Default
     OffsetDateTime assignedAt = OffsetDateTime.now();
 
+    @Column(name = "checked_in_by")
+    Integer checkedInBy;
+
     @OneToMany(mappedBy = "bookingRoom", cascade = CascadeType.ALL, orphanRemoval = true)
     @Builder.Default
     List<StayGuest> stayGuests = new ArrayList<>();

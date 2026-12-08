@@ -14,11 +14,14 @@ import {
   RefreshCw,
   Printer,
   BedDouble,
+  FileCode2,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import Input from '../../../core/components/ui/Input';
 import Select from '../../../core/components/ui/Select';
 import { ConfirmModal } from '../../../core/components/ui/Modal';
+import { downloadFile } from '../../../core/utils/downloadFile';
+import { financeService } from '../services/finance.service';
 import { masterFolioService } from '../services/masterFolio.service';
 import type {
   MasterFolioResponse,
@@ -43,7 +46,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   const [folio, setFolio] = useState<MasterFolioResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'DEBITS' | 'SUB_FOLIOS' | 'ROUTING_RULES'>('DEBITS');
+  const [activeTab, setActiveTab] = useState<'DEBITS' | 'SUB_FOLIOS' | 'ROUTING_RULES' | 'TRANSACTIONS'>('DEBITS');
 
   // Adjustment Modal
   const [adjustingItem, setAdjustingItem] = useState<MasterFolioLineItemDto | null>(null);
@@ -52,7 +55,16 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   // Status Action Modals
   const [isLockConfirmOpen, setIsLockConfirmOpen] = useState<boolean>(false);
   const [isSettleConfirmOpen, setIsSettleConfirmOpen] = useState<boolean>(false);
+  const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState<boolean>(false);
   const [isActionLoading, setIsActionLoading] = useState<boolean>(false);
+  const [isExportingXml, setIsExportingXml] = useState<boolean>(false);
+  const [isIssuingInvoice, setIsIssuingInvoice] = useState<boolean>(false);
+  const [xmlNotice, setXmlNotice] = useState<string | null>(null);
+
+  const isContractTerminated =
+    folio?.contractStatus === 'CANCELLED' ||
+    folio?.contractStatus === 'CANCELLED_NO_DEPOSIT' ||
+    folio?.contractStatus === 'NO_SHOW';
 
   // Add Routing Rule form state
   const [newCategory, setNewCategory] = useState<ChargeCategory>('ROOM_RATE');
@@ -60,6 +72,12 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
   const [newMaxAmount, setNewMaxAmount] = useState<number | undefined>(undefined);
   const [isAddingRule, setIsAddingRule] = useState<boolean>(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
+
+  // Inline Edit Routing Rule state
+  const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
+  const [editTarget, setEditTarget] = useState<RoutingTarget>('MASTER');
+  const [editMaxAmount, setEditMaxAmount] = useState<string>('');
+  const [isUpdatingRule, setIsUpdatingRule] = useState<boolean>(false);
 
   const loadFolio = useCallback(async () => {
     setIsLoading(true);
@@ -110,6 +128,80 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
     setFolio(updatedFolio);
   };
 
+  const handleExportMasterInvoiceXml = async () => {
+    if (!folio) return;
+    try {
+      setIsExportingXml(true);
+      setXmlNotice(null);
+      const invRes = await financeService.createMasterFolioInvoice(folio.id);
+      const invoice = invRes.result;
+      if (!invoice) {
+        setXmlNotice('Không thể tạo dữ liệu Hóa đơn GTGT B2B từ Master Folio.');
+        return;
+      }
+      const xmlBlob = await financeService.exportInvoiceXml(invoice.id);
+      downloadFile(xmlBlob, `${invoice.invoiceNumber}_${folio.folioNumber}_DRAFT_ND123.xml`);
+      setXmlNotice(
+        `Đã xuất hóa đơn #${invoice.invoiceNumber} (${invoice.details?.length ?? 0} đầu mục, MST: ${
+          invoice.buyerTaxCode || 'N/A'
+        }) ra tệp XML chuẩn NĐ 123/2020 & NĐ 70/2025 (Dữ liệu nháp chờ ký số CQT).`
+      );
+      await loadFolio();
+    } catch (err: unknown) {
+      setXmlNotice(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Lỗi khi tạo Hóa đơn GTGT B2B & tải tệp XML.'
+      );
+    } finally {
+      setIsExportingXml(false);
+    }
+  };
+
+  const handleIssueMasterInvoice = async () => {
+    if (!folio?.b2bInvoiceId) return;
+    try {
+      setIsIssuingInvoice(true);
+      setXmlNotice(null);
+      const res = await financeService.issueInvoice(folio.b2bInvoiceId);
+      const issued = res.result;
+      if (issued) {
+        setXmlNotice(
+          `Đã phát hành chính thức hóa đơn #${issued.invoiceNumber} (Trạng thái HĐĐT: ${
+            issued.einvoiceStatus || 'ISSUED'
+          } — Bất biến theo NĐ 123/2020 & NĐ 70/2025).`
+        );
+      }
+      await loadFolio();
+    } catch (err: unknown) {
+      setXmlNotice(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Không thể phát hành chính thức Hóa đơn GTGT B2B.'
+      );
+    } finally {
+      setIsIssuingInvoice(false);
+    }
+  };
+
+  const handleConfirmCloseFolio = async () => {
+    if (!folio) return;
+    try {
+      setIsActionLoading(true);
+      const res = await masterFolioService.updateStatus(folio.id, {
+        status: 'CLOSED',
+        note: 'Đóng sổ Master Folio vĩnh viễn sau khi đã quyết toán và kết thúc lưu trú',
+      });
+      if (res.result) setFolio(res.result);
+      setIsCloseConfirmOpen(false);
+    } catch (err: unknown) {
+      alert(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          'Không thể đóng sổ vĩnh viễn Master Folio.'
+      );
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
+
   const handleConfirmLock = async () => {
     if (!folio) return;
     try {
@@ -131,11 +223,23 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
     if (!folio) return;
     try {
       setIsActionLoading(true);
-      const res = await masterFolioService.updateStatus(folio.id, {
-        status: 'SETTLED',
-        note: 'Đã hoàn tất thanh toán quyết toán đoàn và xuất hóa đơn tổng hợp',
-      });
-      if (res.result) setFolio(res.result);
+      let updated: MasterFolioResponse | undefined;
+      if ((folio.balance || 0) > 0) {
+        const payRes = await masterFolioService.recordPayment(folio.id, {
+          amount: folio.balance,
+          paymentMethod: 'BANK_TRANSFER',
+          note: 'Thanh toán quyết toán công nợ đoàn',
+          autoSettleWhenZero: true,
+        });
+        updated = payRes.result;
+      } else {
+        const res = await masterFolioService.updateStatus(folio.id, {
+          status: 'SETTLED',
+          note: 'Đã hoàn tất thanh toán quyết toán đoàn và xuất hóa đơn tổng hợp',
+        });
+        updated = res.result;
+      }
+      if (updated) setFolio(updated);
       setIsSettleConfirmOpen(false);
     } catch (err: unknown) {
       alert((err as { response?: { data?: { message?: string } } })?.response?.data?.message || 'Lỗi khi quyết toán');
@@ -153,7 +257,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       const payload: BillingRoutingRuleRequest = {
         chargeCategory: newCategory,
         routeTarget: newTarget,
-        maxCoveredAmount: newMaxAmount,
+        maxCoveredAmount: newTarget === 'MASTER' ? newMaxAmount : undefined,
         isActive: true,
       };
       await masterFolioService.addRoutingRule(folio.id, payload);
@@ -180,8 +284,43 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
     }
   };
 
+  const handleStartEditRule = (rule: NonNullable<MasterFolioResponse['routingRules']>[number]) => {
+    setRuleError(null);
+    setEditingRuleId(rule.id);
+    setEditTarget(rule.routeTarget);
+    setEditMaxAmount(rule.maxCoveredAmount != null ? String(rule.maxCoveredAmount) : '');
+  };
+
+  const handleSaveEditRule = async (rule: NonNullable<MasterFolioResponse['routingRules']>[number]) => {
+    if (!folio) return;
+    setRuleError(null);
+    const parsedMax = editMaxAmount.trim() !== '' ? Number(editMaxAmount.trim()) : undefined;
+    if (parsedMax !== undefined && (Number.isNaN(parsedMax) || parsedMax < 0)) {
+      setRuleError('Hạn mức tối đa không hợp lệ.');
+      return;
+    }
+    try {
+      setIsUpdatingRule(true);
+      await masterFolioService.updateRoutingRule(folio.id, rule.id, {
+        chargeCategory: rule.chargeCategory,
+        routeTarget: editTarget,
+        maxCoveredAmount: editTarget === 'MASTER' ? parsedMax : undefined,
+        isActive: rule.isActive,
+      });
+      setEditingRuleId(null);
+      await loadFolio();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data
+          ?.message || 'Lỗi khi cập nhật quy tắc định tuyến';
+      setRuleError(msg);
+    } finally {
+      setIsUpdatingRule(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 md:p-6 overflow-y-auto scrollbar-none">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 md:p-6 overflow-y-auto scrollbar-none">
       <div className="relative w-full max-w-5xl bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden my-auto flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="bg-neutral-900 text-white p-5 flex items-center justify-between border-b border-neutral-800 shrink-0">
@@ -274,8 +413,66 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   <div className="text-neutral-600 mt-1 truncate">
                     Địa chỉ: {folio.buyerAddress || 'Địa chỉ doanh nghiệp ghi nhận theo hợp đồng'}
                   </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-neutral-500 font-semibold">HĐ GTGT B2B:</span>
+                    {folio.b2bInvoiceNumber ? (
+                      <>
+                        <span className="font-mono font-bold text-neutral-900">#{folio.b2bInvoiceNumber}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                          TT: {folio.b2bInvoiceStatus || 'DRAFT'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full border font-bold ${
+                            folio.b2bEinvoiceStatus === 'ISSUED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : folio.b2bEinvoiceStatus === 'DRAFT_XML'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                          }`}
+                        >
+                          HĐĐT: {folio.b2bEinvoiceStatus || 'NOT_ISSUED'}
+                        </span>
+                        {typeof folio.b2bInvoiceDetailCount === 'number' && (
+                          <span className="text-neutral-500">({folio.b2bInvoiceDetailCount} đầu mục)</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-neutral-500 italic">Chưa tạo (Khóa sổ / Quyết toán để xuất)</span>
+                    )}
+                  </div>
                 </div>
               </div>
+
+              {/* Contract Terminated / Pending Refund Banner */}
+              {isContractTerminated && (
+                <div
+                  className={`rounded-2xl p-3.5 border text-xs flex items-start gap-2.5 ${
+                    folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-neutral-100 border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? 'text-amber-600'
+                        : 'text-neutral-600'
+                    }`}
+                  />
+                  <div>
+                    <div className="font-bold">
+                      {folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? `Hợp đồng đã chấm dứt — Đang khóa chờ Kế toán duyệt chi hoàn cọc (${formatVND(Math.abs(folio.balance))})`
+                        : 'Hợp đồng đã chấm dứt & Sổ cái đã khóa sổ hoàn tất'}
+                    </div>
+                    <p className="text-[11px] opacity-85 mt-0.5">
+                      {folio.status === 'LOCKED_FOR_SETTLEMENT' && folio.balance < 0
+                        ? 'Khoản phạt (nếu có) đã cấn trừ vào thu nhập khác (TK 711). Sau khi Kế toán duyệt lệnh hoàn tiền trong Thu Ngân & Hóa Đơn, Master Folio sẽ tự động chuyển sang CLOSED (balance = 0).'
+                        : 'Không áp dụng xuất Hóa đơn GTGT dịch vụ phòng đối với tiền phạt hủy / No-Show hợp đồng theo Thông tư 219/2013/TT-BTC.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* 4 Financial Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -309,15 +506,33 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   <span className="text-[10px] text-neutral-400 mt-0.5 block">Đã ghi nhận qua ngân hàng</span>
                 </div>
 
-                <div className="p-4 bg-red-50/60 rounded-2xl border border-red-200 shadow-xs">
-                  <span className="text-[11px] font-bold text-red-700 uppercase tracking-wider block">
-                    Dư Nợ Còn Phải Thu
+                <div
+                  className={`p-4 rounded-2xl border shadow-xs ${
+                    folio.balance < 0
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : 'bg-red-50/60 border-red-200'
+                  }`}
+                >
+                  <span
+                    className={`text-[11px] font-bold uppercase tracking-wider block ${
+                      folio.balance < 0 ? 'text-amber-800' : 'text-red-700'
+                    }`}
+                  >
+                    {folio.balance < 0 ? 'Hoàn Cọc Chờ Chi (Phải Trả)' : 'Dư Nợ Còn Phải Thu'}
                   </span>
-                  <div className="text-xl font-black text-red-600 mt-1 font-mono">
-                    {formatVND(folio.balance)}
+                  <div
+                    className={`text-xl font-black mt-1 font-mono ${
+                      folio.balance < 0 ? 'text-amber-700' : 'text-red-600'
+                    }`}
+                  >
+                    {formatVND(Math.abs(folio.balance))}
                   </div>
-                  <span className="text-[10px] text-red-600/70 font-semibold mt-0.5 block">
-                    Quyết toán xuất hóa đơn tổng
+                  <span
+                    className={`text-[10px] font-semibold mt-0.5 block ${
+                      folio.balance < 0 ? 'text-amber-700/80' : 'text-red-600/70'
+                    }`}
+                  >
+                    {folio.balance < 0 ? 'Chờ Kế toán duyệt lệnh hoàn tiền' : 'Quyết toán xuất hóa đơn tổng'}
                   </span>
                 </div>
               </div>
@@ -362,6 +577,19 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                   <ShieldCheck className="w-4 h-4" />
                   Quy Tắc Định Tuyến ({folio.routingRules?.length || 0})
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('TRANSACTIONS')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+                    activeTab === 'TRANSACTIONS'
+                      ? 'bg-neutral-900 text-white shadow-xs'
+                      : 'text-neutral-600 hover:bg-neutral-100'
+                  }`}
+                >
+                  <Receipt className="w-4 h-4" />
+                  Sổ Cái Bút Toán ({folio.transactions?.length || 0})
+                </button>
               </div>
 
               {/* TAB 1: DEBITS (Chi phí công ty chịu) */}
@@ -402,9 +630,16 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                             <tr key={`${item.referenceId}-${idx}`} className="hover:bg-neutral-50/60 transition-colors">
                               <td className="p-3 font-semibold text-neutral-900">
                                 <div>{item.description}</div>
-                                <span className="text-[10px] text-neutral-400 font-mono">
-                                  Loại: {item.chargeCategory}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                  <span className="text-[10px] text-neutral-400 font-mono">
+                                    Loại: {item.chargeCategory}
+                                  </span>
+                                  {item.isCapSplit && item.originalTotalAmount != null && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                      Hạn mức (Tổng gốc: {formatVND(item.originalTotalAmount)})
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-3 text-neutral-600 whitespace-nowrap">
                                 {item.itemDate || 'Trong kỳ lưu trú'}
@@ -482,48 +717,95 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                           </tr>
                         ) : (
                           folio.subFolios.map((sub, idx) => (
-                            <tr key={`${sub.bookingId}-${idx}`} className="hover:bg-neutral-50/60 transition-colors">
-                              <td className="p-3 font-black text-neutral-900 font-mono">
-                                {sub.roomNumber || 'Chưa gán'}
-                              </td>
-                              <td className="p-3 font-semibold text-neutral-900">
-                                {sub.guestName || 'Chưa nhập tên khách'}
-                              </td>
-                              <td className="p-3 text-neutral-600">
-                                {sub.roomTypeName || 'Hạng phòng đoàn'}
-                              </td>
-                              <td className="p-3 text-right font-mono text-emerald-700 font-bold">
-                                {formatVND(sub.coveredByMasterAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono text-amber-700 font-bold">
-                                {formatVND(sub.personalDebitAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono text-blue-700">
-                                {formatVND(sub.personalPaidAmount)}
-                              </td>
-                              <td className="p-3 text-right font-mono font-black">
-                                <span
-                                  className={
-                                    sub.personalBalance > 0
-                                      ? 'text-red-600'
-                                      : 'text-neutral-500'
-                                  }
-                                >
-                                  {formatVND(sub.personalBalance)}
-                                </span>
-                              </td>
-                              <td className="p-3 text-center whitespace-nowrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                    sub.personalBalance <= 0
-                                      ? 'bg-green-100 text-green-700'
-                                      : 'bg-red-100 text-red-700'
-                                  }`}
-                                >
-                                  {sub.personalBalance <= 0 ? 'Đã Thanh Toán' : 'Chưa Quyết Toán'}
-                                </span>
-                              </td>
-                            </tr>
+                            <React.Fragment key={`${sub.bookingId}-${sub.bookingRoomId ?? idx}`}>
+                              <tr className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 font-black text-neutral-900 font-mono">
+                                  {sub.roomNumber || 'Chưa gán'}
+                                </td>
+                                <td className="p-3 font-semibold text-neutral-900">
+                                  {sub.guestName || 'Chưa nhập tên khách'}
+                                </td>
+                                <td className="p-3 text-neutral-600">
+                                  {sub.roomTypeName || 'Hạng phòng đoàn'}
+                                </td>
+                                <td className="p-3 text-right font-mono text-emerald-700 font-bold">
+                                  {formatVND(sub.coveredByMasterAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono text-amber-700 font-bold">
+                                  {formatVND(sub.personalDebitAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono text-blue-700">
+                                  {formatVND(sub.personalPaidAmount)}
+                                </td>
+                                <td className="p-3 text-right font-mono font-black">
+                                  <span
+                                    className={
+                                      sub.personalBalance > 0
+                                        ? 'text-red-600'
+                                        : 'text-neutral-500'
+                                    }
+                                  >
+                                    {formatVND(sub.personalBalance)}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      sub.personalBalance <= 0
+                                        ? 'bg-green-100 text-green-700'
+                                        : 'bg-red-100 text-red-700'
+                                    }`}
+                                  >
+                                    {sub.personalBalance <= 0 ? 'Đã Thanh Toán' : 'Chưa Quyết Toán'}
+                                  </span>
+                                </td>
+                              </tr>
+                              {sub.personalItems && sub.personalItems.length > 0 && (
+                                <tr className="bg-amber-50/30">
+                                  <td colSpan={8} className="px-4 py-2.5">
+                                    <div className="space-y-1.5">
+                                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                                        Chi tiết phát sinh cá nhân phòng {sub.roomNumber || 'N/A'} ({sub.personalItems.length} mục)
+                                      </div>
+                                      <div className="divide-y divide-amber-200/60 border border-amber-200/70 rounded-xl bg-white">
+                                        {sub.personalItems.map((pItem, pIdx) => (
+                                          <div
+                                            key={`${pItem.itemType}-${pItem.referenceId}-${pIdx}`}
+                                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                                          >
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="font-semibold text-neutral-900">{pItem.description}</span>
+                                              <span className="text-[10px] font-mono text-neutral-500">[{pItem.chargeCategory}]</span>
+                                              {pItem.isCapSplit && pItem.originalTotalAmount != null && (
+                                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                                  Vượt hạn mức (Tổng gốc: {formatVND(pItem.originalTotalAmount)})
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                              <span className="font-mono font-bold text-red-700">
+                                                {formatVND(pItem.totalAmount)}
+                                              </span>
+                                              {folio.status !== 'SETTLED' && folio.status !== 'CLOSED' && (
+                                                <Button
+                                                  variant="outline"
+                                                  size="sm"
+                                                  onClick={() => handleOpenAdjustment(pItem)}
+                                                  leftIcon={<ArrowRightLeft className="w-3 h-3" />}
+                                                  className="text-[10px] py-0.5 px-2"
+                                                >
+                                                  Điều chuyển sang Master
+                                                </Button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           ))
                         )}
                       </tbody>
@@ -569,7 +851,12 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                         </label>
                         <Select<RoutingTarget>
                           value={newTarget}
-                          onChange={(val) => setNewTarget(val)}
+                          onChange={(val) => {
+                            setNewTarget(val);
+                            if (val === 'SUB_FOLIO') {
+                              setNewMaxAmount(undefined);
+                            }
+                          }}
                           options={[
                             { value: 'MASTER', label: 'MASTER (Doanh nghiệp chịu)' },
                             { value: 'SUB_FOLIO', label: 'SUB_FOLIO (Khách tự trả)' },
@@ -579,17 +866,18 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
 
                       <div>
                         <label className="block text-[11px] font-bold text-neutral-700 mb-1">
-                          Hạn mức tối đa (Để trống = Vô hạn)
+                          Hạn mức tối đa / phòng {newTarget === 'SUB_FOLIO' ? '(Khóa)' : '(Trống = Vô hạn)'}
                         </label>
                         <Input
                           type="number"
-                          placeholder="Không giới hạn"
-                          value={newMaxAmount ?? ''}
+                          placeholder={newTarget === 'SUB_FOLIO' ? 'Không áp dụng (Khách tự trả)' : 'Không giới hạn'}
+                          disabled={newTarget === 'SUB_FOLIO'}
+                          value={newTarget === 'SUB_FOLIO' ? '' : (newMaxAmount ?? '')}
                           onChange={(e) =>
                             setNewMaxAmount(e.target.value ? Number(e.target.value) : undefined)
                           }
                           min="0"
-                          step="100000"
+                          step="any"
                         />
                       </div>
 
@@ -624,50 +912,187 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                             </td>
                           </tr>
                         ) : (
-                          folio.routingRules.map((rule) => (
-                            <tr key={rule.id} className="hover:bg-neutral-50/60 transition-colors">
-                              <td className="p-3 font-mono text-neutral-500 font-bold">#{rule.id}</td>
-                              <td className="p-3 font-bold text-neutral-900">{rule.chargeCategory}</td>
-                              <td className="p-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                                    rule.routeTarget === 'MASTER'
-                                      ? 'bg-blue-100 text-blue-800'
-                                      : 'bg-amber-100 text-amber-800'
-                                  }`}
-                                >
-                                  {rule.routeTarget === 'MASTER'
-                                    ? 'MASTER (Doanh nghiệp chịu)'
-                                    : 'SUB_FOLIO (Khách cá nhân)'}
-                                </span>
-                              </td>
-                              <td className="p-3 font-mono text-neutral-700">
-                                {rule.maxCoveredAmount
-                                  ? formatVND(rule.maxCoveredAmount)
-                                  : 'Không giới hạn hạn mức'}
-                              </td>
-                              <td className="p-3 text-center">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    rule.isActive ? 'bg-green-100 text-green-700' : 'bg-neutral-200 text-neutral-600'
-                                  }`}
-                                >
-                                  {rule.isActive ? 'Đang hiệu lực' : 'Đã vô hiệu'}
-                                </span>
-                              </td>
-                              <td className="p-3 text-center">
-                                {rule.isActive && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRule(rule.id)}
-                                    className="text-xs font-bold text-red-600 hover:text-red-700 cursor-pointer"
+                          folio.routingRules.map((rule) => {
+                            const isEditing = editingRuleId === rule.id;
+                            return (
+                              <tr key={rule.id} className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 font-mono text-neutral-500 font-bold">#{rule.id}</td>
+                                <td className="p-3 font-bold text-neutral-900">{rule.chargeCategory}</td>
+                                <td className="p-3">
+                                  {isEditing ? (
+                                    <select
+                                      value={editTarget}
+                                      onChange={(e) => {
+                                        const next = e.target.value as RoutingTarget;
+                                        setEditTarget(next);
+                                        if (next === 'SUB_FOLIO') {
+                                          setEditMaxAmount('');
+                                        }
+                                      }}
+                                      className="h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-800 focus:ring-2 focus:ring-red-600 focus:outline-none"
+                                    >
+                                      <option value="MASTER">MASTER (Doanh nghiệp chịu)</option>
+                                      <option value="SUB_FOLIO">SUB_FOLIO (Khách cá nhân)</option>
+                                    </select>
+                                  ) : (
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                        rule.routeTarget === 'MASTER'
+                                          ? 'bg-blue-100 text-blue-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {rule.routeTarget === 'MASTER'
+                                        ? 'MASTER (Doanh nghiệp chịu)'
+                                        : 'SUB_FOLIO (Khách cá nhân)'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-3 font-mono text-neutral-700">
+                                  {isEditing ? (
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="any"
+                                      disabled={editTarget === 'SUB_FOLIO'}
+                                      placeholder={editTarget === 'SUB_FOLIO' ? 'Không áp dụng' : 'Không giới hạn'}
+                                      value={editTarget === 'SUB_FOLIO' ? '' : editMaxAmount}
+                                      onChange={(e) => setEditMaxAmount(e.target.value)}
+                                      className="w-36 h-8 px-2.5 bg-white border border-neutral-300 rounded-lg text-xs font-semibold text-neutral-900 focus:ring-2 focus:ring-red-600 focus:outline-none disabled:bg-neutral-100 disabled:text-neutral-400"
+                                    />
+                                  ) : rule.routeTarget === 'SUB_FOLIO' ? (
+                                    'Không tài trợ (Khách tự trả)'
+                                  ) : rule.maxCoveredAmount ? (
+                                    formatVND(rule.maxCoveredAmount)
+                                  ) : (
+                                    'Không giới hạn hạn mức'
+                                  )}
+                                </td>
+                                <td className="p-3 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      rule.isActive ? 'bg-green-100 text-green-700' : 'bg-neutral-200 text-neutral-600'
+                                    }`}
                                   >
-                                    Vô hiệu hóa
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          ))
+                                    {rule.isActive ? 'Đang hiệu lực' : 'Đã vô hiệu'}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  {rule.isActive && (
+                                    <div className="inline-flex items-center gap-2.5">
+                                      {isEditing ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={isUpdatingRule}
+                                            onClick={() => handleSaveEditRule(rule)}
+                                            className="text-xs font-bold text-emerald-600 hover:text-emerald-700 disabled:opacity-50 cursor-pointer"
+                                          >
+                                            {isUpdatingRule ? 'Đang lưu...' : 'Lưu'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isUpdatingRule}
+                                            onClick={() => setEditingRuleId(null)}
+                                            className="text-xs font-bold text-neutral-500 hover:text-neutral-700 cursor-pointer"
+                                          >
+                                            Hủy
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditRule(rule)}
+                                            className="text-xs font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
+                                          >
+                                            Sửa
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteRule(rule.id)}
+                                            className="text-xs font-bold text-red-600 hover:text-red-700 cursor-pointer"
+                                          >
+                                            Vô hiệu hóa
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: MASTER FOLIO TRANSACTIONS (Sổ cái bút toán kép) */}
+              {activeTab === 'TRANSACTIONS' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-neutral-500">
+                      Nhật ký bút toán bất biến của Master Folio (<code className="font-mono">master_folio_transactions</code>): ghi Có khoản cọc 50%, ghi Nợ tiệc/hội nghị, hoàn hủy và quyết toán.
+                    </p>
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                      Cọc bảo toàn: <strong className="font-mono">{formatVND(folio.depositCredited)}</strong>
+                    </span>
+                  </div>
+
+                  <div className="border border-neutral-200 rounded-2xl overflow-hidden">
+                    <table className="w-full text-left text-xs text-neutral-700">
+                      <thead className="bg-neutral-100 text-neutral-900 font-bold uppercase text-[10px] tracking-wider border-b border-neutral-200">
+                        <tr>
+                          <th className="p-3">Loại / Nhóm</th>
+                          <th className="p-3">Diễn giải</th>
+                          <th className="p-3">Chứng từ</th>
+                          <th className="p-3">Người ghi</th>
+                          <th className="p-3 text-right">Số tiền</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-200">
+                        {!folio.transactions || folio.transactions.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="p-8 text-center text-neutral-400">
+                              Chưa có bút toán nào được ghi nhận trong sổ cái Master Folio.
+                            </td>
+                          </tr>
+                        ) : (
+                          folio.transactions.map((tx) => {
+                            const isCredit = tx.transactionType === 'CREDIT';
+                            return (
+                              <tr key={tx.id} className="hover:bg-neutral-50/60 transition-colors">
+                                <td className="p-3 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      isCredit
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-red-50 text-red-700 border-red-200'
+                                    }`}
+                                  >
+                                    {tx.transactionType} · {tx.category}
+                                  </span>
+                                </td>
+                                <td className="p-3 font-medium text-neutral-900">{tx.description}</td>
+                                <td className="p-3 font-mono text-[11px] text-neutral-500">
+                                  {tx.sourceType}
+                                  {tx.referenceCode ? ` (${tx.referenceCode})` : ''}
+                                </td>
+                                <td className="p-3 text-neutral-500 whitespace-nowrap">{tx.postedBy}</td>
+                                <td
+                                  className={`p-3 text-right font-mono font-bold whitespace-nowrap ${
+                                    isCredit ? 'text-emerald-700' : 'text-red-700'
+                                  }`}
+                                >
+                                  {isCredit ? '-' : '+'}
+                                  {formatVND(tx.amount)}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -680,17 +1105,58 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
 
         {/* Footer Actions */}
         {folio && (
-          <div className="bg-neutral-50 px-6 py-4 border-t border-neutral-200 flex items-center justify-between gap-4 shrink-0">
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="md"
-                onClick={() => window.print()}
-                leftIcon={<Printer className="w-4 h-4" />}
-              >
-                In Sổ Cái Master Folio
-              </Button>
-            </div>
+          <div className="bg-neutral-50 px-6 py-4 border-t border-neutral-200 space-y-2.5 shrink-0">
+            {xmlNotice && (
+              <div className="px-3 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-center justify-between gap-2">
+                <span>{xmlNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setXmlNotice(null)}
+                  className="text-blue-600 hover:text-blue-900 font-bold cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={() => window.print()}
+                  leftIcon={<Printer className="w-4 h-4" />}
+                >
+                  In Sổ Cái Master Folio
+                </Button>
+                <Button
+                  variant="outline"
+                  size="md"
+                  isLoading={isExportingXml}
+                  disabled={folio.status === 'OPEN' || isContractTerminated}
+                  title={
+                    isContractTerminated
+                      ? 'Hợp đồng đã hủy/No-Show: không xuất Hóa đơn GTGT dịch vụ phòng'
+                      : folio.status === 'OPEN'
+                      ? 'Vui lòng Khóa Sổ Chờ Quyết Toán trước khi tạo Hóa đơn GTGT B2B & XML'
+                      : 'Tạo/đồng bộ đủ đầu mục Công ty chịu và tải tệp XML chuẩn NĐ 123/2020 & NĐ 70/2025'
+                  }
+                  onClick={handleExportMasterInvoiceXml}
+                  leftIcon={<FileCode2 className="w-4 h-4 text-red-600" />}
+                >
+                  Xuất HĐ GTGT B2B & XML (NĐ 123/70)
+                </Button>
+                {!isContractTerminated && folio.b2bInvoiceId && folio.b2bEinvoiceStatus !== 'ISSUED' && (
+                  <Button
+                    variant="outline"
+                    size="md"
+                    isLoading={isIssuingInvoice}
+                    onClick={handleIssueMasterInvoice}
+                    leftIcon={<ShieldCheck className="w-4 h-4 text-emerald-600" />}
+                  >
+                    Phát Hành Chính Thức (ISSUED)
+                  </Button>
+                )}
+              </div>
 
             <div className="flex items-center gap-3">
               {folio.status === 'OPEN' && (
@@ -704,7 +1170,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                 </Button>
               )}
 
-              {folio.status === 'LOCKED_FOR_SETTLEMENT' && (
+              {!isContractTerminated && folio.status === 'LOCKED_FOR_SETTLEMENT' && (
                 <>
                   <Button
                     variant="outline"
@@ -732,9 +1198,21 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
                 </>
               )}
 
+              {folio.status === 'SETTLED' && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => setIsCloseConfirmOpen(true)}
+                  leftIcon={<Lock className="w-4 h-4" />}
+                >
+                  Đóng Sổ Hoàn Tất (CLOSED)
+                </Button>
+              )}
+
               <Button variant="secondary" size="md" onClick={onClose}>
                 Đóng
               </Button>
+            </div>
             </div>
           </div>
         )}
@@ -743,6 +1221,7 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
       {/* Routing Adjustment Modal */}
       {folio && (
         <RoutingAdjustmentModal
+          key={`${adjustingItem?.itemType ?? 'none'}-${adjustingItem?.referenceId ?? 'none'}-${adjustingItem?.routingTarget ?? 'none'}`}
           isOpen={isAdjustmentOpen}
           onClose={() => setIsAdjustmentOpen(false)}
           masterFolioId={folio.id}
@@ -768,12 +1247,24 @@ export const MasterFolioModal: React.FC<MasterFolioModalProps> = ({
         isOpen={isSettleConfirmOpen}
         onClose={() => setIsSettleConfirmOpen(false)}
         onConfirm={handleConfirmSettle}
-        title="Xác Nhận Quyết Toán Đoàn & Đóng Sổ?"
+        title="Xác Nhận Quyết Toán Đoàn & Thu Đủ Công Nợ?"
         description={`Bạn đang xác nhận doanh nghiệp đối tác đã thanh toán đủ số dư nợ còn lại ${formatVND(
           folio?.balance
-        )}. Hệ thống sẽ hoàn tất quyết toán hợp đồng đoàn.`}
+        )}. Hệ thống sẽ chuyển sổ cái sang SETTLED (sau khi 100% phòng Check-out & xuất HĐ B2B sẽ đóng vĩnh viễn CLOSED).`}
         confirmText="Xác nhận Quyết toán"
         variant="primary"
+        isLoading={isActionLoading}
+      />
+
+      {/* Confirm Close Permanently Modal */}
+      <ConfirmModal
+        isOpen={isCloseConfirmOpen}
+        onClose={() => setIsCloseConfirmOpen(false)}
+        onConfirm={handleConfirmCloseFolio}
+        title="Đóng Sổ Master Folio Vĩnh Viễn (CLOSED)?"
+        description="Sau khi chuyển CLOSED, toàn bộ sổ cái Master Folio sẽ khóa chỉ đọc (Read-only) phục vụ lưu trữ kiểm toán. Yêu cầu toàn bộ phòng trong đoàn đã kết thúc lưu trú và công nợ bằng 0."
+        confirmText="Đóng Sổ Vĩnh Viễn"
+        variant="danger"
         isLoading={isActionLoading}
       />
     </div>

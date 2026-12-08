@@ -11,7 +11,9 @@ import vn.edu.utc.hotel_booking.modules.booking.dto.response.RoomOccupancyDto;
 import vn.edu.utc.hotel_booking.modules.booking.entity.Booking;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoom;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus;
+import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRepository;
+import vn.edu.utc.hotel_booking.modules.booking.repository.GroupContractRepository;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingDailyRateService;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingDetailService;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
@@ -33,6 +35,7 @@ import java.util.Optional;
 public class BookingLookupServiceImpl implements BookingLookupService {
 
     BookingRepository bookingRepository;
+    GroupContractRepository groupContractRepository;
     BookingRoomService bookingRoomService;
     BookingDetailService bookingDetailService;
     BookingDailyRateService bookingDailyRateService;
@@ -185,11 +188,33 @@ public class BookingLookupServiceImpl implements BookingLookupService {
     }
 
     @Override
+    public GroupContract getGroupContractEntityById(Long contractId) {
+        if (contractId == null) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "ID hợp đồng đoàn không được để trống");
+        }
+        return groupContractRepository.findById(contractId)
+                .orElseThrow(() -> new AppException(ErrorCode.GROUP_CONTRACT_NOT_FOUND, "Không tìm thấy hợp đồng đoàn ID: " + contractId));
+    }
+
+    @Override
     public List<vn.edu.utc.hotel_booking.modules.booking.entity.BookingDailyRate> getActiveDailyRatesForHotelsAndDateRange(
             List<Short> hotelIds,
             LocalDate startDate,
             LocalDate endDate
     ) {
         return bookingDailyRateService.findActiveDailyRatesForHotelsAndDateRange(hotelIds, startDate, endDate);
+    }
+
+    @Override
+    @Transactional
+    public void syncBookingRoomGuestCounts(
+            Long bookingRoomId,
+            Collection<vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+        if (bookingRoomId == null) {
+            return;
+        }
+        bookingRoomService.syncGuestCountsFromActiveGuests(bookingRoomId, activeGuests, resetToDefaultWhenEmpty);
     }
 }

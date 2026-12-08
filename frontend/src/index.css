@@ -60,3 +60,28 @@
   -ms-overflow-style: none !important; /* IE and Edge */
   scrollbar-width: none !important; /* Firefox */
 }
+
+/* ==========================================================================
+   CHUẨN HÓA & LÀM ĐẸP Ô CHỌN NGÀY / GIỜ TRÊN TOÀN HỆ THỐNG
+   ========================================================================== */
+input[type="date"],
+input[type="datetime-local"] {
+  color-scheme: light;
+  font-variant-numeric: tabular-nums;
+  accent-color: #dc2626;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 8px;
+  opacity: 0.7;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+  background-color: #fef2f2;
+}

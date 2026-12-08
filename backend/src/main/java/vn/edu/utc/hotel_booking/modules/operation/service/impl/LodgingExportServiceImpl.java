@@ -50,14 +50,27 @@ public class LodgingExportServiceImpl implements LodgingExportService {
         if (cutOffHour < 0 || cutOffHour > 23) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Giờ chốt dữ liệu phải từ 0 đến 23");
         }
+        if (request.getFromDate() != null && request.getDate() != null && request.getFromDate().isAfter(request.getDate())) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Từ ngày không được sau ngày báo cáo");
+        }
+        OffsetDateTime fromInclusive = request.getFromDate() != null
+                ? request.getFromDate().atStartOfDay().atOffset(REPORT_OFFSET)
+                : null;
         OffsetDateTime cutoffExclusive = request.getDate().atTime(cutOffHour, 0).plusHours(1).atOffset(REPORT_OFFSET);
 
         boolean isVietnamese = (request.getCategory() == LodgingGuestCategory.VIETNAMESE);
-        List<LodgingQueue> queueItems = lodgingQueueRepository.findPendingForExport(
-                request.getHotelId(),
-                cutoffExclusive,
-                isVietnamese
-        );
+        List<LodgingQueue> queueItems = fromInclusive != null
+                ? lodgingQueueRepository.findPendingForExportInRange(
+                        request.getHotelId(),
+                        fromInclusive,
+                        cutoffExclusive,
+                        isVietnamese
+                )
+                : lodgingQueueRepository.findPendingForExport(
+                        request.getHotelId(),
+                        cutoffExclusive,
+                        isVietnamese
+                );
 
         if (queueItems.isEmpty()) {
             throw new AppException(ErrorCode.LODGING_EXPORT_EMPTY, "Không có dữ liệu khách lưu trú phù hợp để xuất file khai báo");
@@ -66,7 +79,7 @@ public class LodgingExportServiceImpl implements LodgingExportService {
         // Queue locks serialize all edits; refresh after acquiring them, before reading workbook fields.
         for (LodgingQueue item : queueItems) entityManager.refresh(item.getStayGuest());
         // The query may have evaluated guest predicates before waiting for a queue lock.
-        queueItems = queueItems.stream().filter(item -> matchesReportScope(item, cutoffExclusive, isVietnamese))
+        queueItems = queueItems.stream().filter(item -> matchesReportScope(item, fromInclusive, cutoffExclusive, isVietnamese))
                 .sorted(Comparator.comparing((LodgingQueue q) -> q.getStayGuest().getCheckInTime())
                 .thenComparing(LodgingQueue::getId)).toList();
         if (queueItems.isEmpty()) throw new AppException(ErrorCode.LODGING_EXPORT_EMPTY);
@@ -92,9 +105,10 @@ public class LodgingExportServiceImpl implements LodgingExportService {
         }
     }
 
-    private boolean matchesReportScope(LodgingQueue item, OffsetDateTime cutoffExclusive, boolean isVietnamese) {
+    private boolean matchesReportScope(LodgingQueue item, OffsetDateTime fromInclusive, OffsetDateTime cutoffExclusive, boolean isVietnamese) {
         var guest = item.getStayGuest();
         if (Boolean.TRUE.equals(guest.getIsDeleted()) || guest.getCheckInTime() == null
+                || (fromInclusive != null && guest.getCheckInTime().isBefore(fromInclusive))
                 || !guest.getCheckInTime().isBefore(cutoffExclusive) || guest.getNationality() == null) return false;
         boolean vietnamese = List.of("việt nam", "viet nam", "vietnam")
                 .contains(guest.getNationality().toLowerCase(java.util.Locale.ROOT));

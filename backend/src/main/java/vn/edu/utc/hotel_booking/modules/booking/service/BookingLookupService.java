@@ -116,6 +116,16 @@ public interface BookingLookupService {
     java.util.List<Booking> getBookingsByContractId(Long contractId);
 
     /**
+     * Tra cứu thực thể GroupContract theo ID (ném ngoại lệ GROUP_CONTRACT_NOT_FOUND nếu không tìm thấy)
+     *
+     * @param contractId ID hợp đồng đoàn
+     * @return Thực thể GroupContract
+     */
+    default vn.edu.utc.hotel_booking.modules.booking.entity.GroupContract getGroupContractEntityById(Long contractId) {
+        throw new UnsupportedOperationException("getGroupContractEntityById chưa được triển khai");
+    }
+
+    /**
      * Tra cứu giá phòng hoạt động theo danh sách khách sạn và khoảng ngày (cho báo cáo BI cấp cao)
      *
      * @param hotelIds Danh sách ID khách sạn
@@ -128,4 +138,15 @@ public interface BookingLookupService {
             java.time.LocalDate startDate,
             java.time.LocalDate endDate
     );
+
+    /**
+     * Đồng bộ lại số lượng khách (adultCount, childCount, infantCount, guestCount) trên BookingRoom
+     * dựa theo tập StayGuest đang hoạt động của phòng đó.
+     */
+    default void syncBookingRoomGuestCounts(
+            Long bookingRoomId,
+            java.util.Collection<vn.edu.utc.hotel_booking.modules.booking.entity.StayGuest> activeGuests,
+            boolean resetToDefaultWhenEmpty
+    ) {
+    }
 }

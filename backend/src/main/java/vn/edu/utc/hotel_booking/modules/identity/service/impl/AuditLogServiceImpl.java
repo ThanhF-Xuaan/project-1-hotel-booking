@@ -1,5 +1,6 @@
 package vn.edu.utc.hotel_booking.modules.identity.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -11,6 +12,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
+import vn.edu.utc.hotel_booking.common.util.SecurityUtils;
 import vn.edu.utc.hotel_booking.modules.identity.dto.request.AuditLogSearchDto;
 import vn.edu.utc.hotel_booking.modules.identity.dto.response.AuditLogResponse;
 import vn.edu.utc.hotel_booking.modules.identity.entity.AuditLog;
@@ -20,11 +22,15 @@ import vn.edu.utc.hotel_booking.modules.identity.repository.AuditLogRepository;
 import vn.edu.utc.hotel_booking.modules.identity.repository.StaffRepository;
 import vn.edu.utc.hotel_booking.modules.identity.service.AuditLogService;
 
+import java.util.Map;
+
 @Service
 @RequiredArgsConstructor
 @Slf4j
 @Transactional(readOnly = true)
 public class AuditLogServiceImpl implements AuditLogService {
+
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
     private final AuditLogRepository auditLogRepository;
     private final StaffRepository staffRepository;
@@ -71,10 +77,7 @@ public class AuditLogServiceImpl implements AuditLogService {
                           String ipAddress,
                           String userAgent) {
         try {
-            Staff staff = null;
-            if (staffId != null) {
-                staff = staffRepository.findById(staffId).orElse(null);
-            }
+            Staff staff = resolveActorStaff(staffId, ipAddress);
 
             AuditLog logEntry = AuditLog.builder()
                     .staff(staff)
@@ -96,14 +99,42 @@ public class AuditLogServiceImpl implements AuditLogService {
         }
     }
 
+    private Staff resolveActorStaff(Integer staffId, String actorOrIp) {
+        if (staffId != null) {
+            return staffRepository.findById(staffId).orElse(null);
+        }
+        if ("SYSTEM".equalsIgnoreCase(actorOrIp)
+                || "SYSTEM_NIGHT_AUDIT".equalsIgnoreCase(actorOrIp)
+                || "SYSTEM_SCHEDULER".equalsIgnoreCase(actorOrIp)
+                || "ONLINE_CORPORATE_PORTAL".equalsIgnoreCase(actorOrIp)) {
+            return null;
+        }
+        return SecurityUtils.getCurrentUserKeycloakId()
+                .flatMap(staffRepository::findByKeycloakIdAndIsDeletedFalse)
+                .or(() -> SecurityUtils.getCurrentUsername()
+                        .filter(u -> !"anonymousUser".equalsIgnoreCase(u))
+                        .flatMap(staffRepository::findByUsernameAndIsDeletedFalse))
+                .orElse(null);
+    }
+
     private String toJsonSafe(String value) {
         if (!StringUtils.hasText(value)) {
             return null;
         }
         String trimmed = value.trim();
         if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-            return trimmed;
+            try {
+                JSON_MAPPER.readTree(trimmed);
+                return trimmed;
+            } catch (Exception ignored) {
+                // Chuỗi bắt đầu bằng {/[ nhưng không phải JSON hợp lệ -> bọc vào message JSON an toàn
+            }
         }
-        return "{\"message\":\"" + trimmed.replace("\"", "\\\"") + "\"}";
+        try {
+            return JSON_MAPPER.writeValueAsString(Map.of("message", trimmed));
+        } catch (Exception e) {
+            String escaped = trimmed.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+            return "{\"message\":\"" + escaped + "\"}";
+        }
     }
 }

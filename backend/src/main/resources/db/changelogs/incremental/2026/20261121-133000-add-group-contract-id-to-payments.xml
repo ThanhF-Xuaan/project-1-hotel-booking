@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261121-133000-add-group-contract-id-to-payments" author="utc-hotel-team">
+        <comment>Bo sung group_contract_id vao payments va transactions ho tro thanh toan VNPay sandbox cho khach doan GIT</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261121-133000-add-group-contract-id-to-payments.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                DROP INDEX IF EXISTS idx_transactions_group_contract_id;
+                DROP INDEX IF EXISTS idx_payments_group_contract_id;
+                ALTER TABLE transactions DROP COLUMN IF EXISTS group_contract_id;
+                ALTER TABLE payments DROP COLUMN IF EXISTS group_contract_id;
+                ALTER TABLE payments ALTER COLUMN booking_id SET NOT NULL;
+                ALTER TABLE transactions ALTER COLUMN booking_id SET NOT NULL;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>
+

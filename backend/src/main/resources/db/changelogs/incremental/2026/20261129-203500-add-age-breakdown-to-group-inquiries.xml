@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261129-203500-add-age-breakdown-to-group-inquiries" author="utc-hotel-team">
+        <comment>Bo sung adults_count, children_count, infants_count vao bang group_inquiries</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261129-203500-add-age-breakdown-to-group-inquiries.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                ALTER TABLE group_inquiries
+                    DROP COLUMN IF EXISTS infants_count,
+                    DROP COLUMN IF EXISTS children_count,
+                    DROP COLUMN IF EXISTS adults_count;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

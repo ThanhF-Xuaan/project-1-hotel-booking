@@ -31,6 +31,8 @@ import TimelineRackView from '../components/TimelineRackView';
 import BookingDetailModal from '../components/BookingDetailModal';
 import RoomAssignModal, { type RoomAssignTarget } from '../components/RoomAssignModal';
 import BookingAddChargeModal from '../components/BookingAddChargeModal';
+import { GroupCheckInModal } from '../components/GroupCheckInModal';
+import { GroupCheckOutModal } from '../components/GroupCheckOutModal';
 import type {
   BookingResponse,
   BookingStatus,
@@ -40,7 +42,10 @@ import type {
   SurchargeProposalResponse,
   RoomSwapResponse,
 } from '../types/booking.types';
-import type { RoomInstanceDto } from '../../inventory/types/inventory.types';
+import type {
+  RoomInstanceDto,
+  RoomSlotBatchStatusRequest,
+} from '../../inventory/types/inventory.types';
 
 export const BookingListPage: React.FC = () => {
   const [bookings, setBookings] = useState<BookingResponse[]>([]);
@@ -170,6 +175,8 @@ export const BookingListPage: React.FC = () => {
   // Room Swap Modal
   const [isSwapModalOpen, setIsSwapModalOpen] = useState(false);
   const [swapTarget, setSwapTarget] = useState<RoomSwapTarget | null>(null);
+  const [batchCheckInBookingId, setBatchCheckInBookingId] = useState<number | null>(null);
+  const [batchCheckOutBookingId, setBatchCheckOutBookingId] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -769,6 +776,36 @@ export const BookingListPage: React.FC = () => {
     }
   };
 
+  const handleBatchUpdateRoomSlots = async (request: RoomSlotBatchStatusRequest) => {
+    try {
+      const res = await roomInstanceService.batchUpdateSlotStatus(request);
+      const count = res?.result?.updatedCount ?? request.cells.length;
+      setActionSuccessMessage(`Đã cập nhật hàng loạt ${count} ô phòng sang ${request.targetStatus}!`);
+      const hotelIdToRefresh =
+        selectedHotelId ||
+        request.hotelId ||
+        (hotelList.length > 0 ? hotelList[0].id : undefined);
+      if (hotelIdToRefresh) {
+        await loadTimelineData(hotelIdToRefresh);
+      } else {
+        loadData();
+        const roomsRes = await roomInstanceService.filter({
+          pageSize: 500,
+          sortBy: 'roomNumber',
+          sortDirection: 'ASC',
+        });
+        if (roomsRes.result) setAvailableRooms(roomsRes.result.content || []);
+      }
+    } catch (err: unknown) {
+      console.error('Lỗi cập nhật hàng loạt trạng thái phòng:', err);
+      const errorMsg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        'Không thể cập nhật hàng loạt trạng thái phòng.';
+      alert(`Thao tác thất bại: ${errorMsg}`);
+      throw err;
+    }
+  };
+
   const getStatusBadge = (status: BookingStatus) => {
     switch (status) {
       case 'CONFIRMED':
@@ -880,6 +917,7 @@ export const BookingListPage: React.FC = () => {
           onOpenRoomNoShow={handlePromptRoomNoShow}
           onOpenStayGuests={handleOpenStayGuestsFromTimeline}
           onUpdateRoomStatus={handleUpdateRoomPhysicalStatus}
+          onBatchUpdateRoomSlots={handleBatchUpdateRoomSlots}
           hotelList={hotelList}
           selectedHotelId={selectedHotelId}
           onSelectHotelId={(hotelId) => {
@@ -1145,7 +1183,65 @@ export const BookingListPage: React.FC = () => {
         onAddCharge={handleOpenChargeModal}
         onDeleteCharge={handlePromptDeleteCharge}
         onNoShowBooking={handleOpenNoShowModal}
+        onBatchCheckIn={(b) => setBatchCheckInBookingId(b.id)}
+        onBatchCheckOut={(b) => setBatchCheckOutBookingId(b.id)}
       />
+
+      {batchCheckInBookingId !== null && (
+        <GroupCheckInModal
+          isOpen={true}
+          onClose={() => setBatchCheckInBookingId(null)}
+          bookingId={batchCheckInBookingId}
+          onSuccess={async () => {
+            await loadData();
+            const hotelIdToRefresh =
+              selectedHotelId ||
+              selectedBooking?.hotelId ||
+              (hotelList.length > 0 ? hotelList[0].id : undefined);
+            if (hotelIdToRefresh) {
+              void loadTimelineData(hotelIdToRefresh);
+            }
+            if (selectedBooking) {
+              try {
+                const updated = await bookingService.getById(selectedBooking.id);
+                if (updated.result) {
+                  setSelectedBooking(updated.result);
+                }
+              } catch (err) {
+                console.warn('Không thể làm mới chi tiết booking sau check-in hàng loạt:', err);
+              }
+            }
+          }}
+        />
+      )}
+
+      {batchCheckOutBookingId !== null && (
+        <GroupCheckOutModal
+          isOpen={true}
+          onClose={() => setBatchCheckOutBookingId(null)}
+          bookingId={batchCheckOutBookingId}
+          onSuccess={async () => {
+            await loadData();
+            const hotelIdToRefresh =
+              selectedHotelId ||
+              selectedBooking?.hotelId ||
+              (hotelList.length > 0 ? hotelList[0].id : undefined);
+            if (hotelIdToRefresh) {
+              void loadTimelineData(hotelIdToRefresh);
+            }
+            if (selectedBooking) {
+              try {
+                const updated = await bookingService.getById(selectedBooking.id);
+                if (updated.result) {
+                  setSelectedBooking(updated.result);
+                }
+              } catch (err) {
+                console.warn('Không thể làm mới chi tiết booking sau check-out hàng loạt:', err);
+              }
+            }
+          }}
+        />
+      )}
 
       <StayGuestBookingLink />
 

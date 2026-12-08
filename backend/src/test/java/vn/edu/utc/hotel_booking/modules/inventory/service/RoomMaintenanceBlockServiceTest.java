@@ -515,4 +515,43 @@ class RoomMaintenanceBlockServiceTest {
         assertThat(count).isEqualTo(1);
         assertThat(overdueBlock.getStatus()).isEqualTo("COMPLETED");
     }
+
+    @Test
+    @DisplayName("Case 14: releaseBlock - Giữ nguyên lịch sử slot quá khứ và chỉ mở khóa slot từ hôm nay trở đi")
+    void releaseBlock_PreservesPastHistoricalSlotsAndResetsFuture() {
+        LocalDate today = LocalDate.now();
+        RoomMaintenanceBlock block = RoomMaintenanceBlock.builder()
+                .id(102L)
+                .roomInstance(room)
+                .blockType("OOS")
+                .startDate(today.minusDays(2))
+                .endDate(today.plusDays(1))
+                .status("ACTIVE")
+                .build();
+
+        RoomSlot pastSlot = RoomSlot.builder()
+                .id(11L).roomInstance(room).slotDate(today.minusDays(1))
+                .status("MAINTENANCE").maintenanceBlock(block).build();
+        RoomSlot todaySlot = RoomSlot.builder()
+                .id(12L).roomInstance(room).slotDate(today)
+                .status("MAINTENANCE").maintenanceBlock(block).build();
+
+        when(repository.findById(102L)).thenReturn(Optional.of(block));
+        when(roomInstanceRepository.findByIdWithLock(101)).thenReturn(Optional.of(room));
+        when(roomSlotRepository.findByMaintenanceBlockIdWithLock(102L)).thenReturn(List.of(pastSlot, todaySlot));
+        when(repository.existsByRoomInstanceIdAndStatus(101, "ACTIVE")).thenReturn(false);
+        when(roomSlotRepository.findByRoomInstanceIdAndSlotDate(101, today)).thenReturn(Optional.of(todaySlot));
+        when(repository.save(any(RoomMaintenanceBlock.class))).thenReturn(block);
+        when(mapper.toResponse(block)).thenReturn(RoomMaintenanceBlockResponse.builder().id(102L).status("COMPLETED").build());
+
+        service.complete(102L);
+
+        assertThat(block.getStatus()).isEqualTo("COMPLETED");
+        assertThat(pastSlot.getStatus()).isEqualTo("MAINTENANCE");
+        assertThat(pastSlot.getMaintenanceBlock()).isEqualTo(block);
+        assertThat(todaySlot.getStatus()).isEqualTo("READY");
+        assertThat(todaySlot.getMaintenanceBlock()).isNull();
+        verify(roomSlotRepository, never()).save(pastSlot);
+        verify(roomSlotRepository, atLeastOnce()).save(todaySlot);
+    }
 }

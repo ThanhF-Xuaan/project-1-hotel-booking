@@ -5,6 +5,7 @@ import lombok.*;
 import lombok.experimental.FieldDefaults;
 import lombok.experimental.SuperBuilder;
 import vn.edu.utc.hotel_booking.common.dto.BaseSearchDto;
+import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingGuestCategory;
 import vn.edu.utc.hotel_booking.modules.operation.entity.enums.LodgingQueueStatus;
 
 import java.time.OffsetDateTime;
@@ -28,4 +29,7 @@ public class LodgingQueueSearchDto extends BaseSearchDto {
 
     @Schema(description = "Thời gian đến")
     OffsetDateTime toDate;
+
+    @Schema(description = "Phân loại nhóm khách (VIETNAMESE hoặc FOREIGNER)", example = "VIETNAMESE")
+    LodgingGuestCategory category;
 }

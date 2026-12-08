@@ -210,6 +210,7 @@ class BookingRoomSwapTest {
         assertThat(stayGuest.getRoomNumber()).isEqualTo("102");
         assertThat(stayGuest.getRoom()).isEqualTo(room102);
         verify(stayGuestService).syncLodgingQueueForBookingRoom(500L);
+        verify(stayGuestService).syncLodgingQueueOnRoomSwap(500L, "101", "102");
 
         // Verify không tạo charge vì cùng hạng
         verifyNoInteractions(bookingChargeService);
@@ -428,5 +429,34 @@ class BookingRoomSwapTest {
         assertThatThrownBy(() -> bookingService.swapRoom(500L, request))
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST_DATA);
+    }
+
+    @Test
+    @DisplayName("Kịch bản 9: Đổi phòng khi chưa Check-in (EXPECTED) cập nhật StayGuest nhưng KHÔNG đẩy vào LodgingQueue BCA")
+    void swapRoom_expectedRoom_updatesStayGuestWithoutSyncingLodgingQueue() {
+        bookingRoom.setStatus(BookingRoomStatus.EXPECTED);
+
+        RoomSwapRequest request = RoomSwapRequest.builder()
+                .targetRoomInstanceId(102)
+                .effectiveDate(LocalDate.now())
+                .reason("Sắp xếp lại phòng trước khi khách đến")
+                .build();
+
+        when(bookingRoomService.getEntityById(500L)).thenReturn(bookingRoom);
+        when(roomInstanceService.getEntityById(102)).thenReturn(room102);
+        when(bookingRoomService.findOverlappingAssignedRooms(eq(102), any(LocalDate.class), any(LocalDate.class)))
+                .thenReturn(Collections.emptyList());
+        when(roomSwapRecordService.save(any(RoomSwapRecord.class))).thenReturn(RoomSwapRecord.builder()
+                .id(101L)
+                .swapDate(LocalDate.now())
+                .effectiveDate(LocalDate.now())
+                .build());
+
+        RoomSwapResponse response = bookingService.swapRoom(500L, request);
+
+        assertThat(response.getNewRoomNumber()).isEqualTo("102");
+        assertThat(stayGuest.getRoomNumber()).isEqualTo("102");
+        assertThat(stayGuest.getRoom()).isEqualTo(room102);
+        verifyNoInteractions(stayGuestService);
     }
 }

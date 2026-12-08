@@ -6,7 +6,10 @@ import jakarta.validation.Valid;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import vn.edu.utc.hotel_booking.common.annotation.Auditable;
@@ -156,8 +159,65 @@ public class BookingController {
     @PostMapping("/rooms/{bookingRoomId}/check-in")
     @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
     @Operation(summary = "Thực hiện Check-in nhận phòng")
-    public ApiResponse<BookingResponse> checkIn(@PathVariable Long bookingRoomId) {
-        return ApiResponse.success("Check-in nhận phòng thành công", bookingService.checkIn(bookingRoomId));
+    public ApiResponse<BookingResponse> checkIn(
+            @PathVariable Long bookingRoomId,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.RoomCheckInRequest request) {
+        return ApiResponse.success("Check-in nhận phòng thành công", bookingService.checkIn(bookingRoomId, request));
+    }
+
+    @GetMapping("/{id}/check-in-preview")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Xem trước điều kiện xếp phòng & Check-in hàng loạt cho đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> previewBatchCheckIn(
+            @PathVariable Long id) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-in thành công", bookingService.previewBatchCheckIn(id));
+    }
+
+    @PostMapping("/{id}/assign-rooms-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Xếp phòng hàng loạt hoặc tự động gán phòng READY trống cho đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInPreviewResponse> batchAssignRooms(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupBatchAssignRoomsRequest request) {
+        return ApiResponse.success("Gán phòng hàng loạt thành công", bookingService.batchAssignRooms(id, request));
+    }
+
+    @Auditable(
+            actionType = "BATCH_CHECK_IN",
+            entityName = "Booking",
+            entityId = "#id.toString()",
+            description = "'Check-in hàng loạt cho đơn đặt phòng #' + #id"
+    )
+    @PostMapping("/{id}/check-in-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Check-in hàng loạt nhiều phòng trong đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckInResultResponse> batchCheckIn(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckInRequest request) {
+        return ApiResponse.success("Check-in hàng loạt thành công", bookingService.batchCheckIn(id, request));
+    }
+
+    @GetMapping("/{id}/check-out-preview")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Xem trước công nợ phòng và phụ thu trả phòng muộn (LATE_CHECKOUT) trước khi Check-out hàng loạt")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutPreviewResponse> previewBatchCheckOut(
+            @PathVariable Long id) {
+        return ApiResponse.success("Lấy thông tin chuẩn bị Check-out hàng loạt thành công", bookingService.previewBatchCheckOut(id));
+    }
+
+    @Auditable(
+            actionType = "BATCH_CHECK_OUT",
+            entityName = "Booking",
+            entityId = "#id.toString()",
+            description = "'Check-out hàng loạt cho đơn đặt phòng #' + #id"
+    )
+    @PostMapping("/{id}/check-out-batch")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST')")
+    @Operation(summary = "Check-out hàng loạt nhiều phòng trong đơn đặt phòng")
+    public ApiResponse<vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupCheckOutResultResponse> batchCheckOut(
+            @PathVariable Long id,
+            @RequestBody(required = false) vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupCheckOutRequest request) {
+        return ApiResponse.success("Check-out hàng loạt thành công", bookingService.batchCheckOut(id, request));
     }
 
     @Auditable(
@@ -271,6 +331,17 @@ public class BookingController {
             @Valid @RequestBody BookingCancelRequest request
     ) {
         return ApiResponse.success("Hủy phòng thành công", bookingService.cancelBookingRoom(bookingRoomId, request));
+    }
+
+    @GetMapping("/{id}/rooming-list/template")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
+    @Operation(summary = "Tải file Excel mẫu Rooming List động theo hợp đồng/booking và chính sách độ tuổi khách sạn")
+    public ResponseEntity<byte[]> downloadRoomingListTemplate(@PathVariable Long id) {
+        byte[] content = bookingService.generateRoomingListTemplate(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"rooming-list-booking-" + id + ".xlsx\"")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(content);
     }
 
     @PostMapping(value = "/{id}/rooming-list/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

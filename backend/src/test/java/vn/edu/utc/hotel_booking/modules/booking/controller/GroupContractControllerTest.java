@@ -17,7 +17,9 @@ import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCancelRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractCreateRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractDepositRequest;
+import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractQuoteRequest;
 import vn.edu.utc.hotel_booking.modules.booking.dto.request.GroupContractSearchDto;
+import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractQuoteResponse;
 import vn.edu.utc.hotel_booking.modules.booking.dto.response.GroupContractResponse;
 import vn.edu.utc.hotel_booking.modules.booking.entity.GroupContractStatus;
 import vn.edu.utc.hotel_booking.modules.booking.service.GroupContractService;
@@ -233,5 +235,47 @@ class GroupContractControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, containsString("Bao_Cao_Hop_Dong_Doan_")));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/group-contracts/quote: Báo giá hợp đồng giao thoa VAT trả về HTTP 200")
+    void quoteContract_shouldReturn200Ok() throws Exception {
+        GroupContractQuoteRequest request = GroupContractQuoteRequest.builder()
+                .hotelId((short) 1)
+                .checkInDate(LocalDate.of(2026, 12, 31))
+                .checkOutDate(LocalDate.of(2027, 1, 2))
+                .roomBlocks(List.of(
+                        GroupContractCreateRequest.ContractRoomBlockItem.builder()
+                                .hotelRoomTypeId(10)
+                                .blockedRooms(6)
+                                .negotiatedRatePerNight(new BigDecimal("2500000"))
+                                .build()
+                ))
+                .build();
+
+        GroupContractQuoteResponse response = GroupContractQuoteResponse.builder()
+                .nights(2)
+                .totalRooms(6)
+                .subtotalAmount(new BigDecimal("30000000.00"))
+                .serviceFeeRate(new BigDecimal("5.00"))
+                .serviceFeeAmount(new BigDecimal("1500000.00"))
+                .vatRate(new BigDecimal("9.00"))
+                .vatAmount(new BigDecimal("2835000.00"))
+                .totalContractValue(new BigDecimal("34335000.00"))
+                .depositRate(new BigDecimal("50.00"))
+                .depositAmount(new BigDecimal("17167500.00"))
+                .build();
+
+        when(groupContractService.quoteContract(any(GroupContractQuoteRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/group-contracts/quote")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.result.vatRate").value(9.00))
+                .andExpect(jsonPath("$.result.vatAmount").value(2835000.00))
+                .andExpect(jsonPath("$.result.totalContractValue").value(34335000.00))
+                .andExpect(jsonPath("$.result.depositAmount").value(17167500.00));
     }
 }

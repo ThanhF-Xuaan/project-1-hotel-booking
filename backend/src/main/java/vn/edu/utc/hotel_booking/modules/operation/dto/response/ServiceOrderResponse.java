@@ -29,6 +29,9 @@ public class ServiceOrderResponse {
     String bookingNumber;
     Integer roomInstanceId;
     String roomNumber;
+    Long contractId;
+    String contractNumber;
+    String groupName;
 
     BigDecimal subTotal;
     BigDecimal serviceFeeRate;

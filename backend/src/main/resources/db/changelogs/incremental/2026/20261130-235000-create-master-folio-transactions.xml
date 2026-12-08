@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261130-235000-create-master-folio-transactions" author="utc-hotel-team">
+        <comment>Tao bang so cai but toan kep master_folio_transactions cho Master Folio doan (DEPOSIT, BANQUET, SURCHARGE, VOID, SETTLEMENT) va backfill du lieu hien co</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261130-235000-create-master-folio-transactions.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                DROP TABLE IF EXISTS master_folio_transactions CASCADE;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

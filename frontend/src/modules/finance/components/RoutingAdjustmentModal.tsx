@@ -57,6 +57,7 @@ export const RoutingAdjustmentModal: React.FC<RoutingAdjustmentModalProps> = ({
     try {
       setIsSubmitting(true);
       const res = await masterFolioService.adjustRouting(masterFolioId, {
+        bookingRoomId: item.bookingRoomId,
         referenceId: item.referenceId,
         itemType: item.itemType,
         chargeCategory,
@@ -83,7 +84,7 @@ export const RoutingAdjustmentModal: React.FC<RoutingAdjustmentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
       <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="bg-neutral-900 text-white px-6 py-4 flex items-center justify-between">
@@ -180,8 +181,8 @@ export const RoutingAdjustmentModal: React.FC<RoutingAdjustmentModalProps> = ({
           <Input
             label="Số tiền điều chuyển (VNĐ) *"
             type="number"
-            min="1000"
-            step="1000"
+            min="1"
+            step="any"
             value={amount}
             onChange={(e) => setAmount(Math.max(0, Number(e.target.value) || 0))}
             leftIcon={<DollarSign className="w-4 h-4 text-neutral-400" />}

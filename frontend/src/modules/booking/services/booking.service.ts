@@ -2,6 +2,15 @@ import { apiClient } from '../../../core/api/client';
 import type { PageResponse } from '../../../core/api/types';
 import type { RoomInstanceDto } from '../../inventory/types/inventory.types';
 import type {
+  GroupBatchAssignRoomsRequest,
+  GroupCheckInPreviewResponse,
+  GroupCheckInRequest,
+  GroupCheckInResultResponse,
+  GroupCheckOutPreviewResponse,
+  GroupCheckOutRequest,
+  GroupCheckOutResultResponse,
+} from '../types/groupBooking.types';
+import type {
   BookingCreateRequest,
   BookingSearchDto,
   BookingResponse,
@@ -78,8 +87,23 @@ export const bookingService = {
   previewSurcharge: (bookingRoomId: number, data: SurchargePreviewRequest) =>
     apiClient.post<SurchargeProposalResponse>(`${BASE_URL}/rooms/${bookingRoomId}/preview-surcharge`, data),
 
-  checkIn: (bookingRoomId: number) =>
-    apiClient.post<BookingResponse>(`${BASE_URL}/rooms/${bookingRoomId}/check-in`, {}),
+  checkIn: (bookingRoomId: number, data?: Record<string, unknown>) =>
+    apiClient.post<BookingResponse>(`${BASE_URL}/rooms/${bookingRoomId}/check-in`, data || {}),
+
+  previewBatchCheckIn: (bookingId: number) =>
+    apiClient.get<GroupCheckInPreviewResponse>(`${BASE_URL}/${bookingId}/check-in-preview`),
+
+  batchAssignRooms: (bookingId: number, data?: GroupBatchAssignRoomsRequest) =>
+    apiClient.post<GroupCheckInPreviewResponse>(`${BASE_URL}/${bookingId}/assign-rooms-batch`, data || {}),
+
+  batchCheckIn: (bookingId: number, data?: GroupCheckInRequest) =>
+    apiClient.post<GroupCheckInResultResponse>(`${BASE_URL}/${bookingId}/check-in-batch`, data || {}),
+
+  previewBatchCheckOut: (bookingId: number) =>
+    apiClient.get<GroupCheckOutPreviewResponse>(`${BASE_URL}/${bookingId}/check-out-preview`),
+
+  batchCheckOut: (bookingId: number, data?: GroupCheckOutRequest) =>
+    apiClient.post<GroupCheckOutResultResponse>(`${BASE_URL}/${bookingId}/check-out-batch`, data || {}),
 
   getCheckoutSettlement: (bookingRoomId: number) =>
     apiClient.get<CheckoutSettlementResponse>(`${BASE_URL}/rooms/${bookingRoomId}/checkout-settlement`),
@@ -127,6 +151,9 @@ export const bookingService = {
       `${BASE_URL}/${bookingId}/rooming-list/confirm`,
       data
     ),
+
+  downloadRoomingListTemplate: (bookingId: number) =>
+    apiClient.getBlob(`${BASE_URL}/${bookingId}/rooming-list/template`),
 
   getVacantRooms: (hotelId?: number, checkInDate?: string, checkOutDate?: string) => {
     const params = new URLSearchParams();

@@ -17,6 +17,7 @@ import java.time.LocalDate;
 public class MasterFolioLineItemDto {
 
     Long referenceId;
+    Long bookingRoomId;
     String itemType; // 'ROOM_RATE', 'BOOKING_CHARGE', 'SERVICE_ORDER_DETAIL'
     ChargeCategory chargeCategory;
     String description;
@@ -31,6 +32,8 @@ public class MasterFolioLineItemDto {
     BigDecimal vatRate;
     BigDecimal vatAmount;
     BigDecimal totalAmount;
+    BigDecimal originalTotalAmount;
+    Boolean isCapSplit;
     RoutingTarget routingTarget;
     Boolean isManuallyAdjusted;
     String adjustmentReason;

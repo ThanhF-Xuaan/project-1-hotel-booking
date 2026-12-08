@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261201-160000-unify-payments-transactions-sources" author="utc-hotel-team">
+        <comment>Bo sung hotel_id tren payments/transactions va service_order_id tren transactions de tap trung dong tien</comment>
+        <sqlFile path="db/sqlFile/incremental/2026/20261201-160000-unify-payments-transactions-sources.sql"
+                 relativeToChangelogFile="false"
+                 splitStatements="true"
+                 stripComments="true"/>
+        <rollback>
+            <sql>
+                DROP INDEX IF EXISTS idx_transactions_payment_id;
+                DROP INDEX IF EXISTS idx_transactions_service_order_id;
+                DROP INDEX IF EXISTS idx_transactions_hotel_issued_at;
+                DROP INDEX IF EXISTS idx_payments_hotel_created_at;
+                ALTER TABLE transactions
+                    DROP COLUMN IF EXISTS service_order_id,
+                    DROP COLUMN IF EXISTS hotel_id;
+                ALTER TABLE payments
+                    DROP COLUMN IF EXISTS hotel_id;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

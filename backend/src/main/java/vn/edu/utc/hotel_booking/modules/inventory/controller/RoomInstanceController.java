@@ -10,16 +10,22 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import vn.edu.utc.hotel_booking.common.annotation.Auditable;
 import vn.edu.utc.hotel_booking.common.dto.ApiResponse;
 import vn.edu.utc.hotel_booking.common.dto.PageResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAssignmentCandidateSearchDto;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceCreateRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceSearchDto;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceUpdateRequest;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomSlotBatchStatusRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAssignmentCandidateResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomInstanceResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotBatchStatusResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotTimelineResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInstanceService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomRackBatchService;
 
+import java.time.LocalDate;
 import java.util.List;
 
 @RestController
@@ -30,6 +36,7 @@ import java.util.List;
 public class RoomInstanceController {
 
     RoomInstanceService roomInstanceService;
+    RoomRackBatchService roomRackBatchService;
 
     @PostMapping
     @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER')")
@@ -60,6 +67,20 @@ public class RoomInstanceController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @Auditable(
+            actionType = "ROOM_BATCH_STATUS_UPDATE",
+            entityName = "RoomSlot",
+            description = "'Cập nhật hàng loạt ' + #request.cells.size() + ' ô phòng sang trạng thái ' + #request.targetStatus"
+    )
+    @PostMapping("/batch-slot-status")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'HOUSEKEEPING', 'ENGINEERING')")
+    @Operation(summary = "Cập nhật hàng loạt trạng thái các ô (phòng + ngày) trên Rack View (READY, DIRTY, CLEANING, MAINTENANCE, BLOCKED)")
+    public ResponseEntity<ApiResponse<RoomSlotBatchStatusResponse>> batchUpdateSlotStatus(
+            @Valid @RequestBody RoomSlotBatchStatusRequest request) {
+        RoomSlotBatchStatusResponse response = roomRackBatchService.batchUpdateSlotStatus(request);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
     @GetMapping("/{id}")
     @PreAuthorize("isAuthenticated()")
     @Operation(summary = "Xem chi tiết phòng theo ID")
@@ -84,6 +105,16 @@ public class RoomInstanceController {
             @Valid @RequestBody RoomAssignmentCandidateSearchDto request) {
         List<RoomAssignmentCandidateResponse> response = roomInstanceService.findAvailableRoomsForAssignment(request);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/timeline-slots")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Lấy lịch RoomSlot (lịch sử lưu trú, giữ chỗ, bảo trì, chờ dọn) theo cơ sở và dải ngày cho Rack View")
+    public ResponseEntity<ApiResponse<List<RoomSlotTimelineResponse>>> getTimelineSlots(
+            @RequestParam Short hotelId,
+            @RequestParam LocalDate fromDate,
+            @RequestParam LocalDate toDate) {
+        return ResponseEntity.ok(ApiResponse.success(roomInstanceService.getTimelineSlots(hotelId, fromDate, toDate)));
     }
 
     @DeleteMapping("/delete")

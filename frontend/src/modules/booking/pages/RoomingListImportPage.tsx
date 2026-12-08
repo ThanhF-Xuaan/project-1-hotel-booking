@@ -77,6 +77,34 @@ export const RoomingListImportPage: React.FC = () => {
 
   // Guide Modal State
   const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState(false);
+
+  const handleDownloadTemplate = async () => {
+    if (!booking?.id) {
+      const link = document.createElement('a');
+      link.href = '/test-data/rooming-list-template.xlsx';
+      link.download = 'rooming-list-template.xlsx';
+      link.click();
+      return;
+    }
+    try {
+      setIsDownloadingTemplate(true);
+      const blob = await bookingService.downloadRoomingListTemplate(booking.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `rooming-list-${booking.bookingNumber || booking.id}.xlsx`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      const link = document.createElement('a');
+      link.href = '/test-data/rooming-list-template.xlsx';
+      link.download = 'rooming-list-template.xlsx';
+      link.click();
+    } finally {
+      setIsDownloadingTemplate(false);
+    }
+  };
 
   // Available Rooms Modal State
   const [isAvailableRoomsModalOpen, setIsAvailableRoomsModalOpen] = useState(false);
@@ -1121,6 +1149,10 @@ export const RoomingListImportPage: React.FC = () => {
                                     <span className="inline-block whitespace-nowrap px-2.5 py-1 rounded-md bg-neutral-100 border border-neutral-300 text-neutral-900 font-mono font-bold text-xs shadow-2xs">
                                       {row.roomNumber}
                                     </span>
+                                  ) : row.roomGroup ? (
+                                    <span className="inline-block whitespace-nowrap px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-700 font-medium text-xs">
+                                      {row.roomGroup}
+                                    </span>
                                   ) : (
                                     <span className="text-neutral-400 italic text-xs">Chưa gán</span>
                                   )}
@@ -1141,10 +1173,20 @@ export const RoomingListImportPage: React.FC = () => {
                                 <td className="p-3 text-neutral-600">{row.email || '—'}</td>
                                 <td className="p-3 text-center">
                                   {isRowValid ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                                      <Check className="w-3 h-3 mr-0.5" />
-                                      Hợp lệ
-                                    </span>
+                                    row.warnings && row.warnings.length > 0 ? (
+                                      <span
+                                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 cursor-help"
+                                        title={row.warnings.join('\n')}
+                                      >
+                                        <AlertCircle className="w-3 h-3 mr-0.5" />
+                                        Thiếu BCA
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                        <Check className="w-3 h-3 mr-0.5" />
+                                        Đủ chuẩn BCA
+                                      </span>
+                                    )
                                   ) : (
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800">
                                       <AlertCircle className="w-3 h-3 mr-0.5" />
@@ -1219,20 +1261,21 @@ export const RoomingListImportPage: React.FC = () => {
               <div className="space-y-0.5">
                 <p className="font-bold text-emerald-950 text-xs flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  File Excel mẫu chuẩn gồm 9 cột và Sheet "RoomingList"
+                  File Excel mẫu chuẩn theo Hợp đồng (12 cột) và Sheet &quot;RoomingList&quot;
                 </p>
                 <p className="text-[11px] text-emerald-800">
-                  Tải file mẫu về máy, mở bằng Excel hoặc Google Sheets và điền thông tin khách đoàn theo các cột có sẵn.
+                  File mẫu sinh động theo từng hợp đồng: sẵn dropdown Loại khách theo chính sách tuổi của khách sạn và Nhóm phòng giới hạn đúng theo hợp đồng. Vẫn tương thích file 9 cột cũ.
                 </p>
               </div>
-              <a
-                href="/test-data/rooming-list-template.xlsx"
-                download="rooming-list-template.xlsx"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-all cursor-pointer shrink-0"
+              <button
+                type="button"
+                onClick={handleDownloadTemplate}
+                disabled={isDownloadingTemplate}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white shadow-xs transition-all cursor-pointer shrink-0"
               >
                 <FileSpreadsheet className="w-4 h-4 text-white" />
-                Tải file Excel mẫu chuẩn (.xlsx)
-              </a>
+                {isDownloadingTemplate ? 'Đang tạo mẫu...' : 'Tải file Excel mẫu (.xlsx)'}
+              </button>
             </div>
 
             <p className="text-neutral-500 text-[11px]">
@@ -1327,28 +1370,52 @@ export const RoomingListImportPage: React.FC = () => {
                     <td className="p-2.5 text-neutral-600">Họ và tên đầy đủ của khách. Tuyệt đối không để trống.</td>
                   </tr>
                   <tr>
+                    <td className="p-2.5 font-mono font-bold text-neutral-900">Guest Type</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-blue-50 text-blue-700 text-[10px]">Khuyến nghị</span>
+                    </td>
+                    <td className="p-2.5 text-neutral-700">ADULT (NL) / CHILD (TE) / INFANT (EB)</td>
+                    <td className="p-2.5 text-neutral-600">Phân loại đối tượng theo chính sách độ tuổi của khách sạn tiếp nhận. File mẫu tải theo hợp đồng có sẵn dropdown. Nếu để trống sẽ tự suy luận từ Ngày sinh.</td>
+                  </tr>
+                  <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Gender</td>
-                    <td className="p-2.5 text-center text-neutral-400">Không</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
                     <td className="p-2.5 text-neutral-700">Nam / Nữ / Khác</td>
-                    <td className="p-2.5 text-neutral-600">Chấp nhận: Nam, Nữ, Khác hoặc MALE, FEMALE, OTHER (không phân biệt hoa/thường).</td>
+                    <td className="p-2.5 text-neutral-600">Chấp nhận: Nam, Nữ, Khác hoặc MALE, FEMALE, OTHER. Có thể để trống ở bước Pre-arrival nhưng bắt buộc khi Check-in / khai báo lưu trú.</td>
                   </tr>
                   <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Date of Birth</td>
-                    <td className="p-2.5 text-center text-neutral-400">Không</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
                     <td className="p-2.5 font-mono text-neutral-700">dd/MM/yyyy hoặc yyyy-MM-dd</td>
-                    <td className="p-2.5 text-neutral-600">Ngày sinh hợp lệ trong quá khứ, năm sinh &ge; 1900. Không điền ngày ở tương lai hoặc ngày không tồn tại (như 31/02).</td>
+                    <td className="p-2.5 text-neutral-600">Ngày sinh hợp lệ trong quá khứ, năm sinh &ge; 1900. Được đối chiếu với chính sách độ tuổi của khách sạn và bắt buộc khi khai báo BCA.</td>
                   </tr>
                   <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Nationality</td>
-                    <td className="p-2.5 text-center text-neutral-400">Không</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
                     <td className="p-2.5 text-neutral-700">Chuỗi ký tự (&le; 100)</td>
-                    <td className="p-2.5 text-neutral-600">Quốc tịch khách. Nếu để trống hệ thống sẽ tự động gán mặc định là "Việt Nam".</td>
+                    <td className="p-2.5 text-neutral-600">Quốc tịch khách. Nếu để trống hệ thống tạm gán &quot;Việt Nam&quot; kèm cảnh báo cần xác nhận (tránh sai lệch khai báo cho khách nước ngoài).</td>
                   </tr>
                   <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">ID Number</td>
-                    <td className="p-2.5 text-center text-neutral-400">Không</td>
-                    <td className="p-2.5 font-mono text-neutral-700">CCCD (9-12 số) hoặc Hộ chiếu</td>
-                    <td className="p-2.5 text-neutral-600"><strong>Phải duy nhất trong file</strong>. Nếu 2 dòng có cùng số CCCD/Hộ chiếu, hệ thống sẽ báo lỗi trùng lặp và từ chối.</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
+                    <td className="p-2.5 font-mono text-neutral-700">CCCD 12 số / Hộ chiếu / Định danh cá nhân</td>
+                    <td className="p-2.5 text-neutral-600"><strong>Phải duy nhất trong file</strong> (nếu có điền). Hỗ trợ CCCD / Thẻ Căn cước 12 số, Hộ chiếu, Số định danh trẻ em (CMND 9 số chỉ đọc dữ liệu lịch sử). Trẻ em chưa có giấy tờ có thể để trống khi Pre-arrival.</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2.5 font-mono font-bold text-neutral-900">Permanent Address</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
+                    <td className="p-2.5 text-neutral-700">Chuỗi ký tự (&le; 250)</td>
+                    <td className="p-2.5 text-neutral-600">Nơi ĐKTT / Nơi cấp trên CCCD. Bắt buộc đối với công dân Việt Nam khi xuất khai báo lưu trú BCA.</td>
                   </tr>
                   <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Phone</td>
@@ -1363,10 +1430,20 @@ export const RoomingListImportPage: React.FC = () => {
                     <td className="p-2.5 text-neutral-600">Định dạng email chuẩn RFC (chứa ký tự @ và tên miền hợp lệ).</td>
                   </tr>
                   <tr>
+                    <td className="p-2.5 font-mono font-bold text-neutral-900">Room Group</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-blue-50 text-blue-700 text-[10px]">Khuyến nghị</span>
+                    </td>
+                    <td className="p-2.5 font-mono text-neutral-700">Deluxe - Phòng 1, Phòng 2...</td>
+                    <td className="p-2.5 text-neutral-600">Nhóm ghép phòng dự kiến khi chưa có số phòng vật lý. File mẫu tải theo hợp đồng có sẵn dropdown giới hạn đúng số phòng đã ký.</td>
+                  </tr>
+                  <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Room Number</td>
-                    <td className="p-2.5 text-center text-neutral-400">Không</td>
-                    <td className="p-2.5 font-bold text-emerald-700 font-mono">101A, 101B, 101C...</td>
-                    <td className="p-2.5 text-neutral-600">Số phòng kèm hậu tố tòa/hạng phòng (VD: <strong>101A</strong>, <strong>101B</strong>, <strong>101C</strong>...). Tòa A (STD), Tòa B (SUP), Tòa C (DLX), Tòa D (STE), Tòa E (EXE), Tòa F (FAM). Hệ thống cũng tương thích với 101-A, 101 - STD hoặc 101. Có thể để trống nếu chưa xếp phòng.</td>
+                    <td className="p-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 text-[10px]">Bắt buộc BCA</span>
+                    </td>
+                    <td className="p-2.5 font-bold text-emerald-700 font-mono">101, 101A, 101 - STD...</td>
+                    <td className="p-2.5 text-neutral-600">Số phòng vật lý thực tế thuộc đơn đặt phòng tại khách sạn tiếp nhận. Có thể để trống ở bước Pre-arrival nếu chưa xếp phòng (nên điền <strong>Room Group</strong>).</td>
                   </tr>
                   <tr>
                     <td className="p-2.5 font-mono font-bold text-neutral-900">Note</td>
