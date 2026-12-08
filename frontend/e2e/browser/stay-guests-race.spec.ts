@@ -39,8 +39,10 @@ test('late create completion cannot reset a new room form or reload its list', a
   await page.getByRole('button', { name: 'Thêm khách lưu trú' }).click();
   await page.getByPlaceholder('NGUYỄN VĂN A').fill('OLD_SYNTHETIC');
   await page.getByPlaceholder('001200001234').fill('SYNTHETIC_ONLY');
-  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill('2026-11-03T12:00');
-  await page.getByLabel('Giờ dự kiến trả phòng').fill('2026-11-04T12:00');
+  await page.getByLabel('Ngày nhận phòng', { exact: true }).fill('2026-11-03');
+  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill('12:00');
+  await page.getByLabel('Ngày dự kiến trả phòng', { exact: true }).fill('2026-11-04');
+  await page.getByLabel('Giờ dự kiến trả phòng', { exact: true }).fill('12:00');
   await page.getByRole('button', { name: 'Lưu khách lưu trú' }).click();
   await expect.poll(() => writes).toBe(1);
   await page.getByRole('button', { name: 'Switch room', exact: true }).click();

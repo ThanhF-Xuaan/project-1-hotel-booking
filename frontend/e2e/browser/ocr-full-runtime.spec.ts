@@ -27,7 +27,7 @@ test('real OCR draft is editable and persists only after human verification and 
   expect(draft.requiresHumanVerification).toBe(true);
   await expect(page.getByPlaceholder('NGUYỄN VĂN A')).toHaveValue(draft.fullName.value);
   await expect(page.getByPlaceholder('001200001234')).toHaveValue(draft.documentNumber.value);
-  await expect(page.locator('input[type="date"]')).toHaveValue(draft.dateOfBirth.value ?? '');
+  await expect(page.locator('#guest-dob')).toHaveValue(draft.dateOfBirth.value ?? '');
   await expect(page.locator('select').nth(0)).toHaveValue(draft.gender.value ?? 'OTHER');
   await expect(page.locator('select').nth(1)).toHaveValue(draft.documentType.value ?? 'OTHER');
   await expect(page.getByPlaceholder('Việt Nam')).toHaveValue(draft.nationality.value ?? '');
@@ -36,8 +36,10 @@ test('real OCR draft is editable and persists only after human verification and 
   await expect(page.getByRole('button', { name: 'Lưu khách lưu trú' })).toBeDisabled();
   await page.getByPlaceholder('NGUYỄN VĂN A').fill('OCR SYNTHETIC REVIEWED');
   const dates = JSON.parse(sql("SELECT json_build_object('arrival', (CURRENT_DATE+1)::text, 'departure', (CURRENT_DATE+2)::text)")) as { arrival: string; departure: string };
-  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill(`${dates.arrival}T14:00`);
-  await page.getByLabel('Giờ dự kiến trả phòng').fill(`${dates.departure}T12:00`);
+  await page.getByLabel('Ngày nhận phòng', { exact: true }).fill(dates.arrival);
+  await page.getByLabel('Giờ nhận phòng', { exact: true }).fill('14:00');
+  await page.getByLabel('Ngày dự kiến trả phòng', { exact: true }).fill(dates.departure);
+  await page.getByLabel('Giờ dự kiến trả phòng', { exact: true }).fill('12:00');
   await page.getByRole('checkbox').check();
   expect(sql('SELECT count(*) FROM stay_guests')).toBe(before);
   const created = page.waitForResponse(r => r.url().endsWith('/stay-guests/create'));
