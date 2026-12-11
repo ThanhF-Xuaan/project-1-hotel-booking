@@ -115,7 +115,7 @@ public class GroupContractController {
     }
 
     @PostMapping("/{id}/deposit")
-    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'REGION_MANAGER', 'CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
     @Operation(summary = "Xác nhận đặt cọc tối thiểu 50% theo Điều 328 BLDS 2015, kích hoạt block phòng DEFINITE & sinh MasterFolio")
     public ApiResponse<GroupContractResponse> confirmDeposit(
             @PathVariable Long id,
