@@ -108,4 +108,43 @@ public class StaffTenantScopeValidator {
         }
         throw new AppException(ErrorCode.UNAUTHORIZED);
     }
+
+    /**
+     * Validates that the current staff member has CHAIN-level access.
+     */
+    public void validateChainAccess() {
+        Optional<Staff> staffOpt = resolveCurrentStaff();
+        if (staffOpt.isEmpty()) {
+            return;
+        }
+        String scopeType = staffOpt.get().getScopeType() != null ? staffOpt.get().getScopeType().toUpperCase() : "PROPERTY";
+        if (!"CHAIN".equals(scopeType)) {
+            throw new AppException(ErrorCode.UNAUTHORIZED);
+        }
+    }
+
+    /**
+     * Validates that the current staff member can access data for {@code targetRegionId}.
+     */
+    public void validateRegionAccess(Short targetRegionId) {
+        if (targetRegionId == null) {
+            return;
+        }
+        Optional<Staff> staffOpt = resolveCurrentStaff();
+        if (staffOpt.isEmpty()) {
+            return;
+        }
+        Staff staff = staffOpt.get();
+        String scopeType = staff.getScopeType() != null ? staff.getScopeType().toUpperCase() : "PROPERTY";
+        if ("CHAIN".equals(scopeType)) {
+            return;
+        }
+        if ("REGION".equals(scopeType)) {
+            if (staff.getScopeEntityId() == null || !staff.getScopeEntityId().equals(targetRegionId.intValue())) {
+                throw new AppException(ErrorCode.UNAUTHORIZED);
+            }
+            return;
+        }
+        throw new AppException(ErrorCode.UNAUTHORIZED);
+    }
 }

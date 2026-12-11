@@ -9,6 +9,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
+import vn.edu.utc.hotel_booking.common.security.StaffTenantScopeValidator;
 import vn.edu.utc.hotel_booking.modules.booking.entity.*;
 import vn.edu.utc.hotel_booking.modules.booking.service.BookingLookupService;
 import vn.edu.utc.hotel_booking.modules.dashboard.dto.request.ExecutiveReportFilterDto;
@@ -46,6 +47,7 @@ class ExecutiveReportServiceTest {
     @Mock BookingLookupService bookingLookupService;
     @Mock ServiceOrderService serviceOrderService;
     @Mock NightAuditService nightAuditService;
+    @Mock StaffTenantScopeValidator staffTenantScopeValidator;
 
     @InjectMocks
     ExecutiveReportServiceImpl executiveReportService;
@@ -281,5 +283,53 @@ class ExecutiveReportServiceTest {
 
         assertThat(summary).isNotNull();
         assertThat(summary.getTotalActiveRooms()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Khoảng thời gian vượt quá 366 ngày ném INVALID_REQUEST_DATA")
+    void generateExecutiveReport_DateRangeExceedsMax_ThrowsException() {
+        ExecutiveReportFilterDto filter = ExecutiveReportFilterDto.builder()
+                .startDate(LocalDate.of(2025, 1, 1))
+                .endDate(LocalDate.of(2026, 2, 1))
+                .build();
+
+        assertThatThrownBy(() -> executiveReportService.generateExecutiveReport(filter))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST_DATA);
+    }
+
+    @Test
+    @DisplayName("Property/Region staff gọi scope CHAIN bị từ chối UNAUTHORIZED")
+    void generateExecutiveReport_NonChainStaffRequestsChain_ThrowsUnauthorized() {
+        org.mockito.Mockito.doThrow(new AppException(ErrorCode.UNAUTHORIZED))
+                .when(staffTenantScopeValidator).validateChainAccess();
+
+        ExecutiveReportFilterDto filter = ExecutiveReportFilterDto.builder()
+                .scope("CHAIN")
+                .startDate(LocalDate.of(2026, 11, 1))
+                .endDate(LocalDate.of(2026, 11, 7))
+                .build();
+
+        assertThatThrownBy(() -> executiveReportService.generateExecutiveReport(filter))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.UNAUTHORIZED);
+    }
+
+    @Test
+    @DisplayName("Region staff gọi vùng khác bị từ chối UNAUTHORIZED")
+    void generateExecutiveReport_RegionStaffRequestsOtherRegion_ThrowsUnauthorized() {
+        org.mockito.Mockito.doThrow(new AppException(ErrorCode.UNAUTHORIZED))
+                .when(staffTenantScopeValidator).validateRegionAccess((short) 2);
+
+        ExecutiveReportFilterDto filter = ExecutiveReportFilterDto.builder()
+                .scope("REGION")
+                .regionId((short) 2)
+                .startDate(LocalDate.of(2026, 11, 1))
+                .endDate(LocalDate.of(2026, 11, 7))
+                .build();
+
+        assertThatThrownBy(() -> executiveReportService.generateExecutiveReport(filter))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.UNAUTHORIZED);
     }
 }

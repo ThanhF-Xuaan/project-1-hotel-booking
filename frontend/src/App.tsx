@@ -110,10 +110,10 @@ export function App() {
 
           <Route element={<ProtectedRoute />}>
             <Route element={<AdminLayout />}>
-              {/* Dashboard chung cho toàn bộ nhân sự */}
-              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'DEPARTMENT_MANAGER', 'FINANCE', 'SALES_GROUP', 'RECEPTIONIST', 'HOUSEKEEPING', 'F_AND_B', 'MAINTENANCE']} />}>
-          <Route path="/dashboard" element={<ManagementDashboard />} />
-        </Route>
+              {/* Dashboard quản trị & vận hành theo phạm vi phân quyền SRS */}
+              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'FINANCE', 'DEPARTMENT_MANAGER', 'RECEPTIONIST']} />}>
+                <Route path="/dashboard" element={<ManagementDashboard />} />
+              </Route>
 
               {/* Dự báo tỷ lệ lấp đầy AI */}
               <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER']} />}>

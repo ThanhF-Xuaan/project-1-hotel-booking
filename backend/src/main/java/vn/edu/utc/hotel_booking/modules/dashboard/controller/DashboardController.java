@@ -27,7 +27,7 @@ public class DashboardController {
     DashboardService dashboardService;
 
     @GetMapping("/kpis")
-    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'DEPARTMENT_MANAGER', 'RECEPTIONIST', 'FINANCE')")
     @Operation(summary = "Lấy các chỉ số KPI điều hành (OCC %, ADR, RevPAR, Doanh thu & Luồng khách hôm nay)")
     public ApiResponse<DashboardKpiResponse> getExecutiveKpis(
             @RequestParam Short hotelId,
@@ -48,7 +48,7 @@ public class DashboardController {
     }
 
     @GetMapping("/occupancy-trends")
-    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'DEPARTMENT_MANAGER', 'RECEPTIONIST', 'FINANCE')")
     @Operation(summary = "Lấy dữ liệu xu hướng tỷ lệ lấp đầy phòng (Occupancy Rate %)")
     public ApiResponse<List<OccupancyTrendDto>> getOccupancyTrends(
             @RequestParam Short hotelId,

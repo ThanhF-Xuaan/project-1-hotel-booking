@@ -28,6 +28,8 @@ const ROLE_LABELS: Record<string, string> = {
   ROLE_HOUSEKEEPING: 'Buồng Phòng',
   MAINTENANCE: 'Kỹ Thuật / Bảo Trì',
   ROLE_MAINTENANCE: 'Kỹ Thuật / Bảo Trì',
+  ENGINEERING: 'Kỹ Thuật / Bảo Trì',
+  ROLE_ENGINEERING: 'Kỹ Thuật / Bảo Trì',
   CUSTOMER: 'Khách Hàng',
   ROLE_CUSTOMER: 'Khách Hàng',
 }
@@ -127,5 +129,34 @@ export function hasAnyRole(requiredRoles?: string[]): boolean {
 
   const normalizedRequired = requiredRoles.map((r) => r.replace(/^ROLE_/, ''))
   return userRoles.some((role) => normalizedRequired.includes(role))
+}
+
+const DASHBOARD_ROLES = [
+  'CHAIN_ADMIN',
+  'CHAIN_EXECUTIVE',
+  'REGION_MANAGER',
+  'PROPERTY_MANAGER',
+  'FINANCE',
+  'DEPARTMENT_MANAGER',
+  'RECEPTIONIST',
+]
+
+export function getDefaultLandingRoute(roles: string[] = getUserRoles()): string {
+  if (roles.some((r) => DASHBOARD_ROLES.includes(r))) {
+    return '/dashboard'
+  }
+  if (roles.includes('SALES_GROUP')) {
+    return '/admin/groups'
+  }
+  if (roles.includes('F_AND_B')) {
+    return '/operation/room-service'
+  }
+  if (roles.includes('HOUSEKEEPING')) {
+    return '/operation/housekeeping'
+  }
+  if (roles.includes('ENGINEERING') || roles.includes('MAINTENANCE')) {
+    return '/inventory/rooms'
+  }
+  return '/portal/search'
 }
 

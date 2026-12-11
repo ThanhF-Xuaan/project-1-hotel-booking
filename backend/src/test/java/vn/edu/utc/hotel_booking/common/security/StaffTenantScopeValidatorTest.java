@@ -108,4 +108,20 @@ class StaffTenantScopeValidatorTest {
                 .extracting("errorCode")
                 .isEqualTo(ErrorCode.UNAUTHORIZED);
     }
+
+    @Test
+    void chainAndRegionAccessChecksEnforceBoundaries() {
+        mockCurrentStaff("REGION", 2);
+        validator.validateRegionAccess((short) 2);
+
+        assertThatThrownBy(() -> validator.validateChainAccess())
+                .isInstanceOf(AppException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+
+        assertThatThrownBy(() -> validator.validateRegionAccess((short) 3))
+                .isInstanceOf(AppException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+    }
 }

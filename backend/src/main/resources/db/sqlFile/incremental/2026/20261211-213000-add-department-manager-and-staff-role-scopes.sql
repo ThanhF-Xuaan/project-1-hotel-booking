@@ -1,14 +1,15 @@
 -- FR-IAM-04 (Multi-role & scope) + SQ-15 (DEPARTMENT_MANAGER role)
-INSERT INTO roles (code, name, description, is_system_role)
-SELECT 'DEPARTMENT_MANAGER', 'Trưởng Bộ Phận', 'Quản lý nghiệp vụ theo bộ phận tại khách sạn (SQ-15)', TRUE
-WHERE NOT EXISTS (SELECT 1 FROM roles WHERE code = 'DEPARTMENT_MANAGER');
+INSERT INTO roles (code, name, status)
+VALUES ('DEPARTMENT_MANAGER', 'Trưởng Bộ Phận', 'ACTIVE')
+ON CONFLICT (code) WHERE is_deleted = FALSE DO UPDATE
+SET name = EXCLUDED.name, status = EXCLUDED.status;
 
 CREATE TABLE IF NOT EXISTS staff_role_scopes (
     id SERIAL PRIMARY KEY,
-    staff_id INTEGER NOT NULL REFERENCES staffs(id) ON DELETE CASCADE,
-    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    staff_id INT NOT NULL REFERENCES staffs(id) ON DELETE CASCADE,
+    role_id SMALLINT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     scope_type VARCHAR(20) NOT NULL DEFAULT 'PROPERTY',
-    scope_entity_id INTEGER NULL,
+    scope_entity_id INT NULL,
     is_primary BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_staff_role_scope UNIQUE (staff_id, role_id, scope_type, scope_entity_id)

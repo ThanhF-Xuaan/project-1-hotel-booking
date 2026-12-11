@@ -16,6 +16,7 @@ import {
   HelpCircle,
 } from 'lucide-react'
 import { AuthService } from '../services/auth.service'
+import { getDefaultLandingRoute, getUserRoles } from '../utils/token.utils'
 
 const loginSchema = z.object({
   username: z.string().min(1, 'Tên đăng nhập không được để trống'),
@@ -57,7 +58,7 @@ export const LoginPage: React.FC = () => {
           ? from
           : from?.pathname
             ? { pathname: from.pathname, search: from.search, hash: from.hash }
-            : '/dashboard'
+            : getDefaultLandingRoute(getUserRoles())
         navigate(destination, { replace: true })
       } else {
         setErrorMsg(res.message || 'Đăng nhập thất bại')
