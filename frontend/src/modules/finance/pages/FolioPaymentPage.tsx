@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
+import { getUserRoles } from '../../auth/utils/token.utils';
 import Input from '../../../core/components/ui/Input';
 import CurrencyInput from '../../../core/components/ui/CurrencyInput';
 import Select from '../../../core/components/ui/Select';
@@ -2121,15 +2122,19 @@ export const FolioPaymentPage: React.FC = () => {
                           {p.status === 'PENDING' && (
                             <>
                               {p.paymentPurpose === 'REFUND' ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenProcessRefundModal(p)}
-                                  className="text-xs text-amber-800 hover:text-amber-950 font-bold whitespace-nowrap px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 inline-flex items-center gap-1 cursor-pointer shadow-2xs"
-                                  title="Kế toán duyệt hoặc từ chối hoàn tiền"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                                  Xử lý hoàn tiền
-                                </button>
+                                getUserRoles().some((r) => ['FINANCE', 'PROPERTY_MANAGER', 'CHAIN_ADMIN'].includes(r)) ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenProcessRefundModal(p)}
+                                    className="text-xs text-amber-800 hover:text-amber-950 font-bold whitespace-nowrap px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                                    title="Kế toán duyệt hoặc từ chối hoàn tiền"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                    Xử lý hoàn tiền
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-medium text-neutral-400">Chờ Kế toán duyệt</span>
+                                )
                               ) : (
                                 <>
                                   <button

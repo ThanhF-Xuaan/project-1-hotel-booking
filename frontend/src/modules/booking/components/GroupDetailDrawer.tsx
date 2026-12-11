@@ -28,6 +28,7 @@ import { ConfirmModal } from '../../../core/components/ui/ConfirmModal';
 import { ToastContainer, type ToastMessage } from '../../../core/components/ui/Toast';
 import { MasterFolioModal } from '../../finance/components/MasterFolioModal';
 import { RoomingListImportModal } from './RoomingListImportModal';
+import { getUserRoles } from '../../auth/utils/token.utils';
 import { CancelGroupContractModal } from './CancelGroupContractModal';
 import { GroupCheckInModal } from './GroupCheckInModal';
 import { GroupCheckOutModal } from './GroupCheckOutModal';
@@ -791,9 +792,15 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
         {/* Drawer Footer */}
         <div className="p-4 bg-neutral-50 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {(contract.status === 'TENTATIVE' ||
-              contract.status === 'DEPOSIT_PAID' ||
-              contract.status === 'ROOMING_LIST_ATTACHED') && (
+            {(() => {
+              const roles = getUserRoles();
+              const canCancelOrNoShow = roles.some((r) =>
+                ['CHAIN_ADMIN', 'PROPERTY_MANAGER', 'SALES_GROUP'].includes(r)
+              );
+              return canCancelOrNoShow && (contract.status === 'TENTATIVE' ||
+                contract.status === 'DEPOSIT_PAID' ||
+                contract.status === 'ROOMING_LIST_ATTACHED');
+            })() && (
               <button
                 type="button"
                 onClick={() => setShowTieredCancelModal(true)}
@@ -828,7 +835,13 @@ export const GroupDetailDrawer: React.FC<GroupDetailDrawerProps> = ({
               </button>
             )}
 
-            {(contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED') && (
+            {(() => {
+              const roles = getUserRoles();
+              const canCancelOrNoShow = roles.some((r) =>
+                ['CHAIN_ADMIN', 'PROPERTY_MANAGER', 'SALES_GROUP'].includes(r)
+              );
+              return canCancelOrNoShow && (contract.status === 'DEPOSIT_PAID' || contract.status === 'ROOMING_LIST_ATTACHED');
+            })() && (
               <button
                 type="button"
                 onClick={() => {

@@ -8,14 +8,28 @@ export interface UserProfile {
 const ROLE_LABELS: Record<string, string> = {
   CHAIN_ADMIN: 'Admin Toàn Chuỗi',
   ROLE_CHAIN_ADMIN: 'Admin Toàn Chuỗi',
+  CHAIN_EXECUTIVE: 'Ban Giám Đốc Chuỗi',
+  ROLE_CHAIN_EXECUTIVE: 'Ban Giám Đốc Chuỗi',
   REGION_MANAGER: 'Quản Lý Vùng',
   ROLE_REGION_MANAGER: 'Quản Lý Vùng',
   PROPERTY_MANAGER: 'Tổng Quản Lý',
   ROLE_PROPERTY_MANAGER: 'Tổng Quản Lý',
+  DEPARTMENT_MANAGER: 'Trưởng Bộ Phận',
+  ROLE_DEPARTMENT_MANAGER: 'Trưởng Bộ Phận',
+  SALES_GROUP: 'Kinh Doanh Đoàn',
+  ROLE_SALES_GROUP: 'Kinh Doanh Đoàn',
+  FINANCE: 'Kế Toán / Tài Chính',
+  ROLE_FINANCE: 'Kế Toán / Tài Chính',
+  F_AND_B: 'Ẩm Thực (F&B)',
+  ROLE_F_AND_B: 'Ẩm Thực (F&B)',
   RECEPTIONIST: 'Lễ Tân',
   ROLE_RECEPTIONIST: 'Lễ Tân',
   HOUSEKEEPING: 'Buồng Phòng',
   ROLE_HOUSEKEEPING: 'Buồng Phòng',
+  MAINTENANCE: 'Kỹ Thuật / Bảo Trì',
+  ROLE_MAINTENANCE: 'Kỹ Thuật / Bảo Trì',
+  ENGINEERING: 'Kỹ Thuật / Bảo Trì',
+  ROLE_ENGINEERING: 'Kỹ Thuật / Bảo Trì',
   CUSTOMER: 'Khách Hàng',
   ROLE_CUSTOMER: 'Khách Hàng',
 }
@@ -115,5 +129,34 @@ export function hasAnyRole(requiredRoles?: string[]): boolean {
 
   const normalizedRequired = requiredRoles.map((r) => r.replace(/^ROLE_/, ''))
   return userRoles.some((role) => normalizedRequired.includes(role))
+}
+
+const DASHBOARD_ROLES = [
+  'CHAIN_ADMIN',
+  'CHAIN_EXECUTIVE',
+  'REGION_MANAGER',
+  'PROPERTY_MANAGER',
+  'FINANCE',
+  'DEPARTMENT_MANAGER',
+  'RECEPTIONIST',
+]
+
+export function getDefaultLandingRoute(roles: string[] = getUserRoles()): string {
+  if (roles.some((r) => DASHBOARD_ROLES.includes(r))) {
+    return '/dashboard'
+  }
+  if (roles.includes('SALES_GROUP')) {
+    return '/admin/groups'
+  }
+  if (roles.includes('F_AND_B')) {
+    return '/operation/room-service'
+  }
+  if (roles.includes('HOUSEKEEPING')) {
+    return '/operation/housekeeping'
+  }
+  if (roles.includes('ENGINEERING') || roles.includes('MAINTENANCE')) {
+    return '/inventory/rooms'
+  }
+  return '/portal/search'
 }
 

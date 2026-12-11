@@ -29,10 +29,11 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
+import vn.edu.utc.hotel_booking.common.security.StaffTenantScopeValidator;
 
 @Service
 @RequiredArgsConstructor
@@ -40,12 +41,16 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class ExecutiveReportServiceImpl implements ExecutiveReportService {
 
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final long MAX_REPORT_DAYS = 366L;
+
     HotelService hotelService;
     RegionService regionService;
     RoomInstanceService roomInstanceService;
     BookingLookupService bookingLookupService;
     ServiceOrderService serviceOrderService;
     NightAuditService nightAuditService;
+    StaffTenantScopeValidator staffTenantScopeValidator;
 
     @Override
     public ExecutiveBiReportResponse generateExecutiveReport(ExecutiveReportFilterDto filter) {
@@ -53,11 +58,15 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
             filter = new ExecutiveReportFilterDto();
         }
 
-        LocalDate startDate = filter.getStartDate() != null ? filter.getStartDate() : LocalDate.now().minusDays(29);
-        LocalDate endDate = filter.getEndDate() != null ? filter.getEndDate() : LocalDate.now();
+        LocalDate startDate = filter.getStartDate() != null ? filter.getStartDate() : LocalDate.now(BUSINESS_ZONE).minusDays(29);
+        LocalDate endDate = filter.getEndDate() != null ? filter.getEndDate() : LocalDate.now(BUSINESS_ZONE);
 
         if (startDate.isAfter(endDate)) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "startDate không được sau endDate");
+        }
+        long daysCount = ChronoUnit.DAYS.between(startDate, endDate) + 1;
+        if (daysCount > MAX_REPORT_DAYS) {
+            throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Khoảng thời gian báo cáo tối đa " + MAX_REPORT_DAYS + " ngày");
         }
 
         String rawScope = filter.getScope() != null ? filter.getScope().trim().toUpperCase() : "CHAIN";
@@ -87,8 +96,12 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
         Map<Short, List<RoomInstance>> roomsByHotel = allRooms.stream()
                 .collect(Collectors.groupingBy(r -> r.getHotel().getId()));
 
-        long daysCount = ChronoUnit.DAYS.between(startDate, endDate) + 1;
         int totalPhysicalRooms = allRooms.size();
+        int occupiedNow = (int) allRooms.stream().filter(r -> "OCCUPIED".equalsIgnoreCase(r.getCurrentStatus())).count();
+        int outOfServiceNow = (int) allRooms.stream()
+                .filter(r -> r.getCurrentStatus() != null && List.of("CLEANING", "DIRTY", "MAINTENANCE").contains(r.getCurrentStatus().toUpperCase()))
+                .count();
+        int availableNow = Math.max(0, totalPhysicalRooms - occupiedNow - outOfServiceNow);
         long totalAvailableRoomNights = totalPhysicalRooms * daysCount;
 
         // 3. Lấy dữ liệu doanh thu phòng (BookingDailyRate)
@@ -102,8 +115,8 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
         int totalOccupiedRoomNights = dailyRates.size();
 
         // 4. Lấy dữ liệu doanh thu dịch vụ (ServiceOrder)
-        OffsetDateTime startDateTime = startDate.atStartOfDay().atOffset(ZoneOffset.UTC);
-        OffsetDateTime endDateTime = endDate.atTime(23, 59, 59).atOffset(ZoneOffset.UTC);
+        OffsetDateTime startDateTime = startDate.atStartOfDay(BUSINESS_ZONE).toOffsetDateTime();
+        OffsetDateTime endDateTime = endDate.atTime(23, 59, 59, 999_999_999).atZone(BUSINESS_ZONE).toOffsetDateTime();
         List<ServiceOrder> serviceOrders = serviceOrderService.getActiveOrdersForHotelsAndDateRange(hotelIds, startDateTime, endDateTime);
 
         // 5. Phân tách Doanh thu theo Phòng ban (Department Revenue Breakdown)
@@ -115,7 +128,8 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
         // 7. Tổng hợp KPI Cấp cao (USALI)
         BigDecimal totalRevenue = totalRoomRevenue.add(departmentRevenue.getTotalServiceRevenue());
         ExecutiveKpiSummaryDto summary = calculateKpiSummary(
-                totalPhysicalRooms, totalAvailableRoomNights, totalOccupiedRoomNights,
+                totalPhysicalRooms, occupiedNow, availableNow, outOfServiceNow,
+                totalAvailableRoomNights, totalOccupiedRoomNights,
                 totalRoomRevenue, departmentRevenue.getTotalFnbRevenue(), departmentRevenue.getTotalOtherRevenue(), totalRevenue
         );
 
@@ -169,6 +183,9 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
                 if (hotelId == null) {
                     throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Cần cung cấp hotelId khi chọn scope HOTEL");
                 }
+                if (staffTenantScopeValidator != null) {
+                    staffTenantScopeValidator.validateHotelAccess(hotelId.intValue());
+                }
                 Hotel h = hotelService.getEntityById(hotelId);
                 yield List.of(h);
             }
@@ -176,10 +193,18 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
                 if (regionId == null) {
                     throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Cần cung cấp regionId khi chọn scope REGION");
                 }
+                if (staffTenantScopeValidator != null) {
+                    staffTenantScopeValidator.validateRegionAccess(regionId);
+                }
                 regionService.getEntityById(regionId);
                 yield hotelService.getHotelsByRegionId(regionId);
             }
-            default -> hotelService.getAllActiveHotels();
+            default -> {
+                if (staffTenantScopeValidator != null) {
+                    staffTenantScopeValidator.validateChainAccess();
+                }
+                yield hotelService.getAllActiveHotels();
+            }
         };
     }
 
@@ -356,7 +381,8 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
     }
 
     private ExecutiveKpiSummaryDto calculateKpiSummary(
-            int totalRooms, long totalAvailableRoomNights, int totalOccupiedRoomNights,
+            int totalRooms, int occupiedNow, int availableNow, int outOfServiceNow,
+            long totalAvailableRoomNights, int totalOccupiedRoomNights,
             BigDecimal roomRevenue, BigDecimal fnbRevenue, BigDecimal otherRevenue, BigDecimal totalRevenue
     ) {
         double occupancyRate = totalAvailableRoomNights > 0
@@ -375,12 +401,17 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
                 .occupancyRate(occupancyRate)
                 .averageDailyRate(adr)
                 .revPar(revPar)
+                .totalRooms(totalRooms)
                 .totalActiveRooms(totalRooms)
+                .occupiedRooms(occupiedNow)
+                .availableRooms(availableNow)
+                .outOfServiceRooms(outOfServiceNow)
                 .occupiedRoomNights(totalOccupiedRoomNights)
                 .availableRoomNights(totalAvailableRoomNights)
                 .totalRoomRevenue(roomRevenue)
                 .totalFnbRevenue(fnbRevenue)
                 .totalOtherRevenue(otherRevenue)
+                .totalGrossRevenue(totalRevenue)
                 .totalRevenue(totalRevenue)
                 .build();
     }
@@ -446,6 +477,7 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
             result.add(RegionPerformanceDto.builder()
                     .regionId(regionId)
                     .regionName(regionName)
+                    .hotelCount(regionHotels.size())
                     .occupancyRate(occRate)
                     .averageDailyRate(adr)
                     .revPar(revPar)
@@ -551,8 +583,8 @@ public class ExecutiveReportServiceImpl implements ExecutiveReportService {
 
             int dayOccupied = dayRates.size();
 
-            OffsetDateTime dayStart = d.atStartOfDay().atOffset(ZoneOffset.UTC);
-            OffsetDateTime dayEnd = d.atTime(23, 59, 59).atOffset(ZoneOffset.UTC);
+            OffsetDateTime dayStart = d.atStartOfDay(BUSINESS_ZONE).toOffsetDateTime();
+            OffsetDateTime dayEnd = d.atTime(23, 59, 59, 999_999_999).atZone(BUSINESS_ZONE).toOffsetDateTime();
 
             List<ServiceOrder> dayOrders = serviceOrders.stream()
                     .filter(so -> so.getIssuedAt() != null && !so.getIssuedAt().isBefore(dayStart) && !so.getIssuedAt().isAfter(dayEnd))

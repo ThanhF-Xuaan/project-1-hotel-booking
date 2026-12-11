@@ -7,6 +7,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import vn.edu.utc.hotel_booking.common.security.StaffTenantScopeValidator;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingDailyRate;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingDailyRateRepository;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingDetailRepository;
@@ -41,6 +42,7 @@ class DashboardServiceTest {
     @Mock BookingDetailRepository bookingDetailRepository;
     @Mock BookingDailyRateRepository bookingDailyRateRepository;
     @Mock ServiceOrderRepository serviceOrderRepository;
+    @Mock StaffTenantScopeValidator staffTenantScopeValidator;
 
     @InjectMocks
     DashboardServiceImpl dashboardService;

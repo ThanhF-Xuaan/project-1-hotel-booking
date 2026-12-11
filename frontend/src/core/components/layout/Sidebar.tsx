@@ -65,6 +65,15 @@ const navGroups: NavGroup[] = [
         label: 'Bàn làm việc (Dashboard)',
         to: '/dashboard',
         icon: <LayoutDashboard className="w-4 h-4" />,
+        roles: [
+          'CHAIN_ADMIN',
+          'CHAIN_EXECUTIVE',
+          'REGION_MANAGER',
+          'PROPERTY_MANAGER',
+          'FINANCE',
+          'DEPARTMENT_MANAGER',
+          'RECEPTIONIST',
+        ],
       },
       {
         label: 'Dự báo tỷ lệ lấp đầy',

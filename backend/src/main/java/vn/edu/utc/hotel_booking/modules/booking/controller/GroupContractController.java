@@ -81,14 +81,14 @@ public class GroupContractController {
     }
 
     @PostMapping("/filter")
-    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'REGION_MANAGER', 'CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
     @Operation(summary = "Tìm kiếm và phân trang danh sách hợp đồng khách đoàn (POST Search DTO)")
     public ApiResponse<PageResponse<GroupContractResponse>> filterContracts(@RequestBody GroupContractSearchDto searchDto) {
         return ApiResponse.success(groupContractService.filterContracts(searchDto));
     }
 
     @PostMapping("/export")
-    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'REGION_MANAGER', 'CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
     @Operation(summary = "Xuất file Excel danh sách hợp đồng khách đoàn theo bộ lọc")
     public ResponseEntity<ByteArrayResource> exportContracts(
             @RequestBody(required = false) GroupContractSearchDto searchDto
@@ -108,14 +108,14 @@ public class GroupContractController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'REGION_MANAGER', 'CHAIN_EXECUTIVE', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
     @Operation(summary = "Xem chi tiết hợp đồng khách đoàn, bóc tách thuế phí và Sổ cái MasterFolio")
     public ApiResponse<GroupContractResponse> getContractById(@PathVariable Long id) {
         return ApiResponse.success(groupContractService.getContractById(id));
     }
 
     @PostMapping("/{id}/deposit")
-    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('SALES_GROUP', 'PROPERTY_MANAGER', 'CHAIN_ADMIN', 'FINANCE', 'RECEPTIONIST')")
     @Operation(summary = "Xác nhận đặt cọc tối thiểu 50% theo Điều 328 BLDS 2015, kích hoạt block phòng DEFINITE & sinh MasterFolio")
     public ApiResponse<GroupContractResponse> confirmDeposit(
             @PathVariable Long id,

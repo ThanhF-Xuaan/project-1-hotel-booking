@@ -182,7 +182,7 @@ public class PaymentController {
             description = "'Phê duyệt/Từ chối yêu cầu hoàn tiền ID ' + #id + ': hành động ' + #request.action"
     )
     @PostMapping("/{id}/process-refund")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Xử lý phê duyệt hoặc từ chối yêu cầu hoàn tiền (Refund Workflow)")
     public ApiResponse<PaymentResponse> processRefund(
             @PathVariable Long id,

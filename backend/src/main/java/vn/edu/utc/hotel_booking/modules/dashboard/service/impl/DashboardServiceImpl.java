@@ -30,9 +30,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import vn.edu.utc.hotel_booking.common.security.StaffTenantScopeValidator;
 
 @Service
 @RequiredArgsConstructor
@@ -40,17 +41,23 @@ import java.util.List;
 @Transactional(readOnly = true)
 public class DashboardServiceImpl implements DashboardService {
 
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     HotelRepository hotelRepository;
     RoomInstanceRepository roomInstanceRepository;
     BookingRepository bookingRepository;
     BookingDetailRepository bookingDetailRepository;
     BookingDailyRateRepository bookingDailyRateRepository;
     ServiceOrderRepository serviceOrderRepository;
+    StaffTenantScopeValidator staffTenantScopeValidator;
 
     @Override
     public DashboardKpiResponse getExecutiveKpis(Short hotelId, LocalDate targetDate) {
+        if (staffTenantScopeValidator != null) {
+            staffTenantScopeValidator.validateHotelAccess(hotelId != null ? hotelId.intValue() : null);
+        }
         if (targetDate == null) {
-            targetDate = LocalDate.now();
+            targetDate = LocalDate.now(BUSINESS_ZONE);
         }
 
         Hotel hotel = hotelRepository.findByIdAndIsDeletedFalse(hotelId)
@@ -78,8 +85,8 @@ public class DashboardServiceImpl implements DashboardService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         // Doanh thu dịch vụ
-        OffsetDateTime startOfDay = targetDate.atStartOfDay().atOffset(ZoneOffset.UTC);
-        OffsetDateTime endOfDay = targetDate.atTime(23, 59, 59).atOffset(ZoneOffset.UTC);
+        OffsetDateTime startOfDay = targetDate.atStartOfDay(BUSINESS_ZONE).toOffsetDateTime();
+        OffsetDateTime endOfDay = targetDate.atTime(23, 59, 59, 999_999_999).atZone(BUSINESS_ZONE).toOffsetDateTime();
         List<ServiceOrder> dailyOrders = serviceOrderRepository.findActiveOrdersForHotelAndDate(hotelId, startOfDay, endOfDay);
         BigDecimal totalServiceRevenue = dailyOrders.stream()
                 .map(ServiceOrder::getTotalAmount)
@@ -137,8 +144,11 @@ public class DashboardServiceImpl implements DashboardService {
 
     @Override
     public List<RevenueTrendDto> getRevenueTrends(Short hotelId, LocalDate startDate, LocalDate endDate) {
-        if (startDate == null) startDate = LocalDate.now().minusDays(6);
-        if (endDate == null) endDate = LocalDate.now();
+        if (staffTenantScopeValidator != null) {
+            staffTenantScopeValidator.validateHotelAccess(hotelId != null ? hotelId.intValue() : null);
+        }
+        if (startDate == null) startDate = LocalDate.now(BUSINESS_ZONE).minusDays(6);
+        if (endDate == null) endDate = LocalDate.now(BUSINESS_ZONE);
 
         List<RevenueTrendDto> list = new ArrayList<>();
         LocalDate cur = startDate;
@@ -146,8 +156,8 @@ public class DashboardServiceImpl implements DashboardService {
             List<BookingDailyRate> rates = bookingDailyRateRepository.findActiveDailyRatesForHotelAndDate(hotelId, cur);
             BigDecimal roomRev = rates.stream().map(BookingDailyRate::getNetPrice).reduce(BigDecimal.ZERO, BigDecimal::add);
 
-            OffsetDateTime startOfDay = cur.atStartOfDay().atOffset(ZoneOffset.UTC);
-            OffsetDateTime endOfDay = cur.atTime(23, 59, 59).atOffset(ZoneOffset.UTC);
+            OffsetDateTime startOfDay = cur.atStartOfDay(BUSINESS_ZONE).toOffsetDateTime();
+            OffsetDateTime endOfDay = cur.atTime(23, 59, 59, 999_999_999).atZone(BUSINESS_ZONE).toOffsetDateTime();
             List<ServiceOrder> orders = serviceOrderRepository.findActiveOrdersForHotelAndDate(hotelId, startOfDay, endOfDay);
             BigDecimal srvRev = orders.stream().map(ServiceOrder::getTotalAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
@@ -166,8 +176,11 @@ public class DashboardServiceImpl implements DashboardService {
 
     @Override
     public List<OccupancyTrendDto> getOccupancyTrends(Short hotelId, LocalDate startDate, LocalDate endDate) {
-        if (startDate == null) startDate = LocalDate.now().minusDays(6);
-        if (endDate == null) endDate = LocalDate.now();
+        if (staffTenantScopeValidator != null) {
+            staffTenantScopeValidator.validateHotelAccess(hotelId != null ? hotelId.intValue() : null);
+        }
+        if (startDate == null) startDate = LocalDate.now(BUSINESS_ZONE).minusDays(6);
+        if (endDate == null) endDate = LocalDate.now(BUSINESS_ZONE);
 
         int totalRooms = (int) roomInstanceRepository.findAll().stream()
                 .filter(r -> !r.getIsDeleted() && r.getHotel().getId().equals(hotelId))

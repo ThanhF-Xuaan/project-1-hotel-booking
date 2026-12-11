@@ -1,20 +1,26 @@
 import { apiClient } from '../../../core/api/client';
 import type { PageResponse } from '../../../core/api/types';
-import type { HotelDto } from '../../organization/types/organization.types';
+import { getAccessToken } from '../../../core/auth/auth';
+import { parseJwt } from '../../auth/utils/token.utils';
+import type { StaffDto } from '../../identity/types/staff.types';
+import type { HotelDto, RegionDto } from '../../organization/types/organization.types';
 import type {
   DashboardKpiResponse,
+  ExecutiveBiReportResponse,
+  ExecutiveReportFilter,
   OccupancyTrendDto,
   RevenueTrendDto,
+  StaffScopeInfo,
 } from '../types/dashboard.types';
 
 export const dashboardService = {
-  getHotels: async (signal: AbortSignal): Promise<Pick<HotelDto, 'id' | 'name'>[]> => {
-    const hotels: Pick<HotelDto, 'id' | 'name'>[] = [];
+  getHotels: async (signal: AbortSignal): Promise<{ id: number; name: string; regionId?: number }[]> => {
+    const hotels: { id: number; name: string; regionId?: number }[] = [];
     for (let page = 0; ; page += 1) {
       const { result } = await apiClient.post<PageResponse<HotelDto>>('/api/v1/hotels/filter',
         { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC' }, { signal });
       if (!result || !Array.isArray(result.content)) throw new Error('Invalid hotel response');
-      hotels.push(...result.content.map(({ id, name }) => ({ id, name })));
+      hotels.push(...result.content.map(({ id, name, regionId }) => ({ id, name, regionId })));
       if (result.last || result.empty) return hotels;
     }
   },
@@ -52,6 +58,60 @@ export const dashboardService = {
     if (endDate) url += `&endDate=${endDate}`;
     const res = await apiClient.get<OccupancyTrendDto[]>(url);
     if (res.code !== 200 || !Array.isArray(res.result)) throw new Error('Invalid occupancy response');
+    return res.result;
+  },
+
+  getRegions: async (signal: AbortSignal): Promise<Pick<RegionDto, 'id' | 'code' | 'name'>[]> => {
+    try {
+      const regions: Pick<RegionDto, 'id' | 'code' | 'name'>[] = [];
+      for (let page = 0; ; page += 1) {
+        const { result } = await apiClient.post<PageResponse<RegionDto>>(
+          '/api/v1/regions/filter',
+          { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC' },
+          { signal }
+        );
+        if (!result || !Array.isArray(result.content)) return regions;
+        regions.push(...result.content.map(({ id, code, name }) => ({ id, code, name })));
+        if (result.last || result.empty) return regions;
+      }
+    } catch {
+      return [];
+    }
+  },
+
+  getCurrentStaffScope: async (signal: AbortSignal): Promise<StaffScopeInfo | null> => {
+    try {
+      const token = getAccessToken();
+      const subject = token ? parseJwt(token)?.sub : undefined;
+      if (!subject || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(subject)) {
+        return null;
+      }
+      const { result: staff } = await apiClient.get<StaffDto>(
+        `/api/v1/staffs/keycloak/${subject}`,
+        { signal }
+      );
+      if (!staff?.scopeType) return null;
+      return {
+        scopeType: staff.scopeType,
+        scopeEntityId: staff.scopeEntityId,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  getExecutiveReport: async (
+    filter: ExecutiveReportFilter,
+    signal?: AbortSignal
+  ): Promise<ExecutiveBiReportResponse> => {
+    const res = await apiClient.post<ExecutiveBiReportResponse>(
+      '/api/v1/analytics/reports/executive',
+      filter,
+      signal ? { signal } : undefined
+    );
+    if (res.code !== 200 || !res.result || !res.result.summary) {
+      throw new Error('Invalid executive report response');
+    }
     return res.result;
   },
 };
