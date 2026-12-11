@@ -23,7 +23,7 @@ public class GroupRoomBlockController {
     GroupRoomBlockService groupRoomBlockService;
 
     @GetMapping("/contracts/{contractId}/room-blocks")
-    @PreAuthorize("hasAnyRole('ROLE_CHAIN_ADMIN', 'ROLE_PROPERTY_MANAGER', 'ROLE_RECEPTIONIST', 'ROLE_SALE_STAFF')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'SALES_GROUP')")
     @Operation(summary = "Xem danh sách Quỹ phòng đoàn (Room Blocks) và chi tiết phân bổ theo ngày của hợp đồng")
     public ApiResponse<List<GroupRoomBlockResponse>> getBlocksByContractId(@PathVariable Long contractId) {
         List<GroupRoomBlockResponse> responses = groupRoomBlockService.getBlocksByContractId(contractId);

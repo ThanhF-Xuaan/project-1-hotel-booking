@@ -98,7 +98,7 @@ public class MasterFolioController {
             description = "'Điều chuyển chi phí Master Folio ID ' + #id + '. Lý do: ' + #request.adjustmentReason"
     )
     @PostMapping("/{id}/adjust-routing")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Điều chuyển thủ công chi phí giữa Sub-Folio và Master Folio (Ngoại lệ 2a SRS UC-FIN-04)")
     public ApiResponse<MasterFolioResponse> adjustRouting(
             @PathVariable Long id,

@@ -39,7 +39,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.context.annotation.Profile;
+
 @Slf4j
+@Profile({"dev", "local"})
 @RestController
 @RequestMapping("/api/v1/public/notification")
 @RequiredArgsConstructor

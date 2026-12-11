@@ -111,7 +111,9 @@ export function App() {
           <Route element={<ProtectedRoute />}>
             <Route element={<AdminLayout />}>
               {/* Dashboard chung cho toàn bộ nhân sự */}
-              <Route path="/dashboard" element={<ManagementDashboard />} />
+              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'DEPARTMENT_MANAGER', 'FINANCE', 'SALES_GROUP', 'RECEPTIONIST', 'HOUSEKEEPING', 'F_AND_B', 'MAINTENANCE']} />}>
+          <Route path="/dashboard" element={<ManagementDashboard />} />
+        </Route>
 
               {/* Dự báo tỷ lệ lấp đầy AI */}
               <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER']} />}>
@@ -135,8 +137,10 @@ export function App() {
               </Route>
 
               {/* Phân hệ Vận hành & Nhà hàng */}
-              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'F_AND_B', 'RECEPTIONIST']} />}>
+              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'F_AND_B']} />}>
                 <Route path="/operation/master-items" element={<MasterItemListPage />} />
+              </Route>
+              <Route element={<ProtectedRoute roles={['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER', 'F_AND_B', 'RECEPTIONIST']} />}>
                 <Route path="/operation/menus" element={<MenuListPage />} />
                 <Route path="/operation/room-service" element={<RoomServiceOrderPage />} />
               </Route>

@@ -48,7 +48,7 @@ public class PaymentController {
     )
     @PostMapping("/create")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Tạo mới giao dịch thanh toán")
     public ApiResponse<PaymentResponse> createPayment(@Valid @RequestBody PaymentCreateRequest request) {
         return ApiResponse.success("Tạo thanh toán thành công", paymentService.createPayment(request));
@@ -82,7 +82,7 @@ public class PaymentController {
             description = "'Xác nhận hoàn tất thanh toán ID ' + #id"
     )
     @PostMapping("/{id}/complete")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Xác nhận hoàn tất thanh toán thành công")
     public ApiResponse<PaymentResponse> completePayment(@PathVariable Long id) {
         return ApiResponse.success("Xác nhận thanh toán thành công", paymentService.completePayment(id));
@@ -95,7 +95,7 @@ public class PaymentController {
             description = "'Hủy giao dịch thanh toán ID ' + #id"
     )
     @PostMapping("/{id}/cancel")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Hủy thanh toán đang chờ (PENDING → CANCELLED) — dùng cho flow lỗi: popup → hủy → làm lại")
     public ApiResponse<PaymentResponse> cancelPayment(@PathVariable Long id) {
         return ApiResponse.success("Hủy thanh toán thành công", paymentService.cancelPayment(id));
@@ -103,7 +103,7 @@ public class PaymentController {
 
     @PostMapping("/vnpay/create")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Tạo phiên thanh toán VNPay — trả paymentUrl + txnRef + expiresAt (TTL 10')")
     public ApiResponse<PaymentUrlResponse> createVnPayPayment(
             @Valid @RequestBody CreatePaymentRequest request, HttpServletRequest httpRequest) {
@@ -135,7 +135,7 @@ public class PaymentController {
 
     @PostMapping("/momo/create")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Tạo phiên thanh toán MoMo — trả paymentUrl + txnRef + expiresAt (TTL 10')")
     public ApiResponse<PaymentUrlResponse> createMoMoPayment(
             @Valid @RequestBody CreatePaymentRequest request, HttpServletRequest httpRequest) {
@@ -182,7 +182,7 @@ public class PaymentController {
             description = "'Phê duyệt/Từ chối yêu cầu hoàn tiền ID ' + #id + ': hành động ' + #request.action"
     )
     @PostMapping("/{id}/process-refund")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'RECEPTIONIST', 'FINANCE')")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'PROPERTY_MANAGER', 'FINANCE')")
     @Operation(summary = "Xử lý phê duyệt hoặc từ chối yêu cầu hoàn tiền (Refund Workflow)")
     public ApiResponse<PaymentResponse> processRefund(
             @PathVariable Long id,
