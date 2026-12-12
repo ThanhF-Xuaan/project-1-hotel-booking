@@ -21,7 +21,7 @@ class RoomAvailabilityServiceConstructorTest {
         assertThat(constructors).hasSize(1);
 
         Constructor<?> mainConstructor = constructors[0];
-        assertThat(mainConstructor.getParameterCount()).isEqualTo(6);
+        assertThat(mainConstructor.getParameterCount()).isEqualTo(7);
         assertThat(mainConstructor.isAnnotationPresent(Autowired.class)).isTrue();
     }
 }

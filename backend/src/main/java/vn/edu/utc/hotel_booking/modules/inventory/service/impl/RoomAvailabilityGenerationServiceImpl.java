@@ -134,10 +134,10 @@ public class RoomAvailabilityGenerationServiceImpl implements RoomAvailabilityGe
         if (hotelRoomTypeId == null || newTotalQuantity < 0) {
             throw new AppException(ErrorCode.INVALID_REQUEST_DATA, "Số lượng phòng không hợp lệ");
         }
-        LocalDate tomorrow = LocalDate.now().plusDays(1);
-        int rowsUpdated = roomAvailabilityRepository.bulkUpdateTotalRooms(hotelRoomTypeId, tomorrow, newTotalQuantity);
-        log.info("Đã lan truyền total_rooms = {} cho {} bản ghi tương lai của hạng phòng {}",
-                newTotalQuantity, rowsUpdated, hotelRoomTypeId);
+        LocalDate today = LocalDate.now();
+        int rowsUpdated = roomAvailabilityRepository.bulkUpdateTotalRooms(hotelRoomTypeId, today, newTotalQuantity);
+        log.info("Đã lan truyền total_rooms = {} cho {} bản ghi từ ngày {} của hạng phòng {}",
+                newTotalQuantity, rowsUpdated, today, hotelRoomTypeId);
         return rowsUpdated;
     }
 

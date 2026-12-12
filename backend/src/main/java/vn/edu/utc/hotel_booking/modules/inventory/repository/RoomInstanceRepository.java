@@ -118,6 +118,12 @@ public interface RoomInstanceRepository extends JpaRepository<RoomInstance, Inte
     @Query("SELECT COUNT(r) FROM RoomInstance r WHERE r.isDeleted = false AND r.hotel.id = :hotelId AND UPPER(r.currentStatus) = 'OCCUPIED'")
     long countOccupiedRoomsByHotelId(@Param("hotelId") Short hotelId);
 
+    @Query("SELECT COUNT(r) FROM RoomInstance r WHERE r.isDeleted = false AND r.hotelRoomType.id = :hotelRoomTypeId")
+    long countActiveByHotelRoomTypeId(@Param("hotelRoomTypeId") Integer hotelRoomTypeId);
+
+    @Query("SELECT DISTINCT r.hotelRoomType.id FROM RoomInstance r WHERE r.id IN :ids AND r.isDeleted = false")
+    List<Integer> findActiveHotelRoomTypeIdsByIds(@Param("ids") List<Integer> ids);
+
     @Modifying
     @Query("UPDATE RoomInstance r SET r.isDeleted = true WHERE r.id IN :ids")
     int softDeleteByIds(@Param("ids") List<Integer> ids);

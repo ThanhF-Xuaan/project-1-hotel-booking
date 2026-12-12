@@ -16,7 +16,10 @@ import vn.edu.utc.hotel_booking.modules.booking.entity.BookingRoomStatus;
 import vn.edu.utc.hotel_booking.modules.booking.entity.BookingStatus;
 import vn.edu.utc.hotel_booking.modules.booking.repository.BookingRoomRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomAssignmentCandidateSearchDto;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceCreateRequest;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.request.RoomInstanceUpdateRequest;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomAssignmentCandidateResponse;
+import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomInstanceResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.dto.response.RoomSlotTimelineResponse;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.RoomInstance;
@@ -351,5 +354,112 @@ class RoomInstanceServiceImplTest {
         assertThat(result.get(0).getStatus()).isEqualTo("OCCUPIED");
         assertThat(result.get(0).getBookingRoomId()).isEqualTo(55L);
         verify(roomSlotRepository).findTimelineSlotsByHotelAndDateRange((short) 1, from, expectedBoundedTo);
+    }
+
+    @Test
+    @DisplayName("createRoomInstance - Tự động đồng bộ totalQuantity và lan truyền room_availability theo số phòng vật lý thực tế")
+    void createRoomInstance_SyncsHotelRoomTypeCapacityAndAvailability() {
+        RoomAvailabilityGenerationService generationService = mock(RoomAvailabilityGenerationService.class);
+        RoomInstanceServiceImpl serviceWithSync = new RoomInstanceServiceImpl(
+                roomInstanceRepository,
+                hotelRepository,
+                hotelRoomTypeRepository,
+                roomSlotRepository,
+                bookingRoomRepository,
+                roomInstanceMapper,
+                Optional.of(generationService)
+        );
+
+        Hotel hotel = Hotel.builder().id((short) 8).name("SmartStay Hạ Long Resort").build();
+        HotelRoomType hrt = HotelRoomType.builder().id(24).hotel(hotel).totalQuantity(20).build();
+        RoomInstanceCreateRequest req = RoomInstanceCreateRequest.builder()
+                .hotelId((short) 8)
+                .hotelRoomTypeId(24)
+                .roomNumber("101")
+                .build();
+        RoomInstance entity = RoomInstance.builder().roomNumber("101").build();
+        RoomInstance saved = RoomInstance.builder().id(501).hotel(hotel).hotelRoomType(hrt).roomNumber("101").build();
+
+        when(hotelRepository.findByIdAndIsDeletedFalse((short) 8)).thenReturn(Optional.of(hotel));
+        when(hotelRoomTypeRepository.findByIdAndIsDeletedFalse(24)).thenReturn(Optional.of(hrt));
+        when(roomInstanceRepository.existsByHotelIdAndRoomNumberIgnoreCaseTrim((short) 8, "101")).thenReturn(false);
+        when(roomInstanceMapper.toEntity(req)).thenReturn(entity);
+        when(roomInstanceRepository.save(entity)).thenReturn(saved);
+        when(roomInstanceRepository.countActiveByHotelRoomTypeId(24)).thenReturn(1L);
+        when(roomInstanceMapper.toResponse(saved)).thenReturn(RoomInstanceResponse.builder().id(501).roomNumber("101").build());
+
+        RoomInstanceResponse response = serviceWithSync.createRoomInstance(req);
+
+        assertThat(response.getId()).isEqualTo(501);
+        assertThat(hrt.getTotalQuantity()).isEqualTo(1);
+        verify(hotelRoomTypeRepository).save(hrt);
+        verify(generationService).propagateCapacityChange(24, 1);
+    }
+
+    @Test
+    @DisplayName("updateRoomInstance - Khi đổi hạng phòng thì đồng bộ lại sức chứa cho cả hạng phòng cũ và mới")
+    void updateRoomInstance_WhenRoomTypeChanges_SyncsBothOldAndNewRoomTypes() {
+        RoomAvailabilityGenerationService generationService = mock(RoomAvailabilityGenerationService.class);
+        RoomInstanceServiceImpl serviceWithSync = new RoomInstanceServiceImpl(
+                roomInstanceRepository,
+                hotelRepository,
+                hotelRoomTypeRepository,
+                roomSlotRepository,
+                bookingRoomRepository,
+                roomInstanceMapper,
+                Optional.of(generationService)
+        );
+
+        Hotel hotel = Hotel.builder().id((short) 8).name("SmartStay Hạ Long Resort").build();
+        HotelRoomType oldHrt = HotelRoomType.builder().id(24).hotel(hotel).totalQuantity(2).build();
+        HotelRoomType newHrt = HotelRoomType.builder().id(25).hotel(hotel).totalQuantity(0).build();
+        RoomInstance existing = RoomInstance.builder().id(501).hotel(hotel).hotelRoomType(oldHrt).roomNumber("101").build();
+        RoomInstanceUpdateRequest req = RoomInstanceUpdateRequest.builder()
+                .hotelRoomTypeId(25)
+                .roomNumber("101")
+                .build();
+
+        when(roomInstanceRepository.findByIdWithDetails(501)).thenReturn(Optional.of(existing));
+        when(hotelRoomTypeRepository.findByIdAndIsDeletedFalse(25)).thenReturn(Optional.of(newHrt));
+        when(hotelRoomTypeRepository.findByIdAndIsDeletedFalse(24)).thenReturn(Optional.of(oldHrt));
+        when(roomInstanceRepository.existsByHotelIdAndRoomNumberAndIdNotIgnoreCaseTrim((short) 8, "101", 501)).thenReturn(false);
+        when(roomInstanceRepository.save(existing)).thenReturn(existing);
+        when(roomInstanceRepository.countActiveByHotelRoomTypeId(24)).thenReturn(1L);
+        when(roomInstanceRepository.countActiveByHotelRoomTypeId(25)).thenReturn(1L);
+        when(roomInstanceMapper.toResponse(existing)).thenReturn(RoomInstanceResponse.builder().id(501).roomNumber("101").build());
+
+        serviceWithSync.updateRoomInstance(501, req);
+
+        assertThat(oldHrt.getTotalQuantity()).isEqualTo(1);
+        assertThat(newHrt.getTotalQuantity()).isEqualTo(1);
+        verify(generationService).propagateCapacityChange(24, 1);
+        verify(generationService).propagateCapacityChange(25, 1);
+    }
+
+    @Test
+    @DisplayName("deleteRoomInstances - Khi xóa mềm phòng vật lý thì giảm totalQuantity và cập nhật room_availability")
+    void deleteRoomInstances_SyncsAffectedRoomTypeCapacity() {
+        RoomAvailabilityGenerationService generationService = mock(RoomAvailabilityGenerationService.class);
+        RoomInstanceServiceImpl serviceWithSync = new RoomInstanceServiceImpl(
+                roomInstanceRepository,
+                hotelRepository,
+                hotelRoomTypeRepository,
+                roomSlotRepository,
+                bookingRoomRepository,
+                roomInstanceMapper,
+                Optional.of(generationService)
+        );
+
+        HotelRoomType hrt = HotelRoomType.builder().id(24).totalQuantity(1).build();
+        when(roomInstanceRepository.findActiveHotelRoomTypeIdsByIds(List.of(501))).thenReturn(List.of(24));
+        when(roomInstanceRepository.countActiveByHotelRoomTypeId(24)).thenReturn(0L);
+        when(hotelRoomTypeRepository.findByIdAndIsDeletedFalse(24)).thenReturn(Optional.of(hrt));
+
+        serviceWithSync.deleteRoomInstances(List.of(501));
+
+        verify(roomInstanceRepository).softDeleteByIds(List.of(501));
+        assertThat(hrt.getTotalQuantity()).isEqualTo(0);
+        verify(hotelRoomTypeRepository).save(hrt);
+        verify(generationService).propagateCapacityChange(24, 0);
     }
 }

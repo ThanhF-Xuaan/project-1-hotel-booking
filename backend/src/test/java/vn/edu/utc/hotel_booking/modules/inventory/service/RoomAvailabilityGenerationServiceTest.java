@@ -135,15 +135,16 @@ class RoomAvailabilityGenerationServiceTest {
     }
 
     @Test
-    @DisplayName("propagateCapacityChange updates future records total_rooms")
+    @DisplayName("propagateCapacityChange updates records total_rooms starting from today")
     void testPropagateCapacityChange_Success() {
-        when(roomAvailabilityRepository.bulkUpdateTotalRooms(eq(10), any(LocalDate.class), eq(8)))
+        LocalDate today = LocalDate.now();
+        when(roomAvailabilityRepository.bulkUpdateTotalRooms(10, today, 8))
                 .thenReturn(365);
 
         int updated = generationService.propagateCapacityChange(10, 8);
 
         assertThat(updated).isEqualTo(365);
-        verify(roomAvailabilityRepository, times(1)).bulkUpdateTotalRooms(eq(10), any(LocalDate.class), eq(8));
+        verify(roomAvailabilityRepository, times(1)).bulkUpdateTotalRooms(10, today, 8);
     }
 
     @Test
