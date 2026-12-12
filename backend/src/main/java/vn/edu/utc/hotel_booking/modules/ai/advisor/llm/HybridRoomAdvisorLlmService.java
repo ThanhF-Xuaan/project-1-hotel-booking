@@ -227,13 +227,18 @@ public class HybridRoomAdvisorLlmService implements RoomAdvisorLlmPort {
         }
 
         AdvisorStatus status = result.getStatus();
+        String existingReply = result.getReply();
         switch (status) {
             case OUT_OF_SCOPE:
-                return "Tôi hỗ trợ tìm và xem thông tin phòng. Các thao tác đặt hoặc giữ phòng cần thực hiện tại giao diện thông thường.";
+                return clampReply("Tôi hỗ trợ tìm và xem thông tin phòng. Các thao tác đặt hoặc giữ phòng cần thực hiện tại giao diện thông thường.\n"
+                        + "Gợi ý: Nếu bạn muốn tìm phòng trống và xem giá, hãy bắt đầu bằng \"Tìm phòng...\" kèm địa điểm, ngày nhận/trả và số người lớn.");
 
             case NEED_INFO:
                 if (result.getMissingFields() != null && result.getMissingFields().contains("roomsCount")) {
                     return "Hiện chỉ hỗ trợ tìm một phòng cho mỗi phương án. Quý khách muốn đặt từ 2 phòng trở lên vui lòng nhấn [Liên hệ Báo Giá Đoàn] hoặc gọi Hotline để nhận ưu đãi tốt nhất.";
+                }
+                if (existingReply != null && !existingReply.isBlank()) {
+                    return clampReply(existingReply);
                 }
                 if (result.getAmbiguities() != null && !result.getAmbiguities().isEmpty()) {
                     return "Dạ, có nhiều điểm đến phù hợp với yêu cầu của bạn. Bạn vui lòng chọn rõ khách sạn hoặc khu vực cụ thể nhé.";
@@ -241,20 +246,33 @@ public class HybridRoomAdvisorLlmService implements RoomAdvisorLlmPort {
                 if (result.getMissingFields() != null && !result.getMissingFields().isEmpty()) {
                     return "Vui lòng cung cấp thêm thông tin còn thiếu để tìm phòng: " + String.join(", ", result.getMissingFields()) + ".";
                 }
-                return result.getReply() != null ? result.getReply() : "Vui lòng cung cấp thêm thông tin tìm kiếm phòng.";
+                return "Vui lòng cung cấp thêm thông tin tìm kiếm phòng.";
 
             case RESULTS:
                 int count = result.getRecommendations() != null ? result.getRecommendations().size() : 0;
                 return "Có thể xem chi tiết các phương án phòng (" + count + " phòng phù hợp). Giá và tồn phòng cần kiểm tra lại.";
 
             case NO_MATCH:
-                return "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Có thể điều chỉnh nhu cầu.";
+                if (existingReply != null && !existingReply.isBlank()) {
+                    return clampReply(existingReply);
+                }
+                return "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Gợi ý: thử điều chỉnh ngày lưu trú, số khách hoặc ngân sách.";
 
             case INCOMPLETE_SEARCH:
             case TEMP_UNAVAILABLE:
             default:
-                return "Chưa kiểm tra được đầy đủ các phương án. Cần thử lại để có thêm kết quả.";
+                if (existingReply != null && !existingReply.isBlank()) {
+                    return clampReply(existingReply);
+                }
+                return "Chưa kiểm tra được đầy đủ các phương án. Vui lòng thử lại sau vài giây hoặc tra cứu trực tiếp trên thanh tìm kiếm chính.";
         }
+    }
+
+    private static String clampReply(String text) {
+        if (text == null || text.length() <= 1200) {
+            return text;
+        }
+        return text.substring(0, 1197).trim() + "...";
     }
 
     private CriteriaPatchDto extractDeterministically(String message, RoomSearchCriteriaDto currentCriteria) {

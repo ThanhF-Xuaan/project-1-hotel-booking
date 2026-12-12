@@ -797,4 +797,185 @@ class DeterministicRoomRecommendationEngineTest {
         // Room 1026 must be rejected because chargeCoverage is null -> UNVERIFIABLE
         assertThat(result.getRecommendations()).noneMatch(r -> r.getRoom().getHotelRoomTypeId() == 1026);
     }
+
+    @Test
+    @DisplayName("Should explain max_children and max_total_guests limits with adjustment suggestions on NO_MATCH")
+    void shouldExplainChildrenCapacityLimitAndSuggestFixOnNoMatch() {
+        RoomCandidate hanoiRoom = RoomCandidate.builder()
+                .hotelId(7)
+                .hotelName("SmartStay Hà Nội Grand")
+                .hotelRoomTypeId(18)
+                .roomTypeCode("STD")
+                .roomTypeName("Standard Room")
+                .maxAdults(2)
+                .maxChildren(1)
+                .maxTotalGuests(3)
+                .extraBedsAllowed(0)
+                .status("ACTIVE")
+                .build();
+
+        RoomSearchCriteriaDto criteria = RoomSearchCriteriaDto.builder()
+                .hotelId(7)
+                .locationKeyword("Hà Nội")
+                .checkInDate(LocalDate.of(2026, 12, 14))
+                .checkOutDate(LocalDate.of(2026, 12, 16))
+                .adults(2)
+                .children(2)
+                .roomsCount(1)
+                .build();
+
+        AdvisorResultDto result = engine.evaluateAndRank(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                1L,
+                criteria,
+                Collections.emptyList(),
+                List.of(hanoiRoom),
+                Collections.emptyMap(),
+                Collections.emptyMap(),
+                true,
+                Collections.emptySet(),
+                Collections.emptyList()
+        );
+
+        assertThat(result.getStatus()).isEqualTo(AdvisorStatus.NO_MATCH);
+        assertThat(result.getRecommendations()).isEmpty();
+        assertThat(result.getReply())
+                .contains("2 người lớn, 2 trẻ em")
+                .contains("SmartStay Hà Nội Grand")
+                .contains("tối đa 1 trẻ em/phòng")
+                .contains("tổng tối đa 3 khách/phòng")
+                .contains("Gợi ý điều chỉnh")
+                .contains("Liên hệ Báo Giá Đoàn");
+        assertThat(result.getReply().length()).isLessThanOrEqualTo(1200);
+    }
+
+    @Test
+    @DisplayName("Should report verified lowest Core price and budget suggestions when hard budget rejects all eligible rooms")
+    void shouldExplainOverBudgetWithLowestVerifiedQuoteOnNoMatch() {
+        BudgetDto hardBudget = BudgetDto.builder()
+                .amount("900000")
+                .currency("VND")
+                .basis(BudgetBasis.STAY_TOTAL)
+                .coverage(BudgetCoverage.BACKEND_QUOTED_TOTAL)
+                .hard(true)
+                .build();
+
+        RoomSearchCriteriaDto criteria = RoomSearchCriteriaDto.builder()
+                .locationKeyword("Synthetic City")
+                .checkInDate(LocalDate.of(2026, 11, 20))
+                .checkOutDate(LocalDate.of(2026, 11, 22))
+                .adults(2)
+                .roomsCount(1)
+                .budget(hardBudget)
+                .build();
+
+        AdvisorResultDto result = engine.evaluateAndRank(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                1L,
+                criteria,
+                Collections.emptyList(),
+                candidateList,
+                availabilityMap,
+                quoteMap,
+                true,
+                Collections.emptySet(),
+                Collections.emptyList()
+        );
+
+        assertThat(result.getStatus()).isEqualTo(AdvisorStatus.NO_MATCH);
+        assertThat(result.getReply())
+                .contains("900.000 VND")
+                .contains("924.000 VND")
+                .contains("Gợi ý điều chỉnh");
+        assertThat(result.getReply().length()).isLessThanOrEqualTo(1200);
+    }
+
+    @Test
+    @DisplayName("Should explain missing required features with suggestion on NO_MATCH")
+    void shouldExplainMissingRequiredFeaturesOnNoMatch() {
+        RoomSearchCriteriaDto criteria = RoomSearchCriteriaDto.builder()
+                .locationKeyword("Synthetic City")
+                .checkInDate(LocalDate.of(2026, 11, 20))
+                .checkOutDate(LocalDate.of(2026, 11, 22))
+                .adults(2)
+                .roomsCount(1)
+                .requiredFeatureCodes(List.of("PRIVATE_HELICOPTER_PAD"))
+                .build();
+
+        AdvisorResultDto result = engine.evaluateAndRank(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                1L,
+                criteria,
+                Collections.emptyList(),
+                candidateList,
+                availabilityMap,
+                quoteMap,
+                true,
+                Collections.emptySet(),
+                Collections.emptyList()
+        );
+
+        assertThat(result.getStatus()).isEqualTo(AdvisorStatus.NO_MATCH);
+        assertThat(result.getReply())
+                .contains("PRIVATE_HELICOPTER_PAD")
+                .contains("Gợi ý điều chỉnh");
+    }
+
+    @Test
+    @DisplayName("Should explain unverifiable budget coverage with phrasing suggestion on NO_MATCH")
+    void shouldExplainUnverifiableBudgetCoverageOnNoMatch() {
+        Map<Integer, PriceQuoteDto> coreQuotedOnly = new HashMap<>();
+        for (Map.Entry<Integer, PriceQuoteDto> entry : quoteMap.entrySet()) {
+            PriceQuoteDto orig = entry.getValue();
+            coreQuotedOnly.put(entry.getKey(), PriceQuoteDto.builder()
+                    .hotelRoomTypeId(orig.getHotelRoomTypeId())
+                    .quoteId(orig.getQuoteId())
+                    .totalNights(orig.getTotalNights())
+                    .currency(orig.getCurrency())
+                    .preTaxAmount(orig.getPreTaxAmount())
+                    .finalTotalAmount(orig.getFinalTotalAmount())
+                    .chargeCoverage(BudgetCoverage.BACKEND_QUOTED_TOTAL)
+                    .serviceFeeStatus(ServiceFeeStatus.INCLUDED)
+                    .build());
+        }
+
+        BudgetDto hardAllInBudget = BudgetDto.builder()
+                .amount("5000000")
+                .currency("VND")
+                .basis(BudgetBasis.STAY_TOTAL)
+                .coverage(BudgetCoverage.ALL_MANDATORY_CHARGES)
+                .hard(true)
+                .build();
+
+        RoomSearchCriteriaDto criteria = RoomSearchCriteriaDto.builder()
+                .locationKeyword("Synthetic City")
+                .checkInDate(LocalDate.of(2026, 11, 20))
+                .checkOutDate(LocalDate.of(2026, 11, 22))
+                .adults(2)
+                .roomsCount(1)
+                .budget(hardAllInBudget)
+                .build();
+
+        AdvisorResultDto result = engine.evaluateAndRank(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                1L,
+                criteria,
+                Collections.emptyList(),
+                candidateList,
+                availabilityMap,
+                coreQuotedOnly,
+                true,
+                Collections.emptySet(),
+                Collections.emptyList()
+        );
+
+        assertThat(result.getStatus()).isEqualTo(AdvisorStatus.NO_MATCH);
+        assertThat(result.getReply())
+                .contains("cả kỳ theo báo giá hệ thống")
+                .contains("Gợi ý điều chỉnh");
+    }
 }

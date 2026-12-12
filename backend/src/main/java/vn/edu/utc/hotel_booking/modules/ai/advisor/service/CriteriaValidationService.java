@@ -333,7 +333,8 @@ public class CriteriaValidationService {
                 default -> "thông tin tìm phòng";
             });
         }
-        return "Bạn cho mình biết thêm " + String.join(", ", labels) + " nhé.";
+        return "Bạn cho mình biết thêm " + String.join(", ", labels) + " nhé.\n"
+                + "Gợi ý mẫu: \"Tìm phòng Hà Nội từ 14/12/2026 đến 16/12/2026 cho 2 người lớn\".";
     }
 
     private String budgetClarificationReply(BudgetDto budget) {
@@ -350,7 +351,8 @@ public class CriteriaValidationService {
         if (budget.getCoverage() == null) {
             questions.add("Bạn muốn so với báo giá hệ thống hay yêu cầu bao gồm mọi khoản bắt buộc?");
         }
-        return String.join(" ", questions);
+        return String.join(" ", questions)
+                + "\nGợi ý trả lời nhanh: \"cả kỳ theo báo giá hệ thống\" hoặc \"trung bình mỗi đêm theo báo giá hệ thống\".";
     }
 
     private boolean isValidAmount(String amountStr) {

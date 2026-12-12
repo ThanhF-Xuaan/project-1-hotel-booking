@@ -237,7 +237,7 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
                     .build();
 
         } catch (Exception e) {
-            log.warn("T12_DESTINATION_UNAVAILABLE");
+            log.warn("T12_DESTINATION_UNAVAILABLE errorType={}", e.getClass().getSimpleName());
             return DestinationResolutionResult.builder().status(DestinationResolutionStatus.UNAVAILABLE).build();
         }
     }
@@ -390,7 +390,7 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
                                 coverageReasons.add(CoverageReason.CATALOG_PAGE_FAILED);
                             }
                         } catch (Exception ex) {
-                            log.warn("T12_CORE_ROOM_SEARCH_UNAVAILABLE");
+                            log.warn("T12_CORE_ROOM_SEARCH_UNAVAILABLE hotelId={} errorType={}", hotel.getHotelId(), ex.getClass().getSimpleName());
                             catalogComplete = false;
                             coverageReasons.add(CoverageReason.CATALOG_PAGE_FAILED);
                         }
@@ -411,7 +411,7 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
                 }
             }
         } catch (Exception e) {
-            log.warn("T12_CORE_SEARCH_UNAVAILABLE");
+            log.warn("T12_CORE_SEARCH_UNAVAILABLE errorType={}", e.getClass().getSimpleName());
             return CoreCandidateDiscoveryResult.builder()
                     .allFailed(true)
                     .catalogComplete(false)
@@ -447,46 +447,59 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
                 continue;
             }
 
-            // Core's discovery quote is for standard adults and no children, infants or extra beds.
-            PriceBreakdownDto activePb = r.getPriceBreakdown();
-            boolean needsQuoteRecalc = needsDetailedQuote(criteria, r);
+            // Pre-check explicit non-null capacity limits before calling calculateRoomQuote so
+            // legitimate capacity rejections are never misclassified as PRICE_FAILED / TEMP_UNAVAILABLE.
+            boolean exceedsCapacity = exceedsExplicitCapacity(criteria, r);
+            PriceBreakdownDto activePb = null;
 
-            if (needsQuoteRecalc) {
-                try {
-                    RoomPriceQuoteRequest quoteReq = RoomPriceQuoteRequest.builder()
-                            .hotelRoomTypeId(hrtId)
-                            .checkInDate(criteria.getCheckInDate())
-                            .checkOutDate(criteria.getCheckOutDate())
-                            .adults(criteria.getAdults() != null ? criteria.getAdults().shortValue() : (short) 1)
-                            .children(criteria.getChildren() != null ? criteria.getChildren().shortValue() : (short) 0)
-                            .infants(criteria.getInfants() != null ? criteria.getInfants().shortValue() : (short) 0)
-                            .extraBeds(criteria.getExtraBeds() != null ? criteria.getExtraBeds().shortValue() : (short) 0)
-                            .build();
+            if (exceedsCapacity) {
+                log.info("T12_CANDIDATE_EXCEEDS_CAPACITY hotelId={} hrtId={} reqAdults={} reqChildren={} reqInfants={} reqExtraBeds={} maxAdults={} maxChildren={} maxInfants={} maxTotal={} maxExtraBeds={}",
+                        hotelId, hrtId,
+                        criteria.getAdults(), criteria.getChildren(), criteria.getInfants(), criteria.getExtraBeds(),
+                        r.getMaxAdults(), r.getMaxChildren(), r.getMaxInfants(), r.getMaxTotalGuests(), r.getExtraBeds());
+            } else {
+                // Core's discovery quote is for standard adults and no children, infants or extra beds.
+                activePb = r.getPriceBreakdown();
+                boolean needsQuoteRecalc = needsDetailedQuote(criteria, r);
 
-                    RoomPriceQuoteResponse quoteResp = publicBookingSearchService.calculateRoomQuote(quoteReq);
-                    if (quoteResp != null && quoteResp.getPriceBreakdown() != null) {
-                        activePb = quoteResp.getPriceBreakdown();
-                    } else {
-                        activePb = null;
+                if (needsQuoteRecalc) {
+                    try {
+                        RoomPriceQuoteRequest quoteReq = RoomPriceQuoteRequest.builder()
+                                .hotelRoomTypeId(hrtId)
+                                .checkInDate(criteria.getCheckInDate())
+                                .checkOutDate(criteria.getCheckOutDate())
+                                .adults(criteria.getAdults() != null ? criteria.getAdults().shortValue() : (short) 1)
+                                .children(criteria.getChildren() != null ? criteria.getChildren().shortValue() : (short) 0)
+                                .infants(criteria.getInfants() != null ? criteria.getInfants().shortValue() : (short) 0)
+                                .extraBeds(criteria.getExtraBeds() != null ? criteria.getExtraBeds().shortValue() : (short) 0)
+                                .build();
+
+                        RoomPriceQuoteResponse quoteResp = publicBookingSearchService.calculateRoomQuote(quoteReq);
+                        if (quoteResp != null && quoteResp.getPriceBreakdown() != null) {
+                            activePb = quoteResp.getPriceBreakdown();
+                        } else {
+                            activePb = null;
+                            failedRoomTypeIds.add(hrtId);
+                            coverageReasons.add(CoverageReason.PRICE_FAILED);
+                        }
+                    } catch (Exception e) {
+                        log.warn("T12_CORE_QUOTE_UNAVAILABLE hotelId={} hrtId={} errorType={}",
+                                hotelId, hrtId, e.getClass().getSimpleName());
                         failedRoomTypeIds.add(hrtId);
                         coverageReasons.add(CoverageReason.PRICE_FAILED);
+                        activePb = null;
                     }
-                } catch (Exception e) {
-                    log.warn("T12_CORE_QUOTE_UNAVAILABLE");
-                    failedRoomTypeIds.add(hrtId);
-                    coverageReasons.add(CoverageReason.PRICE_FAILED);
-                    activePb = null;
                 }
-            }
 
-            if (activePb == null || !Objects.equals(activePb.getHotelRoomTypeId(), hrtId)
-                    || activePb.getTotalNights() == null || activePb.getTotalNights() != totalNights
-                    || activePb.getFinalTotalAmount() == null || activePb.getFinalTotalAmount().signum() < 0) {
-                failedRoomTypeIds.add(hrtId);
-                if (!coverageReasons.contains(CoverageReason.PRICE_FAILED)) {
-                    coverageReasons.add(CoverageReason.PRICE_FAILED);
+                if (activePb == null || !Objects.equals(activePb.getHotelRoomTypeId(), hrtId)
+                        || activePb.getTotalNights() == null || activePb.getTotalNights() != totalNights
+                        || activePb.getFinalTotalAmount() == null || activePb.getFinalTotalAmount().signum() < 0) {
+                    failedRoomTypeIds.add(hrtId);
+                    if (!coverageReasons.contains(CoverageReason.PRICE_FAILED)) {
+                        coverageReasons.add(CoverageReason.PRICE_FAILED);
+                    }
+                    continue;
                 }
-                continue;
             }
 
             // Features mapping
@@ -546,46 +559,48 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
             }
             availabilityMap.put(hrtId, avList);
 
-            // PriceQuoteDto mapping: authoritative fields, transparent displayLabel, BACKEND_QUOTED_TOTAL
-            ServiceFeeStatus feeStatus = activePb.getTotalRoomServiceFee() != null
-                    ? ServiceFeeStatus.INCLUDED
-                    : ServiceFeeStatus.UNKNOWN;
+            if (activePb != null) {
+                // PriceQuoteDto mapping: authoritative fields, transparent displayLabel, BACKEND_QUOTED_TOTAL
+                ServiceFeeStatus feeStatus = activePb.getTotalRoomServiceFee() != null
+                        ? ServiceFeeStatus.INCLUDED
+                        : ServiceFeeStatus.UNKNOWN;
 
-            String feeAmount = activePb.getTotalRoomServiceFee() != null
-                    ? activePb.getTotalRoomServiceFee().toPlainString()
-                    : null;
+                String feeAmount = activePb.getTotalRoomServiceFee() != null
+                        ? activePb.getTotalRoomServiceFee().toPlainString()
+                        : null;
 
-            String preTax = activePb.getTotalRoomNetAmount() != null
-                    ? activePb.getTotalRoomNetAmount().toPlainString()
-                    : (activePb.getPreTaxAmount() != null ? activePb.getPreTaxAmount().toPlainString() : null);
+                String preTax = activePb.getTotalRoomNetAmount() != null
+                        ? activePb.getTotalRoomNetAmount().toPlainString()
+                        : (activePb.getPreTaxAmount() != null ? activePb.getPreTaxAmount().toPlainString() : null);
 
-            String vatPercent = activePb.getVatPercent() != null
-                    ? activePb.getVatPercent().toPlainString()
-                    : null;
+                String vatPercent = activePb.getVatPercent() != null
+                        ? activePb.getVatPercent().toPlainString()
+                        : null;
 
-            String vatAmount = activePb.getTotalRoomVat() != null
-                    ? activePb.getTotalRoomVat().toPlainString()
-                    : (activePb.getVatAmount() != null ? activePb.getVatAmount().toPlainString() : null);
+                String vatAmount = activePb.getTotalRoomVat() != null
+                        ? activePb.getTotalRoomVat().toPlainString()
+                        : (activePb.getVatAmount() != null ? activePb.getVatAmount().toPlainString() : null);
 
-            PriceQuoteDto quote = PriceQuoteDto.builder()
-                    .hotelRoomTypeId(hrtId)
-                    .source("BACKEND_PRICING")
-                    .quoteId("quote-" + hrtId + "-" + System.currentTimeMillis())
-                    .observedAt(OffsetDateTime.now())
-                    .totalNights(activePb.getTotalNights())
-                    .currency(quoteCurrency)
-                    .preTaxAmount(preTax)
-                    .vatPercent(vatPercent)
-                    .vatAmount(vatAmount)
-                    .finalTotalAmount(activePb.getFinalTotalAmount().toPlainString())
-                    .serviceFeeStatus(feeStatus)
-                    .serviceFeeAmount(feeAmount)
-                    .chargeCoverage(BudgetCoverage.BACKEND_QUOTED_TOTAL)
-                    .budgetCheck(BudgetCheck.NOT_REQUESTED)
-                    .displayLabel("Giá ước tính từ Core (gồm tiền phòng, thuế/phí theo báo giá; chưa bảo đảm toàn bộ phụ phí bắt buộc ngoài hệ thống).")
-                    .build();
+                PriceQuoteDto quote = PriceQuoteDto.builder()
+                        .hotelRoomTypeId(hrtId)
+                        .source("BACKEND_PRICING")
+                        .quoteId("quote-" + hrtId + "-" + System.currentTimeMillis())
+                        .observedAt(OffsetDateTime.now())
+                        .totalNights(activePb.getTotalNights())
+                        .currency(quoteCurrency)
+                        .preTaxAmount(preTax)
+                        .vatPercent(vatPercent)
+                        .vatAmount(vatAmount)
+                        .finalTotalAmount(activePb.getFinalTotalAmount().toPlainString())
+                        .serviceFeeStatus(feeStatus)
+                        .serviceFeeAmount(feeAmount)
+                        .chargeCoverage(BudgetCoverage.BACKEND_QUOTED_TOTAL)
+                        .budgetCheck(BudgetCheck.NOT_REQUESTED)
+                        .displayLabel("Giá ước tính từ Core (gồm tiền phòng, thuế/phí theo báo giá; chưa bảo đảm toàn bộ phụ phí bắt buộc ngoài hệ thống).")
+                        .build();
 
-            quoteMap.put(hrtId, quote);
+                quoteMap.put(hrtId, quote);
+            }
         }
 
         return CoreCandidateDiscoveryResult.builder()
@@ -598,6 +613,31 @@ public class PublicBookingCoreAdapter implements RoomAdvisorCorePort {
                 .totalDiscoveredCount(rawRooms.size())
                 .allFailed(false)
                 .build();
+    }
+
+    private boolean exceedsExplicitCapacity(RoomSearchCriteriaDto criteria, AvailableRoomTypeResponse r) {
+        int reqAdults = criteria.getAdults() != null ? criteria.getAdults() : 1;
+        int reqChildren = criteria.getChildren() != null ? criteria.getChildren() : 0;
+        int reqInfants = criteria.getInfants() != null ? criteria.getInfants() : 0;
+        int reqExtraBeds = criteria.getExtraBeds() != null ? criteria.getExtraBeds() : 0;
+        int totalGuests = reqAdults + reqChildren + reqInfants;
+
+        if (r.getMaxAdults() != null && reqAdults > r.getMaxAdults()) {
+            return true;
+        }
+        if (r.getMaxChildren() != null && reqChildren > r.getMaxChildren()) {
+            return true;
+        }
+        if (r.getMaxInfants() != null && reqInfants > r.getMaxInfants()) {
+            return true;
+        }
+        if (r.getMaxTotalGuests() != null && totalGuests > r.getMaxTotalGuests()) {
+            return true;
+        }
+        if (r.getExtraBeds() != null && reqExtraBeds > r.getExtraBeds()) {
+            return true;
+        }
+        return false;
     }
 
     private boolean needsDetailedQuote(RoomSearchCriteriaDto criteria, AvailableRoomTypeResponse r) {

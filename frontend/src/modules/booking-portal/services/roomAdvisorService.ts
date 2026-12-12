@@ -97,8 +97,59 @@ function handleAdvisorError(error: unknown): never {
       throw clientError;
     }
 
+    // HTTP 400: Invalid Request
+    if (status === 400) {
+      const clientError: AdvisorClientError = {
+        code: 400,
+        reason: data?.error?.reason || 'INVALID_REQUEST',
+        message:
+          data?.message ||
+          'Yêu cầu chưa đúng định dạng. Gợi ý: nhập ngắn gọn địa điểm, ngày nhận/trả phòng và số người lớn (tối đa 2.000 ký tự).',
+      };
+      throw clientError;
+    }
+
+    // HTTP 403: Scope Denied
+    if (status === 403) {
+      const clientError: AdvisorClientError = {
+        code: 403,
+        reason: data?.error?.reason || 'SCOPE_DENIED',
+        message:
+          data?.message ||
+          'Phạm vi tìm kiếm không được phép. Gợi ý: chọn khách sạn hoặc khu vực đang mở bán công khai.',
+      };
+      throw clientError;
+    }
+
+    // HTTP 503: Upstream Unavailable
+    if (status === 503) {
+      const clientError: AdvisorClientError = {
+        code: 503,
+        reason: data?.error?.reason || 'UPSTREAM_UNAVAILABLE',
+        message:
+          data?.message ||
+          'Dịch vụ tư vấn tạm thời gián đoạn. Gợi ý: vui lòng thử lại sau vài giây hoặc tìm trực tiếp trên thanh tìm kiếm chính.',
+      };
+      throw clientError;
+    }
+
+    // Timeout / Network failure without HTTP response
+    if (!status) {
+      const isTimeout = axiosErr.code === 'ECONNABORTED';
+      const clientError: AdvisorClientError = {
+        code: 503,
+        reason: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        message: isTimeout
+          ? 'Yêu cầu xử lý quá thời gian chờ. Gợi ý: nhấn gửi lại hoặc làm mới phiên trò chuyện.'
+          : 'Không thể kết nối đến máy chủ Trợ lý AI. Gợi ý: kiểm tra kết nối mạng và thử lại.',
+      };
+      throw clientError;
+    }
+
     // Standard business or upstream error
-    const message = data?.message || axiosErr.message || 'Không thể kết nối đến máy chủ trợ lý AI.';
+    const message =
+      data?.message ||
+      'Không thể xử lý yêu cầu lúc này. Gợi ý: vui lòng thử gửi lại hoặc làm mới phiên trò chuyện.';
     const clientError: AdvisorClientError = {
       code: status || 500,
       reason: data?.error?.reason || 'UNKNOWN_ERROR',

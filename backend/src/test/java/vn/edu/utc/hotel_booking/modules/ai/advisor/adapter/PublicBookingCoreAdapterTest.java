@@ -622,4 +622,51 @@ class PublicBookingCoreAdapterTest {
         assertThat(result.getCandidates().get(0).getHotelName()).isEqualTo("Vinpearl Resort & Spa Hạ Long");
         assertThat(result.getCandidates().get(0).getRoomTypeName()).isEqualTo("Deluxe Ocean View");
     }
+
+    @Test
+    @DisplayName("Should skip calculateRoomQuote and avoid PRICE_FAILED when explicit room capacity is exceeded")
+    void shouldSkipQuoteAndAvoidPriceFailedWhenExplicitCapacityExceeded() {
+        PriceBreakdownDto basePb = PriceBreakdownDto.builder()
+                .hotelRoomTypeId(18)
+                .totalNights(2)
+                .finalTotalAmount(new BigDecimal("2640000"))
+                .build();
+
+        AvailableRoomTypeResponse room = AvailableRoomTypeResponse.builder()
+                .hotelRoomTypeId(18)
+                .roomTypeCode("STD")
+                .roomTypeName("Standard Room")
+                .standardAdults((short) 2)
+                .standardChildren((short) 0)
+                .maxAdults((short) 2)
+                .maxChildren((short) 1)
+                .maxTotalGuests((short) 3)
+                .extraBeds((short) 0)
+                .availableRooms(3)
+                .priceBreakdown(basePb)
+                .build();
+
+        stubHotelSearch(room);
+
+        RoomSearchCriteriaDto criteria = RoomSearchCriteriaDto.builder()
+                .hotelId(1)
+                .checkInDate(LocalDate.of(2026, 12, 14))
+                .checkOutDate(LocalDate.of(2026, 12, 16))
+                .adults(2)
+                .children(2) // Exceeds maxChildren=1 and maxTotalGuests=3
+                .roomsCount(1)
+                .build();
+
+        CoreCandidateDiscoveryResult result = adapter.discoverAndQuoteCandidates(criteria, null, 50);
+
+        verify(publicBookingSearchService, never()).calculateRoomQuote(any(RoomPriceQuoteRequest.class));
+        assertThat(result.isCatalogComplete()).isTrue();
+        assertThat(result.isAllFailed()).isFalse();
+        assertThat(result.getFailedRoomTypeIds()).isEmpty();
+        assertThat(result.getCoverageReasons()).doesNotContain(CoverageReason.PRICE_FAILED);
+        assertThat(result.getCandidates()).hasSize(1);
+        assertThat(result.getCandidates().get(0).getMaxChildren()).isEqualTo(1);
+        assertThat(result.getCandidates().get(0).getMaxTotalGuests()).isEqualTo(3);
+        assertThat(result.getQuoteByRoomTypeId()).doesNotContainKey(18);
+    }
 }

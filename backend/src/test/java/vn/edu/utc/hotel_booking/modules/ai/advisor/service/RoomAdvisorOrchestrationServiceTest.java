@@ -406,4 +406,57 @@ class RoomAdvisorOrchestrationServiceTest {
         assertThat(successCount.get()).isEqualTo(1);
         assertThat(conflictCount.get()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("Should return NO_MATCH with specific children capacity limit and suggestion instead of TEMP_UNAVAILABLE")
+    void shouldReturnNoMatchWithCapacityExplanationWhenChildrenExceedRoomMax() {
+        RoomAdvisorOrchestrationService realReplyOrchestrator = new RoomAdvisorOrchestrationService(
+                new CriteriaValidationService(),
+                new DeterministicRoomRecommendationEngine(),
+                corePort,
+                sessionStore,
+                new vn.edu.utc.hotel_booking.modules.ai.advisor.llm.HybridRoomAdvisorLlmService()
+        );
+
+        when(corePort.resolveDestination(any(), any(), any()))
+                .thenReturn(DestinationResolutionResult.builder().hotelId(7).resolvedName("SmartStay Hà Nội Grand").build());
+
+        vn.edu.utc.hotel_booking.modules.ai.advisor.model.RoomCandidate room =
+                vn.edu.utc.hotel_booking.modules.ai.advisor.model.RoomCandidate.builder()
+                        .hotelId(7)
+                        .hotelName("SmartStay Hà Nội Grand")
+                        .hotelRoomTypeId(18)
+                        .roomTypeCode("STD")
+                        .roomTypeName("Standard Room")
+                        .maxAdults(2)
+                        .maxChildren(1)
+                        .maxTotalGuests(3)
+                        .extraBedsAllowed(0)
+                        .status("ACTIVE")
+                        .build();
+
+        when(corePort.discoverAndQuoteCandidates(any(), any(), anyInt()))
+                .thenReturn(CoreCandidateDiscoveryResult.builder()
+                        .candidates(List.of(room))
+                        .availabilityByRoomTypeId(Collections.emptyMap())
+                        .quoteByRoomTypeId(Collections.emptyMap())
+                        .catalogComplete(true)
+                        .totalDiscoveredCount(1)
+                        .build());
+
+        AdvisorChatRequestDto req = AdvisorChatRequestDto.builder()
+                .contractVersion("2.0")
+                .message("tìm phòng ở hà nội từ 14/12/2026 đến 16/12/2026 cho 2 người lớn và 2 trẻ em, ngân sách tối đa 3.000.000 VND cả kỳ theo báo giá hệ thống")
+                .build();
+
+        AdvisorResultDto res = realReplyOrchestrator.chat(req, "anon:test-owner");
+
+        assertThat(res.getStatus()).isEqualTo(AdvisorStatus.NO_MATCH);
+        assertThat(res.getRecommendations()).isEmpty();
+        assertThat(res.getReply())
+                .contains("SmartStay Hà Nội Grand")
+                .contains("tối đa 1 trẻ em/phòng")
+                .contains("tổng tối đa 3 khách/phòng")
+                .contains("Gợi ý điều chỉnh");
+    }
 }
