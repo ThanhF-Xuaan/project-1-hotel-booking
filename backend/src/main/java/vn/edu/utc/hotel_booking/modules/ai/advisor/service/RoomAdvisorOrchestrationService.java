@@ -91,6 +91,7 @@ public class RoomAdvisorOrchestrationService {
         long snapshotVersion = session.getSessionVersion();
 
         if (request != null && criteriaValidationService.isOutOfScopeIntent(request.getMessage())) {
+            log.info("T12_OUT_OF_SCOPE reason=WRITE_OR_SECURITY_INTENT");
             return buildOutOfScopeResult(requestId, session.getSessionId(), snapshotVersion);
         }
 
@@ -117,6 +118,11 @@ public class RoomAdvisorOrchestrationService {
         );
 
         if (!valResult.isValid()) {
+            log.info("T12_NEED_INFO missingFields={} ambiguityReasons={}",
+                    valResult.getMissingFields(),
+                    valResult.getAmbiguities() != null
+                            ? valResult.getAmbiguities().stream().map(AmbiguityDto::getReason).toList()
+                            : List.of());
             String replyMessage = valResult.getReply();
             if (request != null && criteriaValidationService.isPolicyInquiry(request.getMessage())) {
                 replyMessage = "Dạ, tôi hỗ trợ tìm và gợi ý phòng. Để tra cứu quy định hủy phòng, hoàn tiền cọc hoặc chính sách của khách sạn, bạn có thể chuyển sang tab 'Chính sách & tiện ích' hoặc xem quy định chi tiết của khách sạn nhé!";
@@ -393,11 +399,12 @@ public class RoomAdvisorOrchestrationService {
                     List.of(CoverageReason.CATALOG_PAGE_FAILED));
         } else {
             boolean ambiguous = destination.getStatus() == DestinationResolutionStatus.AMBIGUOUS;
+            log.info("T12_NEED_INFO reason={}", ambiguous ? "MULTIPLE_LOCATIONS" : "LOCATION_NOT_FOUND");
             result = buildNeedInfoResult(requestId, session.getSessionId(), expectedVersion, criteria,
                     ambiguous ? List.of() : List.of("locationKeyword"), destination.getAmbiguities(),
                     session.getCriteriaProvenance(), ambiguous
-                            ? "Có nhiều điểm đến phù hợp. Vui lòng chọn rõ khách sạn hoặc khu vực."
-                            : "Chưa xác định được điểm đến. Vui lòng chọn khách sạn hoặc khu vực cụ thể.");
+                            ? "Có nhiều điểm đến phù hợp với từ khóa bạn nhập. Gợi ý: nêu rõ tên thành phố hoặc tên khách sạn cụ thể (VD: SmartStay Hà Nội Grand, Phú Quốc, Hội An)."
+                            : "Chưa tìm thấy cơ sở hoặc khu vực khớp với điểm đến bạn nhập. Gợi ý: kiểm tra lại chính tả hoặc chọn khu vực đang mở bán (VD: Hà Nội, Phú Quốc, Hội An).");
         }
         RoomAdvisorSession updated = sessionStore.updateSession(session.getSessionId(), ownerKey, expectedVersion,
                 criteria, session.getCriteriaProvenance(), result);
@@ -437,7 +444,8 @@ public class RoomAdvisorOrchestrationService {
                 .sessionId(sessionId)
                 .sessionVersion(sessionVersion)
                 .status(AdvisorStatus.OUT_OF_SCOPE)
-                .reply("Tôi hỗ trợ tìm và xem thông tin phòng. Các thao tác đặt hoặc giữ phòng cần thực hiện tại giao diện thông thường.")
+                .reply("Tôi hỗ trợ tìm và xem thông tin phòng. Các thao tác đặt hoặc giữ phòng cần thực hiện tại giao diện thông thường.\n"
+                        + "Gợi ý: Nếu bạn muốn tìm phòng trống và xem giá, hãy bắt đầu bằng \"Tìm phòng...\" kèm địa điểm, ngày nhận/trả và số người lớn.")
                 .criteria(RoomSearchCriteriaDto.builder()
                         .roomsCount(1)
                         .children(0)

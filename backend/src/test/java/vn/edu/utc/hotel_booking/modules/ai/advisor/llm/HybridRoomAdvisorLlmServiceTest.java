@@ -708,6 +708,30 @@ class HybridRoomAdvisorLlmServiceTest {
         assertThat(reply).contains("Liên hệ Báo Giá Đoàn");
     }
 
+    @Test
+    @DisplayName("Should preserve detailed NO_MATCH and TEMP_UNAVAILABLE diagnostics instead of overwriting with generic text")
+    void shouldPreserveDetailedDiagnosticRepliesAndClampLength() {
+        String detailedNoMatch = "Chưa tìm thấy phòng phù hợp với yêu cầu 2 người lớn, 2 trẻ em. Các hạng phòng chỉ hỗ trợ tối đa 1 trẻ em/phòng.";
+        AdvisorResultDto noMatchResult = AdvisorResultDto.builder()
+                .status(AdvisorStatus.NO_MATCH)
+                .reply(detailedNoMatch)
+                .build();
+        assertThat(llmService.generateReply(noMatchResult, "tìm phòng 2 trẻ em")).isEqualTo(detailedNoMatch);
+
+        String detailedUnavailable = "Chưa kiểm tra được đầy đủ các phương án (2/6 hạng phòng gặp gián đoạn).";
+        AdvisorResultDto unavailableResult = AdvisorResultDto.builder()
+                .status(AdvisorStatus.TEMP_UNAVAILABLE)
+                .reply(detailedUnavailable)
+                .build();
+        assertThat(llmService.generateReply(unavailableResult, "tìm phòng")).isEqualTo(detailedUnavailable);
+
+        AdvisorResultDto hugeReplyResult = AdvisorResultDto.builder()
+                .status(AdvisorStatus.NO_MATCH)
+                .reply("a".repeat(1500))
+                .build();
+        assertThat(llmService.generateReply(hugeReplyResult, "tìm phòng").length()).isLessThanOrEqualTo(1200);
+    }
+
     private String candidate(String finishReason, String modelJson) throws Exception {
         return new ObjectMapper().writeValueAsString(Map.of("candidates", List.of(Map.of(
                 "finishReason", finishReason, "content", Map.of("parts", List.of(Map.of("text", modelJson)))))));

@@ -1,5 +1,6 @@
 package vn.edu.utc.hotel_booking.modules.ai.advisor.service;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import vn.edu.utc.hotel_booking.modules.ai.advisor.dto.*;
 import vn.edu.utc.hotel_booking.modules.ai.advisor.enums.*;
@@ -8,13 +9,20 @@ import vn.edu.utc.hotel_booking.modules.ai.advisor.model.RoomCandidate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 public class DeterministicRoomRecommendationEngine {
+
+    static final int MAX_REPLY_LENGTH = 1200;
+    private static final DateTimeFormatter VN_DATE_FORMAT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     public AdvisorResultDto evaluateAndRank(
             UUID requestId,
@@ -91,15 +99,26 @@ public class DeterministicRoomRecommendationEngine {
             String reply;
             if (covStatus == CoverageStatus.COMPLETE) {
                 status = AdvisorStatus.NO_MATCH;
-                reply = "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Có thể điều chỉnh nhu cầu.";
+                reply = buildEmptyCatalogNoMatchReply(criteria);
+                log.info("T12_NO_MATCH_DIAGNOSIS reason=NO_AVAILABLE_ROOMS discovered={} evaluated=0 hotelId={}",
+                        discovered, criteria != null ? criteria.getHotelId() : null);
             } else if (failed > 0 && failed == discovered) {
                 status = AdvisorStatus.TEMP_UNAVAILABLE;
-                reply = "Chưa kiểm tra được đầy đủ các phương án. Cần thử lại để có thêm kết quả.";
+                reply = buildIncompleteReply(status, coverage);
+                log.warn("T12_SEARCH_INCOMPLETE status={} discovered={} evaluated=0 failed={} reasons={}",
+                        status, discovered, failed, reasons);
             } else {
                 status = catalogComplete && failed == 0 ? AdvisorStatus.NO_MATCH : AdvisorStatus.TEMP_UNAVAILABLE;
                 reply = (status == AdvisorStatus.NO_MATCH)
-                        ? "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Có thể điều chỉnh nhu cầu."
-                        : "Chưa kiểm tra được đầy đủ các phương án. Cần thử lại để có thêm kết quả.";
+                        ? buildEmptyCatalogNoMatchReply(criteria)
+                        : buildIncompleteReply(status, coverage);
+                if (status == AdvisorStatus.NO_MATCH) {
+                    log.info("T12_NO_MATCH_DIAGNOSIS reason=NO_AVAILABLE_ROOMS discovered={} evaluated=0 hotelId={}",
+                            discovered, criteria != null ? criteria.getHotelId() : null);
+                } else {
+                    log.warn("T12_SEARCH_INCOMPLETE status={} discovered={} evaluated=0 failed={} reasons={}",
+                            status, discovered, failed, reasons);
+                }
             }
 
             return AdvisorResultDto.builder()
@@ -128,9 +147,10 @@ public class DeterministicRoomRecommendationEngine {
 
         long totalNights = ChronoUnit.DAYS.between(criteria.getCheckInDate(), criteria.getCheckOutDate());
 
-        // 1. Hard filters
+        // 1. Hard filters + verified rejection diagnostics
         List<CandidateEvaluation> qualifying = new ArrayList<>();
         Set<Integer> seenRoomTypeIds = new HashSet<>();
+        RejectionDiagnostics diagnostics = new RejectionDiagnostics();
 
         for (RoomCandidate candidate : candidates) {
             if (candidate == null || candidate.getHotelRoomTypeId() == null) {
@@ -157,24 +177,29 @@ public class DeterministicRoomRecommendationEngine {
                 continue;
             }
 
+            diagnostics.observeCandidate(candidate);
+
             // Capacity checks
-            if (!passesCapacity(criteria, candidate)) {
+            if (!passesCapacityWithDiagnostics(criteria, candidate, diagnostics)) {
                 continue;
             }
 
             // Nightly availability check
             if (!passesAvailability(criteria, candidate, totalNights, availabilityByRoomTypeId.get(hrtId))) {
+                diagnostics.availabilityRejectedCount++;
                 continue;
             }
 
             // Required features check
             if (!passesRequiredFeatures(criteria, candidate)) {
+                diagnostics.featureRejectedCount++;
                 continue;
             }
 
             // Price quote check
             PriceQuoteDto quote = quoteByRoomTypeId.get(hrtId);
             if (quote == null || quote.getTotalNights() == null || quote.getTotalNights() != totalNights) {
+                diagnostics.quoteMissingCount++;
                 continue;
             }
 
@@ -182,6 +207,11 @@ public class DeterministicRoomRecommendationEngine {
             BudgetCheckResult budgetResult = checkBudget(criteria.getBudget(), quote, totalNights);
             if (criteria.getBudget() != null && criteria.getBudget().isHard()) {
                 if (budgetResult.check != BudgetCheck.PASS) {
+                    if (budgetResult.overBudget && budgetResult.applicableAmount != null) {
+                        diagnostics.recordOverBudget(budgetResult.applicableAmount, quote.getCurrency());
+                    } else {
+                        diagnostics.budgetUnverifiableRejectedCount++;
+                    }
                     continue; // Rejected by hard budget constraint
                 }
             }
@@ -271,7 +301,15 @@ public class DeterministicRoomRecommendationEngine {
                 reply = "Có thể xem chi tiết các phương án phòng. Giá và tồn phòng cần kiểm tra lại.";
             } else {
                 outcomeStatus = AdvisorStatus.NO_MATCH;
-                reply = "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Có thể điều chỉnh nhu cầu.";
+                NoMatchExplanation explanation = buildNoMatchExplanation(criteria, totalNights, diagnostics);
+                reply = explanation.reply;
+                log.info("T12_NO_MATCH_DIAGNOSIS reason={} evaluated={} capacityRejected={} availRejected={} featureRejected={} overBudgetRejected={} unverifiableBudgetRejected={} maxAdultsCap={} maxChildrenCap={} maxTotalCap={} lowestQuote={}",
+                        explanation.reasonCode, evaluatedCount,
+                        diagnostics.capacityRejectedCount, diagnostics.availabilityRejectedCount,
+                        diagnostics.featureRejectedCount, diagnostics.budgetOverRejectedCount,
+                        diagnostics.budgetUnverifiableRejectedCount,
+                        diagnostics.maxAdultsObserved, diagnostics.maxChildrenObserved,
+                        diagnostics.maxTotalObserved, diagnostics.lowestOverBudgetAmount);
             }
         } else {
             if (verifiedMatchCount > 0) {
@@ -279,10 +317,14 @@ public class DeterministicRoomRecommendationEngine {
                 reply = "Có thể xem chi tiết các phương án phòng. Giá và tồn phòng cần kiểm tra lại.";
             } else if (failedCount == discoveredCount) {
                 outcomeStatus = AdvisorStatus.TEMP_UNAVAILABLE;
-                reply = "Chưa kiểm tra được đầy đủ các phương án. Cần thử lại để có thêm kết quả.";
+                reply = buildIncompleteReply(outcomeStatus, coverage);
+                log.warn("T12_SEARCH_INCOMPLETE status={} discovered={} evaluated={} failed={} reasons={}",
+                        outcomeStatus, discoveredCount, evaluatedCount, failedCount, reasonsList);
             } else {
                 outcomeStatus = AdvisorStatus.INCOMPLETE_SEARCH;
-                reply = "Chưa kiểm tra được đầy đủ các phương án. Cần thử lại để có thêm kết quả.";
+                reply = buildIncompleteReply(outcomeStatus, coverage);
+                log.warn("T12_SEARCH_INCOMPLETE status={} discovered={} evaluated={} failed={} reasons={}",
+                        outcomeStatus, discoveredCount, evaluatedCount, failedCount, reasonsList);
             }
         }
 
@@ -305,46 +347,75 @@ public class DeterministicRoomRecommendationEngine {
                 .build();
     }
 
-    private boolean passesCapacity(RoomSearchCriteriaDto criteria, RoomCandidate candidate) {
+    private boolean passesCapacityWithDiagnostics(
+            RoomSearchCriteriaDto criteria,
+            RoomCandidate candidate,
+            RejectionDiagnostics diagnostics
+    ) {
         int reqAdults = criteria.getAdults() != null ? criteria.getAdults() : 1;
         int reqChildren = criteria.getChildren() != null ? criteria.getChildren() : 0;
         int reqInfants = criteria.getInfants() != null ? criteria.getInfants() : 0;
         int reqExtraBeds = criteria.getExtraBeds() != null ? criteria.getExtraBeds() : 0;
+        int totalGuests = reqAdults + reqChildren + reqInfants;
+
+        boolean rejected = false;
+        boolean missingMetadata = false;
 
         // Mandatory capacity fields: must not be null
         if (candidate.getMaxAdults() == null || candidate.getMaxTotalGuests() == null) {
-            return false;
-        }
-
-        if (reqAdults > candidate.getMaxAdults()) {
-            return false;
+            missingMetadata = true;
+            rejected = true;
+        } else {
+            if (reqAdults > candidate.getMaxAdults()) {
+                diagnostics.adultsExceededCount++;
+                rejected = true;
+            }
+            if (totalGuests > candidate.getMaxTotalGuests()) {
+                diagnostics.totalGuestsExceededCount++;
+                rejected = true;
+            }
         }
 
         if (reqChildren > 0) {
-            if (candidate.getMaxChildren() == null || reqChildren > candidate.getMaxChildren()) {
-                return false;
+            if (candidate.getMaxChildren() == null) {
+                missingMetadata = true;
+                rejected = true;
+            } else if (reqChildren > candidate.getMaxChildren()) {
+                diagnostics.childrenExceededCount++;
+                rejected = true;
             }
         }
 
         if (reqInfants > 0) {
-            if (candidate.getMaxInfants() == null || reqInfants > candidate.getMaxInfants()) {
-                return false;
+            if (candidate.getMaxInfants() == null) {
+                missingMetadata = true;
+                rejected = true;
+            } else if (reqInfants > candidate.getMaxInfants()) {
+                diagnostics.infantsExceededCount++;
+                rejected = true;
             }
-        }
-
-        if ((reqAdults + reqChildren + reqInfants) > candidate.getMaxTotalGuests()) {
-            return false;
         }
 
         if (reqExtraBeds > 0) {
             Integer allowedBeds = candidate.getExtraBedsAllowed() != null
                     ? candidate.getExtraBedsAllowed()
                     : candidate.getExtraBeds();
-            if (allowedBeds == null || reqExtraBeds > allowedBeds) {
-                return false;
+            if (allowedBeds == null) {
+                missingMetadata = true;
+                rejected = true;
+            } else if (reqExtraBeds > allowedBeds) {
+                diagnostics.extraBedsExceededCount++;
+                rejected = true;
             }
         }
 
+        if (rejected) {
+            diagnostics.capacityRejectedCount++;
+            if (missingMetadata) {
+                diagnostics.missingCapacityMetadataCount++;
+            }
+            return false;
+        }
         return true;
     }
 
@@ -479,12 +550,12 @@ public class DeterministicRoomRecommendationEngine {
         }
 
         if (applicableAmount.compareTo(budgetAmount) <= 0) {
-            return new BudgetCheckResult(BudgetCheck.PASS, BigDecimal.ZERO);
+            return new BudgetCheckResult(BudgetCheck.PASS, BigDecimal.ZERO, false, applicableAmount);
         } else {
             // Over budget
             BigDecimal distance = applicableAmount.subtract(budgetAmount)
                     .divide(budgetAmount, 4, RoundingMode.HALF_UP);
-            return new BudgetCheckResult(BudgetCheck.UNVERIFIABLE, distance);
+            return new BudgetCheckResult(BudgetCheck.UNVERIFIABLE, distance, true, applicableAmount);
         }
     }
 
@@ -610,10 +681,282 @@ public class DeterministicRoomRecommendationEngine {
     private static class BudgetCheckResult {
         final BudgetCheck check;
         final BigDecimal distance;
+        final boolean overBudget;
+        final BigDecimal applicableAmount;
 
         BudgetCheckResult(BudgetCheck check, BigDecimal distance) {
+            this(check, distance, false, null);
+        }
+
+        BudgetCheckResult(BudgetCheck check, BigDecimal distance, boolean overBudget, BigDecimal applicableAmount) {
             this.check = check;
             this.distance = distance != null ? distance : BigDecimal.ZERO;
+            this.overBudget = overBudget;
+            this.applicableAmount = applicableAmount;
         }
+    }
+
+    private record NoMatchExplanation(String reasonCode, String reply) { }
+
+    private static class RejectionDiagnostics {
+        final Set<String> hotelNames = new LinkedHashSet<>();
+        int capacityRejectedCount;
+        int adultsExceededCount;
+        int childrenExceededCount;
+        int infantsExceededCount;
+        int totalGuestsExceededCount;
+        int extraBedsExceededCount;
+        int missingCapacityMetadataCount;
+        int availabilityRejectedCount;
+        int featureRejectedCount;
+        int quoteMissingCount;
+        int budgetOverRejectedCount;
+        int budgetUnverifiableRejectedCount;
+
+        Integer maxAdultsObserved;
+        Integer maxChildrenObserved;
+        Integer maxInfantsObserved;
+        Integer maxTotalObserved;
+        Integer maxExtraBedsObserved;
+
+        BigDecimal lowestOverBudgetAmount;
+        String lowestOverBudgetCurrency;
+
+        void observeCandidate(RoomCandidate c) {
+            if (c.getHotelName() != null && !c.getHotelName().isBlank()) {
+                hotelNames.add(c.getHotelName().trim());
+            }
+            maxAdultsObserved = maxOf(maxAdultsObserved, c.getMaxAdults());
+            maxChildrenObserved = maxOf(maxChildrenObserved, c.getMaxChildren());
+            maxInfantsObserved = maxOf(maxInfantsObserved, c.getMaxInfants());
+            maxTotalObserved = maxOf(maxTotalObserved, c.getMaxTotalGuests());
+            Integer beds = c.getExtraBedsAllowed() != null ? c.getExtraBedsAllowed() : c.getExtraBeds();
+            maxExtraBedsObserved = maxOf(maxExtraBedsObserved, beds);
+        }
+
+        void recordOverBudget(BigDecimal amount, String currency) {
+            budgetOverRejectedCount++;
+            if (lowestOverBudgetAmount == null || amount.compareTo(lowestOverBudgetAmount) < 0) {
+                lowestOverBudgetAmount = amount;
+                lowestOverBudgetCurrency = (currency != null && !currency.isBlank()) ? currency : "VND";
+            }
+        }
+
+        private static Integer maxOf(Integer current, Integer value) {
+            if (value == null) return current;
+            return current == null ? value : Math.max(current, value);
+        }
+    }
+
+    private NoMatchExplanation buildNoMatchExplanation(
+            RoomSearchCriteriaDto criteria,
+            long totalNights,
+            RejectionDiagnostics d
+    ) {
+        String hotelSuffix = d.hotelNames.size() == 1 ? " tại " + d.hotelNames.iterator().next() : "";
+
+        // Prioritize the deepest stage candidates reached (if rooms fit capacity/availability/features
+        // and only failed budget, budget is the true actionable blocker).
+        if (d.budgetOverRejectedCount > 0 && d.lowestOverBudgetAmount != null && criteria.getBudget() != null) {
+            String currency = d.lowestOverBudgetCurrency != null ? d.lowestOverBudgetCurrency : "VND";
+            String basisLabel = criteria.getBudget().getBasis() == BudgetBasis.AVERAGE_PER_NIGHT
+                    ? "trung bình mỗi đêm"
+                    : "cả kỳ (" + totalNights + " đêm)";
+            String reqBudgetText = formatMoney(parseBigDecimalSafe(criteria.getBudget().getAmount()), currency);
+            String minQuoteText = formatMoney(d.lowestOverBudgetAmount, currency);
+            String reply = "Chưa tìm thấy phòng nằm trong ngân sách tối đa " + reqBudgetText + " (" + basisLabel + ")" + hotelSuffix
+                    + ". Các hạng phòng đáp ứng đủ số khách hiện có giá thấp nhất từ " + minQuoteText + " (" + basisLabel + ", theo báo giá hệ thống).\n"
+                    + "Gợi ý điều chỉnh:\n"
+                    + "• Tăng ngân sách tối thiểu lên " + minQuoteText + ".\n"
+                    + "• Hoặc rút ngắn số đêm / bỏ giới hạn ngân sách để xem toàn bộ các phòng còn trống.";
+            return new NoMatchExplanation("OVER_BUDGET", clampReply(reply));
+        }
+
+        if (d.budgetUnverifiableRejectedCount > 0 && criteria.getBudget() != null) {
+            String reply = "Chưa thể xác nhận phòng đạt giới hạn ngân sách do báo giá Core hiện chỉ xác nhận tổng theo báo giá hệ thống"
+                    + " (chưa bảo đảm trọn gói mọi phụ phí ngoài hệ thống hoặc tách giá từng đêm riêng lẻ).\n"
+                    + "Gợi ý điều chỉnh:\n"
+                    + "• Thử lại với cụm \"cả kỳ theo báo giá hệ thống\" hoặc \"trung bình mỗi đêm theo báo giá hệ thống\".\n"
+                    + "• Hoặc bỏ giới hạn ngân sách cứng để xem chi tiết báo giá từng phòng.";
+            return new NoMatchExplanation("BUDGET_UNVERIFIABLE", clampReply(reply));
+        }
+
+        if (d.featureRejectedCount > 0) {
+            List<String> reqFeatures = criteria.getRequiredFeatureCodes() != null
+                    ? criteria.getRequiredFeatureCodes() : List.of();
+            String featureList = reqFeatures.isEmpty() ? "đã yêu cầu" : String.join(", ", reqFeatures);
+            String reply = "Chưa có phòng trống" + hotelSuffix + " đáp ứng đầy đủ các tiện ích bắt buộc (" + featureList + ").\n"
+                    + "Gợi ý điều chỉnh:\n"
+                    + "• Bỏ bớt tiện ích bắt buộc hoặc chuyển sang dạng ưu tiên để xem các phòng gần nhất.";
+            return new NoMatchExplanation("REQUIRED_FEATURES_MISSING", clampReply(reply));
+        }
+
+        if (d.availabilityRejectedCount > 0) {
+            String datePart = formatStayRange(criteria);
+            String reply = "Hiện chưa còn phòng trống" + hotelSuffix + " đáp ứng đầy đủ mọi đêm lưu trú" + datePart + ".\n"
+                    + "Gợi ý điều chỉnh:\n"
+                    + "• Thử đổi sang khoảng ngày nhận/trả phòng khác.\n"
+                    + "• Hoặc tìm ở cơ sở/khu vực khác đang mở bán.";
+            return new NoMatchExplanation("NO_AVAILABLE_ROOMS", clampReply(reply));
+        }
+
+        if (d.capacityRejectedCount > 0) {
+            return buildCapacityNoMatchExplanation(criteria, hotelSuffix, d);
+        }
+
+        return new NoMatchExplanation(
+                "NO_MATCH_GENERAL",
+                clampReply("Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ. Gợi ý: thử điều chỉnh ngày lưu trú, số khách hoặc ngân sách."));
+    }
+
+    private NoMatchExplanation buildCapacityNoMatchExplanation(
+            RoomSearchCriteriaDto criteria,
+            String hotelSuffix,
+            RejectionDiagnostics d
+    ) {
+        int reqAdults = criteria.getAdults() != null ? criteria.getAdults() : 1;
+        int reqChildren = criteria.getChildren() != null ? criteria.getChildren() : 0;
+        int reqInfants = criteria.getInfants() != null ? criteria.getInfants() : 0;
+        int reqExtraBeds = criteria.getExtraBeds() != null ? criteria.getExtraBeds() : 0;
+        int totalGuests = reqAdults + reqChildren + reqInfants;
+
+        List<String> requestedParts = new ArrayList<>();
+        requestedParts.add(reqAdults + " người lớn");
+        if (reqChildren > 0) requestedParts.add(reqChildren + " trẻ em");
+        if (reqInfants > 0) requestedParts.add(reqInfants + " trẻ sơ sinh");
+        if (reqExtraBeds > 0) requestedParts.add(reqExtraBeds + " giường phụ");
+        String partySummary = String.join(", ", requestedParts)
+                + (totalGuests > reqAdults ? " (tổng " + totalGuests + " khách)" : "");
+
+        List<String> limitNotes = new ArrayList<>();
+        List<String> adjustHints = new ArrayList<>();
+
+        if (d.childrenExceededCount > 0 && d.maxChildrenObserved != null) {
+            limitNotes.add("tối đa " + d.maxChildrenObserved + " trẻ em/phòng");
+            if (d.maxChildrenObserved > 0) {
+                adjustHints.add("giảm xuống tối đa " + d.maxChildrenObserved + " trẻ em/phòng");
+            } else {
+                adjustHints.add("chọn phòng không kèm trẻ em");
+            }
+        }
+        if (d.adultsExceededCount > 0 && d.maxAdultsObserved != null) {
+            limitNotes.add("tối đa " + d.maxAdultsObserved + " người lớn/phòng");
+            adjustHints.add("giảm xuống tối đa " + d.maxAdultsObserved + " người lớn/phòng");
+        }
+        if (d.infantsExceededCount > 0 && d.maxInfantsObserved != null) {
+            limitNotes.add("tối đa " + d.maxInfantsObserved + " trẻ sơ sinh/phòng");
+            adjustHints.add("giảm số trẻ sơ sinh còn tối đa " + d.maxInfantsObserved);
+        }
+        if (d.totalGuestsExceededCount > 0 && d.maxTotalObserved != null) {
+            limitNotes.add("tổng tối đa " + d.maxTotalObserved + " khách/phòng");
+            if (adjustHints.isEmpty()) {
+                adjustHints.add("giảm tổng số khách còn tối đa " + d.maxTotalObserved + " khách/phòng");
+            }
+        }
+        if (d.extraBedsExceededCount > 0 && d.maxExtraBedsObserved != null) {
+            limitNotes.add("tối đa " + d.maxExtraBedsObserved + " giường phụ/phòng");
+            adjustHints.add(d.maxExtraBedsObserved > 0
+                    ? "giảm còn tối đa " + d.maxExtraBedsObserved + " giường phụ"
+                    : "bỏ yêu cầu giường phụ");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Chưa tìm thấy phòng phù hợp với yêu cầu ").append(partySummary).append(".");
+        if (!limitNotes.isEmpty()) {
+            sb.append(" Các hạng phòng hiện có").append(hotelSuffix)
+                    .append(" chỉ hỗ trợ ").append(String.join(" và ", limitNotes)).append(".");
+        } else if (d.missingCapacityMetadataCount > 0) {
+            sb.append(" Một số hạng phòng").append(hotelSuffix)
+                    .append(" chưa có đầy đủ cấu hình sức chứa cho cơ cấu khách này.");
+        }
+
+        sb.append("\nGợi ý điều chỉnh:");
+        if (!adjustHints.isEmpty()) {
+            String totalCapSuffix = (d.totalGuestsExceededCount > 0 && d.maxTotalObserved != null
+                    && adjustHints.stream().noneMatch(h -> h.contains("tổng số khách")))
+                    ? " (tổng không quá " + d.maxTotalObserved + " khách/phòng)"
+                    : "";
+            sb.append("\n• Nếu đặt 1 phòng: ").append(capitalizeFirst(String.join(", ", adjustHints)))
+                    .append(totalCapSuffix).append(".");
+        }
+        sb.append("\n• Nếu đi đông hơn sức chứa 1 phòng: tách thành 2 phòng (nhấn [Liên hệ Báo Giá Đoàn] hoặc chia thành 2 lượt đặt riêng).");
+
+        String reasonCode = d.childrenExceededCount > 0 ? "CAPACITY_CHILDREN_EXCEEDED"
+                : d.adultsExceededCount > 0 ? "CAPACITY_ADULTS_EXCEEDED"
+                : d.totalGuestsExceededCount > 0 ? "CAPACITY_TOTAL_GUESTS_EXCEEDED"
+                : d.extraBedsExceededCount > 0 ? "CAPACITY_EXTRA_BEDS_EXCEEDED"
+                : d.infantsExceededCount > 0 ? "CAPACITY_INFANTS_EXCEEDED"
+                : "CAPACITY_METADATA_INCOMPLETE";
+
+        return new NoMatchExplanation(reasonCode, clampReply(sb.toString()));
+    }
+
+    private String buildEmptyCatalogNoMatchReply(RoomSearchCriteriaDto criteria) {
+        String datePart = formatStayRange(criteria);
+        String locationPart = (criteria != null && criteria.getLocationKeyword() != null && !criteria.getLocationKeyword().isBlank())
+                ? " tại " + criteria.getLocationKeyword().trim()
+                : "";
+        return clampReply("Hiện chưa còn phòng trống" + locationPart + " đáp ứng đầy đủ mọi đêm lưu trú" + datePart + ".\n"
+                + "Gợi ý điều chỉnh:\n"
+                + "• Thử đổi sang khoảng ngày nhận/trả phòng khác.\n"
+                + "• Hoặc chọn cơ sở/khu vực khác đang mở bán phòng trống.");
+    }
+
+    private String buildIncompleteReply(AdvisorStatus status, SearchCoverageDto coverage) {
+        StringBuilder sb = new StringBuilder("Chưa kiểm tra được đầy đủ các phương án");
+        if (coverage != null && coverage.getFailedCount() > 0) {
+            sb.append(" (").append(coverage.getFailedCount());
+            if (coverage.getDiscoveredCount() > 0) {
+                sb.append("/").append(coverage.getDiscoveredCount());
+            }
+            sb.append(" hạng phòng gặp gián đoạn khi lấy dữ liệu giá/tồn phòng từ hệ thống lõi)");
+        } else if (status == AdvisorStatus.TEMP_UNAVAILABLE) {
+            sb.append(" do dịch vụ tra cứu phòng tạm thời gián đoạn");
+        }
+        sb.append(".\nGợi ý: Vui lòng thử gửi lại sau vài giây hoặc tra cứu trực tiếp trên thanh tìm kiếm chính của cổng đặt phòng.");
+        return clampReply(sb.toString());
+    }
+
+    private static String formatStayRange(RoomSearchCriteriaDto criteria) {
+        if (criteria == null || criteria.getCheckInDate() == null || criteria.getCheckOutDate() == null) {
+            return "";
+        }
+        return " từ " + criteria.getCheckInDate().format(VN_DATE_FORMAT)
+                + " đến " + criteria.getCheckOutDate().format(VN_DATE_FORMAT);
+    }
+
+    private static BigDecimal parseBigDecimalSafe(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return new BigDecimal(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String formatMoney(BigDecimal amount, String currency) {
+        if (amount == null) return "N/A";
+        DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.ROOT);
+        symbols.setGroupingSeparator('.');
+        symbols.setDecimalSeparator(',');
+        boolean vnd = "VND".equalsIgnoreCase(currency);
+        DecimalFormat df = new DecimalFormat(vnd ? "#,##0" : "#,##0.##", symbols);
+        BigDecimal scaled = vnd ? amount.setScale(0, RoundingMode.CEILING) : amount.setScale(2, RoundingMode.HALF_UP);
+        return df.format(scaled) + " " + (currency != null ? currency.toUpperCase(Locale.ROOT) : "VND");
+    }
+
+    private static String capitalizeFirst(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return Character.toUpperCase(text.charAt(0)) + text.substring(1);
+    }
+
+    static String clampReply(String text) {
+        if (text == null || text.isBlank()) {
+            return "Chưa tìm thấy phòng phù hợp trong phạm vi đã kiểm tra đầy đủ.";
+        }
+        if (text.length() <= MAX_REPLY_LENGTH) {
+            return text;
+        }
+        return text.substring(0, MAX_REPLY_LENGTH - 3).trim() + "...";
     }
 }

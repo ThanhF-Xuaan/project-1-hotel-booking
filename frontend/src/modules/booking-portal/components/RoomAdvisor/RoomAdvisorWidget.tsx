@@ -179,6 +179,7 @@ export const RoomAdvisorWidget: React.FC<RoomAdvisorWidgetProps> = ({
   };
 
   const showStarterPrompt = !isLoading && !messages.some((message) => message.sender === 'user');
+  const lastUserMessageText = [...messages].reverse().find((message) => message.sender === 'user')?.text;
 
   const handleClose = () => {
     setInternalIsOpen(false);
@@ -556,7 +557,39 @@ export const RoomAdvisorWidget: React.FC<RoomAdvisorWidgetProps> = ({
                     </div>
                   )}
 
+                  {/* Assistant Diagnostic Status Badge (NO_MATCH vs TEMP_UNAVAILABLE / INCOMPLETE_SEARCH) */}
+                  {msg.sender === 'assistant' && msg.result?.status === 'NO_MATCH' && (
+                    <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                      <Info className="h-3 w-3 shrink-0 text-amber-700" aria-hidden="true" />
+                      <span>Không tìm thấy phòng phù hợp</span>
+                    </div>
+                  )}
+                  {msg.sender === 'assistant'
+                    && (msg.result?.status === 'TEMP_UNAVAILABLE' || msg.result?.status === 'INCOMPLETE_SEARCH') && (
+                    <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold text-red-800">
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-red-600" aria-hidden="true" />
+                      <span>Gián đoạn kiểm tra dữ liệu</span>
+                    </div>
+                  )}
+
                   <p className="whitespace-pre-line">{msg.text}</p>
+
+                  {/* Quick Retry Action on TEMP_UNAVAILABLE / INCOMPLETE_SEARCH */}
+                  {msg.sender === 'assistant'
+                    && (msg.result?.status === 'TEMP_UNAVAILABLE' || msg.result?.status === 'INCOMPLETE_SEARCH')
+                    && lastUserMessageText && (
+                    <div className="mt-2.5 pt-2 border-t border-neutral-100">
+                      <button
+                        type="button"
+                        disabled={isLoading || cooldownSeconds > 0}
+                        onClick={() => handleSendMessage(lastUserMessageText)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-900 hover:bg-neutral-50 transition-colors disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Thử lại yêu cầu</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Group Inquiry Action Button when roomsCount > 1 */}
                   {(msg.text?.includes('Báo Giá Đoàn') || msg.result?.missingFields?.includes('roomsCount')) && (
