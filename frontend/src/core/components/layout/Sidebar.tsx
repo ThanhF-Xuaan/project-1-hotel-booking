@@ -82,20 +82,6 @@ const navGroups: NavGroup[] = [
         badge: 'AI',
         roles: ['CHAIN_ADMIN', 'CHAIN_EXECUTIVE', 'REGION_MANAGER', 'PROPERTY_MANAGER'],
       },
-      {
-        label: 'Điện/nước bất thường (Demo)',
-        to: '/ai/demo/utility-anomalies',
-        icon: <TrendingUp aria-hidden="true" className="w-4 h-4" />,
-        badge: 'Demo',
-        roles: ['CHAIN_ADMIN'],
-      },
-      {
-        label: 'Phân phòng Group (Demo)',
-        to: '/ai/demo/group-room-assignment',
-        icon: <BedDouble aria-hidden="true" className="w-4 h-4" />,
-        badge: 'Demo',
-        roles: ['CHAIN_ADMIN'],
-      },
     ],
   },
   {
