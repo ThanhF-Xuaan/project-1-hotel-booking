@@ -3,6 +3,8 @@ package vn.edu.utc.hotel_booking.modules.inventory.service.impl;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +32,7 @@ import vn.edu.utc.hotel_booking.modules.inventory.mapper.RoomInstanceMapper;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.HotelRoomTypeRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomInstanceRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomSlotRepository;
+import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityGenerationService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInstanceService;
 import vn.edu.utc.hotel_booking.modules.organization.entity.Hotel;
 import vn.edu.utc.hotel_booking.modules.organization.repository.HotelRepository;
@@ -37,8 +40,9 @@ import vn.edu.utc.hotel_booking.modules.organization.repository.HotelRepository;
 import java.time.LocalDate;
 import java.util.*;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = {@Autowired})
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 @Transactional(readOnly = true)
 public class RoomInstanceServiceImpl implements RoomInstanceService {
@@ -49,6 +53,7 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
     RoomSlotRepository roomSlotRepository;
     BookingRoomRepository bookingRoomRepository;
     RoomInstanceMapper roomInstanceMapper;
+    Optional<RoomAvailabilityGenerationService> roomAvailabilityGenerationService;
 
     @Override
     @Transactional
@@ -74,6 +79,7 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
         roomInstance.setHotelRoomType(hotelRoomType);
 
         RoomInstance saved = roomInstanceRepository.save(roomInstance);
+        syncRoomTypeCapacity(hotelRoomType.getId());
         return roomInstanceMapper.toResponse(saved);
     }
 
@@ -96,11 +102,19 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
             throw new AppException(ErrorCode.ROOM_NUMBER_ALREADY_EXISTS, "Số phòng '" + normalizedRoomNumber + "' đã tồn tại trong khách sạn");
         }
 
+        Integer previousHotelRoomTypeId = roomInstance.getHotelRoomType() != null
+                ? roomInstance.getHotelRoomType().getId()
+                : null;
+
         roomInstanceMapper.updateEntity(roomInstance, request);
         roomInstance.setRoomNumber(normalizedRoomNumber);
         roomInstance.setHotelRoomType(hotelRoomType);
 
         RoomInstance updated = roomInstanceRepository.save(roomInstance);
+        if (!Objects.equals(previousHotelRoomTypeId, hotelRoomType.getId())) {
+            syncRoomTypeCapacity(previousHotelRoomTypeId);
+            syncRoomTypeCapacity(hotelRoomType.getId());
+        }
         return roomInstanceMapper.toResponse(updated);
     }
 
@@ -218,8 +232,30 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
     @Transactional
     public void deleteRoomInstances(List<Integer> ids) {
         if (ids != null && !ids.isEmpty()) {
+            List<Integer> affectedHotelRoomTypeIds = roomInstanceRepository.findActiveHotelRoomTypeIdsByIds(ids);
             roomInstanceRepository.softDeleteByIds(ids);
+            if (affectedHotelRoomTypeIds != null) {
+                for (Integer hotelRoomTypeId : affectedHotelRoomTypeIds) {
+                    syncRoomTypeCapacity(hotelRoomTypeId);
+                }
+            }
         }
+    }
+
+    private void syncRoomTypeCapacity(Integer hotelRoomTypeId) {
+        if (hotelRoomTypeId == null) {
+            return;
+        }
+        int actualPhysicalRooms = (int) Math.max(0L, roomInstanceRepository.countActiveByHotelRoomTypeId(hotelRoomTypeId));
+        hotelRoomTypeRepository.findByIdAndIsDeletedFalse(hotelRoomTypeId).ifPresent(hrt -> {
+            hrt.setTotalQuantity(actualPhysicalRooms);
+            hotelRoomTypeRepository.save(hrt);
+        });
+        if (roomAvailabilityGenerationService != null && roomAvailabilityGenerationService.isPresent()) {
+            roomAvailabilityGenerationService.get().propagateCapacityChange(hotelRoomTypeId, actualPhysicalRooms);
+        }
+        log.info("INVENTORY_CAPACITY_SYNCED hotelRoomTypeId={} activePhysicalRooms={}",
+                hotelRoomTypeId, actualPhysicalRooms);
     }
 
     @Override

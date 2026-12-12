@@ -465,7 +465,8 @@ class RoomAvailabilityServiceTest {
                 roomInventoryHoldService,
                 roomAvailabilityMapper,
                 Optional.of(provider),
-                roomAvailabilityGenerationService
+                roomAvailabilityGenerationService,
+                Optional.empty()
         );
 
         RoomAvailabilitySearchDto searchDto = RoomAvailabilitySearchDto.builder()
@@ -487,5 +488,184 @@ class RoomAvailabilityServiceTest {
         verify(roomAvailabilityRepository).findByHotelRoomTypeIdAndDateBetweenOrderByDateAsc(
                 10, searchDto.getStartDate(), searchDto.getEndDate());
         verifyNoMoreInteractions(roomAvailabilityRepository);
+    }
+
+    @Test
+    @DisplayName("getAvailability returns 0 available when physical room count is 0 despite phantom totalRooms=20")
+    void testGetAvailability_CapsPhantomInventoryToZeroWhenNoPhysicalRooms() {
+        PhysicalRoomCapacityProvider physicalProvider = mock(PhysicalRoomCapacityProvider.class);
+        when(physicalProvider.getActivePhysicalRoomCount(24)).thenReturn(0);
+
+        RoomAvailabilityServiceImpl serviceWithPhysicalCap = new RoomAvailabilityServiceImpl(
+                roomAvailabilityRepository,
+                hotelRoomTypeService,
+                roomInventoryHoldService,
+                roomAvailabilityMapper,
+                Optional.empty(),
+                roomAvailabilityGenerationService,
+                Optional.of(physicalProvider)
+        );
+
+        HotelRoomType phantomRoomType = HotelRoomType.builder().id(24).totalQuantity(20).build();
+        LocalDate day1 = LocalDate.of(2026, 12, 14);
+        LocalDate day2 = LocalDate.of(2026, 12, 15);
+        RoomAvailability persistedPhantomRow = RoomAvailability.builder()
+                .hotelRoomType(phantomRoomType)
+                .date(day1)
+                .totalRooms(20)
+                .bookedRooms(1)
+                .lockedRooms(0)
+                .oooRooms(0)
+                .availableCount(19)
+                .build();
+
+        when(hotelRoomTypeService.getEntityById(24)).thenReturn(phantomRoomType);
+        when(roomAvailabilityRepository.findByHotelRoomTypeIdAndDateBetweenOrderByDateAsc(24, day1, day2))
+                .thenReturn(List.of(persistedPhantomRow));
+        when(roomAvailabilityMapper.toResponse(persistedPhantomRow))
+                .thenReturn(RoomAvailabilityResponse.builder().hotelRoomTypeId(24).date(day1).totalRooms(20).availableCount(19).build());
+
+        List<RoomAvailabilityResponse> list = serviceWithPhysicalCap.getAvailability(
+                RoomAvailabilitySearchDto.builder().hotelRoomTypeId(24).startDate(day1).endDate(day2).build());
+
+        assertThat(list).hasSize(2);
+        assertThat(list.get(0).getTotalRooms()).isEqualTo(0);
+        assertThat(list.get(0).getAvailableCount()).isEqualTo(0);
+        assertThat(list.get(1).getTotalRooms()).isEqualTo(0);
+        assertThat(list.get(1).getAvailableCount()).isEqualTo(0);
+        verify(physicalProvider, times(1)).getActivePhysicalRoomCount(24);
+    }
+
+    @Test
+    @DisplayName("getAvailability caps configured totalRooms=20 to active physical count=3 to prevent overbooking")
+    void testGetAvailability_CapsConfiguredTotalToActivePhysicalRooms() {
+        PhysicalRoomCapacityProvider physicalProvider = mock(PhysicalRoomCapacityProvider.class);
+        when(physicalProvider.getActivePhysicalRoomCount(18)).thenReturn(3);
+
+        RoomAvailabilityServiceImpl serviceWithPhysicalCap = new RoomAvailabilityServiceImpl(
+                roomAvailabilityRepository,
+                hotelRoomTypeService,
+                roomInventoryHoldService,
+                roomAvailabilityMapper,
+                Optional.empty(),
+                roomAvailabilityGenerationService,
+                Optional.of(physicalProvider)
+        );
+
+        HotelRoomType hanoiStd = HotelRoomType.builder().id(18).totalQuantity(20).build();
+        LocalDate day1 = LocalDate.of(2026, 12, 14);
+        RoomAvailability row = RoomAvailability.builder()
+                .hotelRoomType(hanoiStd)
+                .date(day1)
+                .totalRooms(20)
+                .bookedRooms(1)
+                .lockedRooms(0)
+                .oooRooms(0)
+                .availableCount(19)
+                .build();
+
+        when(hotelRoomTypeService.getEntityById(18)).thenReturn(hanoiStd);
+        when(roomAvailabilityRepository.findByHotelRoomTypeIdAndDateBetweenOrderByDateAsc(18, day1, day1))
+                .thenReturn(List.of(row));
+        when(roomAvailabilityMapper.toResponse(row))
+                .thenReturn(RoomAvailabilityResponse.builder().hotelRoomTypeId(18).date(day1).totalRooms(20).availableCount(19).build());
+
+        List<RoomAvailabilityResponse> list = serviceWithPhysicalCap.getAvailability(
+                RoomAvailabilitySearchDto.builder().hotelRoomTypeId(18).startDate(day1).endDate(day1).build());
+
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).getTotalRooms()).isEqualTo(3);
+        assertThat(list.get(0).getAvailableCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("holdInventory rejects booking hold when active physical room count is 0")
+    void testHoldInventory_RejectsWhenNoPhysicalRoomsExist() {
+        PhysicalRoomCapacityProvider physicalProvider = mock(PhysicalRoomCapacityProvider.class);
+        when(physicalProvider.getActivePhysicalRoomCount(24)).thenReturn(0);
+
+        RoomAvailabilityServiceImpl serviceWithPhysicalCap = new RoomAvailabilityServiceImpl(
+                roomAvailabilityRepository,
+                hotelRoomTypeService,
+                roomInventoryHoldService,
+                roomAvailabilityMapper,
+                Optional.empty(),
+                roomAvailabilityGenerationService,
+                Optional.of(physicalProvider)
+        );
+
+        LocalDate checkIn = LocalDate.of(2026, 12, 14);
+        RoomAvailability phantomRow = RoomAvailability.builder()
+                .hotelRoomType(HotelRoomType.builder().id(24).totalQuantity(20).build())
+                .date(checkIn)
+                .totalRooms(20)
+                .bookedRooms(0)
+                .lockedRooms(0)
+                .oooRooms(0)
+                .build();
+        when(roomAvailabilityRepository.findByHotelRoomTypeIdAndDateWithLock(24, checkIn))
+                .thenReturn(Optional.of(phantomRow));
+
+        HoldInventoryRequest request = HoldInventoryRequest.builder()
+                .hotelRoomTypeId(24)
+                .checkInDate(checkIn)
+                .checkOutDate(checkIn.plusDays(1))
+                .roomsCount(1)
+                .holdMinutes(15)
+                .build();
+
+        assertThatThrownBy(() -> serviceWithPhysicalCap.holdInventory(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ROOM_NOT_AVAILABLE)
+                .hasMessageContaining("chưa có phòng vật lý");
+        verify(roomAvailabilityRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("batchHoldInventory rejects hold when active physical room count is 0")
+    void testBatchHoldInventory_RejectsWhenNoPhysicalRoomsExist() {
+        PhysicalRoomCapacityProvider physicalProvider = mock(PhysicalRoomCapacityProvider.class);
+        when(physicalProvider.getActivePhysicalRoomCount(24)).thenReturn(0);
+
+        RoomAvailabilityServiceImpl serviceWithPhysicalCap = new RoomAvailabilityServiceImpl(
+                roomAvailabilityRepository,
+                hotelRoomTypeService,
+                roomInventoryHoldService,
+                roomAvailabilityMapper,
+                Optional.empty(),
+                roomAvailabilityGenerationService,
+                Optional.of(physicalProvider)
+        );
+
+        HotelRoomType phantomType = HotelRoomType.builder().id(24).totalQuantity(20).build();
+        LocalDate checkIn = LocalDate.of(2026, 12, 14);
+        RoomAvailability phantomRow = RoomAvailability.builder()
+                .hotelRoomType(phantomType)
+                .date(checkIn)
+                .totalRooms(20)
+                .bookedRooms(0)
+                .lockedRooms(0)
+                .oooRooms(0)
+                .build();
+        when(hotelRoomTypeService.getEntityById(24)).thenReturn(phantomType);
+        when(roomAvailabilityRepository.findByHotelRoomTypeIdAndDateWithLock(24, checkIn))
+                .thenReturn(Optional.of(phantomRow));
+
+        BatchHoldInventoryRequest request = BatchHoldInventoryRequest.builder()
+                .checkInDate(checkIn)
+                .checkOutDate(checkIn.plusDays(1))
+                .holdMinutes(15)
+                .items(List.of(BatchHoldInventoryRequest.RoomTypeHoldItem.builder()
+                        .hotelRoomTypeId(24)
+                        .roomsCount(1)
+                        .build()))
+                .build();
+
+        assertThatThrownBy(() -> serviceWithPhysicalCap.batchHoldInventory(request))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ROOM_NOT_AVAILABLE)
+                .hasMessageContaining("chưa có phòng vật lý");
+        verify(roomAvailabilityRepository, never()).save(any());
+        verify(roomInventoryHoldService, never()).saveAll(any());
     }
 }

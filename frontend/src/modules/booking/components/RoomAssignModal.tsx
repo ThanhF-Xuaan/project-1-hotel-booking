@@ -187,12 +187,17 @@ export const RoomAssignModal: React.FC<RoomAssignModalProps> = ({
       <div className="space-y-5">
         {/* CONTEXT BANNER */}
         <div className="bg-neutral-50/80 border border-neutral-200/90 rounded-2xl p-4 shadow-2xs">
-          <div className="flex items-center justify-between mb-2.5">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="w-2 h-2 rounded-full bg-red-600"></span>
               <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
                 Thông tin lượt lưu trú cần gán phòng
               </span>
+              {target.hotelName && (
+                <span className="text-[11px] font-semibold text-neutral-700 bg-white border border-neutral-200 px-2 py-0.5 rounded-md">
+                  {target.hotelName}
+                </span>
+              )}
             </div>
             <span className="text-[11px] font-semibold text-neutral-400 bg-neutral-200/60 px-2 py-0.5 rounded-md">
               Kiểm tra theo RoomSlot (Sparse Data)
@@ -331,6 +336,18 @@ export const RoomAssignModal: React.FC<RoomAssignModalProps> = ({
             <div className="py-12 text-center text-neutral-400 text-xs">
               <Clock className="w-6 h-6 animate-spin mx-auto mb-2 text-neutral-300" />
               Đang phân tích khả dụng theo dải ngày lưu trú (RoomSlot Sparse Data)...
+            </div>
+          ) : rooms.length === 0 ? (
+            <div className="py-10 px-4 text-center bg-amber-50/70 rounded-2xl border border-dashed border-amber-300">
+              <DoorClosed className="w-8 h-8 text-amber-500 mx-auto mb-2" />
+              <p className="text-xs text-amber-900 font-semibold">
+                {target.hotelName
+                  ? `Cơ sở "${target.hotelName}" hiện chưa có phòng vật lý nào được khai báo.`
+                  : 'Cơ sở khách sạn này hiện chưa có phòng vật lý nào được khai báo.'}
+              </p>
+              <p className="text-xs text-amber-800/90 mt-1">
+                Vui lòng vào mục <strong>Quản lý Tồn phòng → Phòng vật lý</strong> để tạo phòng vật lý cho cơ sở này trước khi xếp phòng.
+              </p>
             </div>
           ) : filteredRooms.length === 0 ? (
             <div className="py-10 text-center bg-neutral-50 rounded-2xl border border-dashed border-neutral-300">

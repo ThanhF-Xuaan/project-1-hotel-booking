@@ -73,7 +73,8 @@ class RoomAvailabilityConcurrencyTest {
                 roomInventoryHoldService,
                 roomAvailabilityMapper,
                 Optional.empty(),
-                generationService
+                generationService,
+                Optional.empty()
         );
 
         sampleHotel = Hotel.builder().id((short) 1).name("Khách sạn Central").build();

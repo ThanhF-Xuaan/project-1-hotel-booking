@@ -28,6 +28,7 @@ import vn.edu.utc.hotel_booking.modules.inventory.mapper.RoomAvailabilityMapper;
 import vn.edu.utc.hotel_booking.modules.inventory.repository.RoomAvailabilityRepository;
 import vn.edu.utc.hotel_booking.modules.inventory.service.BlockedInventoryProvider;
 import vn.edu.utc.hotel_booking.modules.inventory.service.HotelRoomTypeService;
+import vn.edu.utc.hotel_booking.modules.inventory.service.PhysicalRoomCapacityProvider;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityGenerationService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomAvailabilityService;
 import vn.edu.utc.hotel_booking.modules.inventory.service.RoomInventoryHoldService;
@@ -51,6 +52,7 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
     RoomAvailabilityMapper roomAvailabilityMapper;
     Optional<BlockedInventoryProvider> blockedInventoryProvider;
     RoomAvailabilityGenerationService roomAvailabilityGenerationService;
+    Optional<PhysicalRoomCapacityProvider> physicalRoomCapacityProvider;
 
     private int getGroupBlockedRooms(Integer hotelRoomTypeId, LocalDate date) {
         if (blockedInventoryProvider == null) {
@@ -59,6 +61,21 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
         return blockedInventoryProvider
                 .map(provider -> provider.getActiveBlockedRooms(hotelRoomTypeId, date))
                 .orElse(0);
+    }
+
+    private Integer resolvePhysicalRoomCap(Integer hotelRoomTypeId) {
+        if (physicalRoomCapacityProvider == null || physicalRoomCapacityProvider.isEmpty()) {
+            return null;
+        }
+        return Math.max(0, physicalRoomCapacityProvider.get().getActivePhysicalRoomCount(hotelRoomTypeId));
+    }
+
+    private int resolveEffectiveTotalRooms(Integer configuredTotal, Integer physicalCap) {
+        int base = configuredTotal != null ? Math.max(0, configuredTotal) : 0;
+        if (physicalCap == null) {
+            return base;
+        }
+        return Math.min(base, physicalCap);
     }
 
     private RoomAvailability getOrGenerateAvailabilityWithLock(Integer hotelRoomTypeId, LocalDate date) {
@@ -127,24 +144,42 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
         Map<LocalDate, RoomAvailability> map = existingList.stream()
                 .collect(Collectors.toMap(RoomAvailability::getDate, Function.identity()));
 
+        Integer physicalCap = resolvePhysicalRoomCap(searchDto.getHotelRoomTypeId());
+
         List<RoomAvailabilityResponse> results = new ArrayList<>();
         LocalDate cur = searchDto.getStartDate();
         while (!cur.isAfter(searchDto.getEndDate())) {
             RoomAvailability row = map.get(cur);
             int groupBlocked = getGroupBlockedRooms(searchDto.getHotelRoomTypeId(), cur);
             if (row != null) {
-                int avail = (row.getAvailableCount() != null)
-                        ? (row.getAvailableCount() - groupBlocked)
-                        : (row.getTotalRooms() - row.getBookedRooms() - row.getLockedRooms() - row.getOooRooms() - groupBlocked);
+                int configuredTotal = row.getTotalRooms() != null
+                        ? row.getTotalRooms()
+                        : (hotelRoomType.getTotalQuantity() != null ? hotelRoomType.getTotalQuantity() : 0);
+                int effectiveTotal = resolveEffectiveTotalRooms(configuredTotal, physicalCap);
+                int booked = row.getBookedRooms() != null ? row.getBookedRooms() : 0;
+                int locked = row.getLockedRooms() != null ? row.getLockedRooms() : 0;
+                int ooo = row.getOooRooms() != null ? row.getOooRooms() : 0;
+                int avail;
+                if (effectiveTotal < configuredTotal) {
+                    avail = effectiveTotal - booked - locked - ooo - groupBlocked;
+                } else {
+                    avail = (row.getAvailableCount() != null)
+                            ? (row.getAvailableCount() - groupBlocked)
+                            : (configuredTotal - booked - locked - ooo - groupBlocked);
+                }
                 RoomAvailabilityResponse res = roomAvailabilityMapper.toResponse(row);
+                if (effectiveTotal < configuredTotal) {
+                    res.setTotalRooms(effectiveTotal);
+                }
                 res.setAvailableCount(Math.max(0, avail));
                 results.add(res);
             } else {
-                int avail = hotelRoomType.getTotalQuantity() - groupBlocked;
+                int effectiveTotal = resolveEffectiveTotalRooms(hotelRoomType.getTotalQuantity(), physicalCap);
+                int avail = effectiveTotal - groupBlocked;
                 results.add(RoomAvailabilityResponse.builder()
                         .hotelRoomTypeId(hotelRoomType.getId())
                         .date(cur)
-                        .totalRooms(hotelRoomType.getTotalQuantity())
+                        .totalRooms(effectiveTotal)
                         .bookedRooms(0)
                         .lockedRooms(0)
                         .oooRooms(0)
@@ -166,19 +201,25 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
         }
 
         OffsetDateTime lockExpires = OffsetDateTime.now().plusMinutes(request.getHoldMinutes());
+        Integer physicalCap = resolvePhysicalRoomCap(request.getHotelRoomTypeId());
 
         LocalDate cur = request.getCheckInDate();
         while (cur.isBefore(request.getCheckOutDate())) {
             int groupBlocked = getGroupBlockedRooms(request.getHotelRoomTypeId(), cur);
             RoomAvailability availability = getOrGenerateAvailabilityWithLock(request.getHotelRoomTypeId(), cur);
 
-            int currentAvailable = availability.getTotalRooms()
+            int effectiveTotal = resolveEffectiveTotalRooms(availability.getTotalRooms(), physicalCap);
+            int currentAvailable = effectiveTotal
                     - availability.getBookedRooms()
                     - availability.getLockedRooms()
                     - availability.getOooRooms()
                     - groupBlocked;
 
             if (currentAvailable < request.getRoomsCount()) {
+                if (effectiveTotal == 0) {
+                    throw new AppException(ErrorCode.ROOM_NOT_AVAILABLE,
+                            "Hạng phòng chưa có phòng vật lý khả dụng cho ngày " + cur + ". Còn lại: 0");
+                }
                 throw new AppException(ErrorCode.ROOM_NOT_AVAILABLE,
                         "Không đủ phòng trống ngày " + cur + ". Còn lại: " + Math.max(0, currentAvailable));
             }
@@ -234,19 +275,25 @@ public class RoomAvailabilityServiceImpl implements RoomAvailabilityService {
 
         for (BatchHoldInventoryRequest.RoomTypeHoldItem item : sortedItems) {
             HotelRoomType hotelRoomType = hotelRoomTypeService.getEntityById(item.getHotelRoomTypeId());
+            Integer physicalCap = resolvePhysicalRoomCap(item.getHotelRoomTypeId());
 
             LocalDate cur = request.getCheckInDate();
             while (cur.isBefore(request.getCheckOutDate())) {
                 int groupBlocked = getGroupBlockedRooms(item.getHotelRoomTypeId(), cur);
                 RoomAvailability availability = getOrGenerateAvailabilityWithLock(item.getHotelRoomTypeId(), cur);
 
-                int currentAvailable = availability.getTotalRooms()
+                int effectiveTotal = resolveEffectiveTotalRooms(availability.getTotalRooms(), physicalCap);
+                int currentAvailable = effectiveTotal
                         - availability.getBookedRooms()
                         - availability.getLockedRooms()
                         - availability.getOooRooms()
                         - groupBlocked;
 
                 if (currentAvailable < item.getRoomsCount()) {
+                    if (effectiveTotal == 0) {
+                        throw new AppException(ErrorCode.ROOM_NOT_AVAILABLE,
+                                "Hạng phòng chưa có phòng vật lý khả dụng cho ngày " + cur + ". Còn lại: 0");
+                    }
                     throw new AppException(ErrorCode.ROOM_NOT_AVAILABLE,
                             "Không đủ phòng trống ngày " + cur + ". Còn lại: " + Math.max(0, currentAvailable));
                 }

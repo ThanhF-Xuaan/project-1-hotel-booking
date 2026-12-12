@@ -33,11 +33,11 @@ public interface RoomAvailabilityGenerationService {
     int rollHorizonForHotel(Short hotelId, int horizonDays);
 
     /**
-     * Lan truyền sự thay đổi tổng số phòng (totalQuantity) cho các ngày từ ngày mai trở đi.
+     * Lan truyền sự thay đổi tổng số phòng (totalQuantity) cho các ngày từ hôm nay trở đi.
      *
      * @param hotelRoomTypeId  ID của cấu hình hạng phòng
      * @param newTotalQuantity Số lượng phòng thực tế mới
-     * @return Số lượng bản ghi ngày tương lai được cập nhật
+     * @return Số lượng bản ghi từ hôm nay trở đi được cập nhật
      */
     int propagateCapacityChange(Integer hotelRoomTypeId, int newTotalQuantity);
 
