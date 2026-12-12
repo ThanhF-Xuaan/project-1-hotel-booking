@@ -1,8 +1,20 @@
 import { useId } from 'react'
-import { displayDate, occupancyPercent, type OccupancyDemo } from '../services/occupancyDemoService'
+import {
+  displayDate,
+  occupancyPercent,
+  type ForecastPoint,
+  type OccupancySample,
+} from '../services/occupancyDemoService'
 
-export default function OccupancyChart({ data }: { data: OccupancyDemo }) {
+export type OccupancyChartData = {
+  dataMode: 'SYNTHETIC' | 'AUTHORITATIVE'
+  history: { samples: OccupancySample[] }
+  forecast: { points: ForecastPoint[] }
+}
+
+export default function OccupancyChart({ data }: { data: OccupancyChartData }) {
   const id = useId()
+  const isAuthoritative = data.dataMode === 'AUTHORITATIVE'
   const history = data.history.samples.slice(-90)
   const points = data.forecast.points
   const width = 900, height = 280, left = 58, right = 16, top = 16, bottom = 34
@@ -17,6 +29,13 @@ export default function OccupancyChart({ data }: { data: OccupancyDemo }) {
   const forecastPath = points.map((row, i) => `${i ? 'L' : 'M'}${x(history.length + i)},${y(row.occupancyPercent)}`).join(' ')
   const band = points.map((row, i) => `${x(history.length + i)},${y(row.upperPercent)}`)
     .concat(points.map((row, i) => `${x(history.length + i)},${y(row.lowerPercent)}`).reverse()).join(' ')
+  const axisTicks = history.length > 0
+    ? [
+        { index: 0, date: history[0].date, anchor: 'start' as const },
+        { index: history.length - 1, date: history.at(-1)!.date, anchor: 'end' as const },
+        ...(points.length ? [{ index: count - 1, date: points.at(-1)!.date, anchor: 'end' as const }] : []),
+      ]
+    : []
 
   return (
     <figure aria-labelledby={`${id}-title`} className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
@@ -35,16 +54,12 @@ export default function OccupancyChart({ data }: { data: OccupancyDemo }) {
         {points.length > 0 && <polygon points={band} fill="currentColor" className="text-red-100" />}
         <path data-testid="occupancy-history-line" d={historicalPath} fill="none" stroke="currentColor" strokeWidth="2.5" className="text-neutral-700" />
         <path data-testid="occupancy-forecast-line" d={forecastPath} fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray="6 4" className="text-red-700" />
-        {[
-          { index: 0, date: history[0].date, anchor: 'start' as const },
-          { index: history.length - 1, date: history.at(-1)!.date, anchor: 'end' as const },
-          ...(points.length ? [{ index: count - 1, date: points.at(-1)!.date, anchor: 'end' as const }] : []),
-        ].map(tick => <text key={tick.index} x={x(tick.index)} y={height - 8} textAnchor={tick.anchor} fontSize="16" fill="currentColor" className="text-neutral-600">{displayDate(tick.date)}</text>)}
+        {axisTicks.map(tick => <text key={tick.index} x={x(tick.index)} y={height - 8} textAnchor={tick.anchor} fontSize="16" fill="currentColor" className="text-neutral-600">{displayDate(tick.date)}</text>)}
       </svg>
       </div>
       <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm text-neutral-700">
-        <span className="flex items-center gap-2"><span aria-hidden="true" className="w-6 border-t-2 border-neutral-700" />Lịch sử mô phỏng</span>
-        <span className="flex items-center gap-2"><span aria-hidden="true" className="w-6 border-t-2 border-dashed border-red-700" />Dự báo mô phỏng</span>
+        <span className="flex items-center gap-2"><span aria-hidden="true" className="w-6 border-t-2 border-neutral-700" />{isAuthoritative ? 'Lịch sử thực tế' : 'Lịch sử mô phỏng'}</span>
+        <span className="flex items-center gap-2"><span aria-hidden="true" className="w-6 border-t-2 border-dashed border-red-700" />{isAuthoritative ? 'Dự báo 30 ngày' : 'Dự báo mô phỏng'}</span>
         <span className="flex items-center gap-2"><span aria-hidden="true" className="h-3 w-6 bg-red-100 border border-red-200" />Biên sai số tham chiếu P90</span>
       </div>
       <p className="mt-3 text-xs leading-relaxed text-neutral-600">Biên được lấy từ phân vị 90 của sai số tuyệt đối lịch sử. Đây không phải khoảng tin cậy 90% hoặc cam kết kết quả tương lai.</p>
