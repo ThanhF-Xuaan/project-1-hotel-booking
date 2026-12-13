@@ -18,7 +18,7 @@ export const dashboardService = {
     const hotels: { id: number; name: string; regionId?: number }[] = [];
     for (let page = 0; ; page += 1) {
       const { result } = await apiClient.post<PageResponse<HotelDto>>('/api/v1/hotels/filter',
-        { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC' }, { signal });
+        { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC', status: 'ACTIVE' }, { signal });
       if (!result || !Array.isArray(result.content)) throw new Error('Invalid hotel response');
       hotels.push(...result.content.map(({ id, name, regionId }) => ({ id, name, regionId })));
       if (result.last || result.empty) return hotels;
@@ -67,7 +67,7 @@ export const dashboardService = {
       for (let page = 0; ; page += 1) {
         const { result } = await apiClient.post<PageResponse<RegionDto>>(
           '/api/v1/regions/filter',
-          { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC' },
+          { page, pageSize: 50, sortBy: 'id', sortDirection: 'ASC', status: 'ACTIVE' },
           { signal }
         );
         if (!result || !Array.isArray(result.content)) return regions;
