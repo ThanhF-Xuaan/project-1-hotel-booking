@@ -47,15 +47,18 @@ public interface RoomAvailabilityRepository extends JpaRepository<RoomAvailabili
             @Param("endDate") LocalDate endDate
     );
 
-    @Modifying(clearAutomatically = true)
-    @Query("UPDATE RoomAvailability ra SET ra.totalRooms = :newTotal WHERE ra.hotelRoomType.id = :hotelRoomTypeId AND ra.date >= :fromDate")
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE RoomAvailability ra " +
+            "SET ra.totalRooms = CASE WHEN :newTotal < (ra.bookedRooms + ra.lockedRooms) " +
+            "THEN (ra.bookedRooms + ra.lockedRooms) ELSE :newTotal END " +
+            "WHERE ra.hotelRoomType.id = :hotelRoomTypeId AND ra.date >= :fromDate")
     int bulkUpdateTotalRooms(
             @Param("hotelRoomTypeId") Integer hotelRoomTypeId,
             @Param("fromDate") LocalDate fromDate,
             @Param("newTotal") Integer newTotal
     );
 
-    @Modifying(clearAutomatically = true)
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("UPDATE RoomAvailability ra SET ra.oooRooms = :oooCount WHERE ra.hotelRoomType.id = :hotelRoomTypeId AND ra.date = :date")
     int updateOooRooms(
             @Param("hotelRoomTypeId") Integer hotelRoomTypeId,

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 import vn.edu.utc.hotel_booking.common.exception.AppException;
 import vn.edu.utc.hotel_booking.common.exception.ErrorCode;
 import vn.edu.utc.hotel_booking.modules.inventory.entity.HotelRoomType;
@@ -160,5 +162,20 @@ class RoomAvailabilityGenerationServiceTest {
 
         verify(roomAvailabilityRepository, times(1)).updateOooRooms(10, start, 1);
         verify(roomAvailabilityRepository, times(1)).updateOooRooms(10, end, 2);
+    }
+
+    @Test
+    @DisplayName("bulkUpdateTotalRooms flushes pending writes before clearing context and protects booked+locked floor")
+    void testBulkUpdateTotalRooms_AnnotationAndConsistencyFloor() throws NoSuchMethodException {
+        var method = RoomAvailabilityRepository.class.getMethod(
+                "bulkUpdateTotalRooms", Integer.class, LocalDate.class, Integer.class);
+        Modifying modifying = method.getAnnotation(Modifying.class);
+        Query query = method.getAnnotation(Query.class);
+
+        assertThat(modifying).isNotNull();
+        assertThat(modifying.flushAutomatically()).isTrue();
+        assertThat(modifying.clearAutomatically()).isTrue();
+        assertThat(query).isNotNull();
+        assertThat(query.value()).contains("ra.bookedRooms + ra.lockedRooms");
     }
 }

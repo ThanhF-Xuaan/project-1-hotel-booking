@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -393,7 +394,10 @@ class RoomInstanceServiceImplTest {
         assertThat(response.getId()).isEqualTo(501);
         assertThat(hrt.getTotalQuantity()).isEqualTo(1);
         verify(hotelRoomTypeRepository).save(hrt);
-        verify(generationService).propagateCapacityChange(24, 1);
+        InOrder inOrder = inOrder(roomInstanceRepository, roomInstanceMapper, generationService);
+        inOrder.verify(roomInstanceRepository).save(entity);
+        inOrder.verify(roomInstanceMapper).toResponse(saved);
+        inOrder.verify(generationService).propagateCapacityChange(24, 1);
     }
 
     @Test
@@ -432,8 +436,11 @@ class RoomInstanceServiceImplTest {
 
         assertThat(oldHrt.getTotalQuantity()).isEqualTo(1);
         assertThat(newHrt.getTotalQuantity()).isEqualTo(1);
-        verify(generationService).propagateCapacityChange(24, 1);
-        verify(generationService).propagateCapacityChange(25, 1);
+        InOrder inOrder = inOrder(roomInstanceRepository, roomInstanceMapper, generationService);
+        inOrder.verify(roomInstanceRepository).save(existing);
+        inOrder.verify(roomInstanceMapper).toResponse(existing);
+        inOrder.verify(generationService).propagateCapacityChange(24, 1);
+        inOrder.verify(generationService).propagateCapacityChange(25, 1);
     }
 
     @Test
