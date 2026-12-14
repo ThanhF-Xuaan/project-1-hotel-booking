@@ -185,8 +185,10 @@ export const RoomInstanceListPage: React.FC = () => {
       setIsFormModalOpen(false)
       loadData()
     } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { message?: string } } }
       const errorMsg =
-        err instanceof Error ? err.message : 'Có lỗi xảy ra khi lưu thông tin phòng'
+        apiErr.response?.data?.message ||
+        (err instanceof Error ? err.message : 'Có lỗi xảy ra khi lưu thông tin phòng')
       setFormError(errorMsg)
     } finally {
       setIsSubmitting(false)

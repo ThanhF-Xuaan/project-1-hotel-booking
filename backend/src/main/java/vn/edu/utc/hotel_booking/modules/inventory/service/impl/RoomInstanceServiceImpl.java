@@ -79,8 +79,11 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
         roomInstance.setHotelRoomType(hotelRoomType);
 
         RoomInstance saved = roomInstanceRepository.save(roomInstance);
+        // Map DTO trước khi syncRoomTypeCapacity chạy bulk UPDATE (@Modifying clearAutomatically=true)
+        // để tránh detach entity và gây LazyInitializationException trên hotelRoomType.roomType.
+        RoomInstanceResponse response = roomInstanceMapper.toResponse(saved);
         syncRoomTypeCapacity(hotelRoomType.getId());
-        return roomInstanceMapper.toResponse(saved);
+        return response;
     }
 
     @Override
@@ -111,11 +114,12 @@ public class RoomInstanceServiceImpl implements RoomInstanceService {
         roomInstance.setHotelRoomType(hotelRoomType);
 
         RoomInstance updated = roomInstanceRepository.save(roomInstance);
+        RoomInstanceResponse response = roomInstanceMapper.toResponse(updated);
         if (!Objects.equals(previousHotelRoomTypeId, hotelRoomType.getId())) {
             syncRoomTypeCapacity(previousHotelRoomTypeId);
             syncRoomTypeCapacity(hotelRoomType.getId());
         }
-        return roomInstanceMapper.toResponse(updated);
+        return response;
     }
 
     @Override
