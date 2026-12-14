@@ -453,10 +453,10 @@ export const RoomAdvisorWidget: React.FC<RoomAdvisorWidgetProps> = ({
         <button
           onClick={handleOpen}
           aria-label="Mở Trợ lý Tìm phòng AI"
-          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 bg-[#EE0000] hover:bg-red-700 text-white font-medium px-4 py-3 rounded-full shadow-lg hover:shadow-xl transition-all duration-200 transform hover:-translate-y-0.5 focus:outline-none focus:ring-4 focus:ring-red-300"
+          className="group fixed bottom-5 right-5 z-50 flex items-center gap-2 bg-neutral-900/95 hover:bg-red-600 text-white border border-white/15 backdrop-blur-md px-4 py-2.5 rounded-full shadow-xl hover:shadow-2xl transition-all duration-200 hover:-translate-y-0.5 focus:outline-none focus:ring-2 focus:ring-red-600 cursor-pointer"
         >
-          <Sparkles className="w-5 h-5 animate-pulse text-amber-200" />
-          <span className="text-sm font-semibold tracking-wide">Trợ lý AI Tìm phòng</span>
+          <Sparkles className="w-4 h-4 text-red-500 group-hover:text-white transition-colors" />
+          <span className="text-xs sm:text-sm font-semibold tracking-wide whitespace-nowrap">Hỏi trợ lý</span>
         </button>
       )}
 

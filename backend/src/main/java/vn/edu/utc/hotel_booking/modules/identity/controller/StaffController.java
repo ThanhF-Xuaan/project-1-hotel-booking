@@ -52,7 +52,7 @@ public class StaffController {
     }
 
     @GetMapping("/keycloak/{keycloakId}")
-    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER') or #keycloakId.toString() == authentication.name")
+    @PreAuthorize("hasAnyRole('CHAIN_ADMIN', 'REGION_MANAGER', 'PROPERTY_MANAGER') or (authentication instanceof T(org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken) and #keycloakId.toString() == authentication.token.subject)")
     @Operation(summary = "Lấy thông tin nhân viên theo Keycloak UUID")
     public ApiResponse<StaffResponse> getByKeycloakId(@PathVariable UUID keycloakId) {
         return ApiResponse.<StaffResponse>builder()
