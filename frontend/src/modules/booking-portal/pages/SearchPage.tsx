@@ -5,7 +5,6 @@ import {
   Calendar,
   Building2,
   Sparkles,
-  ArrowRight,
   ShieldCheck,
   Star,
   FileSearch,
@@ -16,11 +15,17 @@ import {
   Ticket,
   MapPin,
   ArrowLeft,
+  ArrowRight,
+  Utensils,
+  Waves,
+  Award,
 } from 'lucide-react';
 import Button from '../../../core/components/ui/Button';
 import DateInput from '../../../core/components/ui/DateInput';
 import Select, { type SelectOption } from '../../../core/components/ui/Select';
 import PublicFooter from '../../../core/components/layout/PublicFooter';
+import heroPanelImg from '../../../assets/hero_panel.jpg';
+import breakfastImg from '../../../assets/breakfast.jpg';
 import type {
   CustomerSearchCriteria,
   AvailableRoomOffer,
@@ -158,6 +163,41 @@ export const SearchPage: React.FC = () => {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      setIsScrolled(window.scrollY > 24);
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  useEffect(() => {
+    const elements = Array.from(document.querySelectorAll<HTMLElement>('[data-reveal]'));
+    if (elements.length === 0) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      elements.forEach((el) => el.classList.add('is-visible'));
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' }
+    );
+
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const [isHoldingSession, setIsHoldingSession] = useState(false);
   const [hotelImages, setHotelImages] = useState<HotelImageDto[]>([]);
@@ -413,10 +453,10 @@ export const SearchPage: React.FC = () => {
     (criteria.hotelId === 2
       ? 'Premier Đà Nẵng Resort'
       : criteria.hotelId === 3
-      ? 'Boutique Sài Gòn Hotel'
-      : criteria.hotelId
-      ? `Khách sạn #${criteria.hotelId}`
-      : 'Khách sạn cơ sở');
+        ? 'Boutique Sài Gòn Hotel'
+        : criteria.hotelId
+          ? `Khách sạn #${criteria.hotelId}`
+          : 'Khách sạn cơ sở');
 
   const primaryCoverImage =
     hotelImages.find((img) => img.isPrimary)?.url ||
@@ -424,8 +464,8 @@ export const SearchPage: React.FC = () => {
     (criteria.hotelId === 2
       ? 'https://images.unsplash.com/photo-1571003123894-1f0594d2b5d9?auto=format&fit=crop&w=1200&q=80'
       : criteria.hotelId === 3
-      ? 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1200&q=80'
-      : 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1200&q=80');
+        ? 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1200&q=80'
+        : 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?auto=format&fit=crop&w=1200&q=80');
 
   const handleUpdateCartItem = (updatedItem: SelectedRoomCartItem | null) => {
     if (!updatedItem || updatedItem.quantity === 0) {
@@ -510,20 +550,20 @@ export const SearchPage: React.FC = () => {
       const fallbackOffer = matchedRoom
         ? mapApiResponseToOffer(matchedRoom, totalNights)
         : roomOffers[0] || {
-            hotelRoomTypeId: primaryItem.hotelRoomTypeId,
-            roomTypeCode: primaryItem.roomTypeCode,
-            roomTypeName: primaryItem.roomTypeName,
-            basePrice: primaryItem.perNightPrice,
-            estimatedTotal: primaryItem.estimatedTotal,
-            maxAdults: 2,
-            maxChildren: 0,
-            roomSizeM2: 0,
-            bedDescription: '1 Giường đôi',
-            amenities: [],
-            freeBreakfast: false,
-            freeCancellation: false,
-            availableRoomsCount: 1,
-          };
+          hotelRoomTypeId: primaryItem.hotelRoomTypeId,
+          roomTypeCode: primaryItem.roomTypeCode,
+          roomTypeName: primaryItem.roomTypeName,
+          basePrice: primaryItem.perNightPrice,
+          estimatedTotal: primaryItem.estimatedTotal,
+          maxAdults: 2,
+          maxChildren: 0,
+          roomSizeM2: 0,
+          bedDescription: '1 Giường đôi',
+          amenities: [],
+          freeBreakfast: false,
+          freeCancellation: false,
+          availableRoomsCount: 1,
+        };
 
       const totalRooms = selectedCartItems.reduce((sum, it) => sum + it.quantity, 0);
       const totalAdults = selectedCartItems.reduce(
@@ -606,188 +646,236 @@ export const SearchPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-50 pb-16">
-      {/* Top Navigation */}
-      <header className="bg-white border-b border-neutral-200 relative z-20 shadow-2xs">
-        <div className="max-w-6xl mx-auto px-4 min-h-16 flex flex-wrap items-center justify-between gap-2 py-2 md:h-16 md:flex-nowrap md:py-0">
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center font-extrabold text-lg shadow-xs">
-              H
-            </div>
-            <div>
-              <span className="font-extrabold text-neutral-900 tracking-tight text-lg">HOTEL GRAND</span>
-              <span className="text-red-600 font-bold ml-1 text-xs uppercase tracking-widest">Portal</span>
-            </div>
-          </div>
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
-            <button
-              onClick={() => setIsAdvisorOpen(true)}
-              className="px-3.5 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl transition-colors flex items-center gap-1.5 border border-red-200 shadow-2xs cursor-pointer whitespace-nowrap"
+    <div className="min-h-screen flex flex-col bg-neutral-50">
+      {/* Top Navigation (Transparent over Hero -> Sticky White with Dark Text on Scroll) */}
+      <header
+        className={`fixed top-0 inset-x-0 z-40 transition-all duration-300 ${isScrolled
+          ? 'bg-white/95 backdrop-blur-md border-b border-neutral-200 shadow-xs'
+          : 'bg-transparent'
+          }`}
+      >
+        <div className="max-w-7xl mx-auto px-4 min-h-16 grid grid-cols-[1fr_auto_1fr] items-center gap-2 py-3 md:h-20 md:py-0">
+          <nav className="hidden lg:flex items-center gap-6" aria-label="Khám phá">
+            <a
+              href="#editorial-rooms"
+              className={`text-xs font-semibold uppercase tracking-[0.16em] transition-colors ${isScrolled
+                ? 'text-neutral-700 hover:text-red-600'
+                : 'text-white/90 hover:text-white'
+                }`}
             >
-              <Sparkles className="w-4 h-4 fill-red-500 text-red-600 shrink-0" />
-              Trợ lý AI Tìm Phòng
-            </button>
+              Phòng &amp; Suite
+            </a>
+            <a
+              href="#editorial-dining"
+              className={`text-xs font-semibold uppercase tracking-[0.16em] transition-colors ${isScrolled
+                ? 'text-neutral-700 hover:text-red-600'
+                : 'text-white/90 hover:text-white'
+                }`}
+            >
+              Ẩm thực
+            </a>
+            <a
+              href="#editorial-wellness"
+              className={`text-xs font-semibold uppercase tracking-[0.16em] transition-colors ${isScrolled
+                ? 'text-neutral-700 hover:text-red-600'
+                : 'text-white/90 hover:text-white'
+                }`}
+            >
+              Spa &amp; Wellness
+            </a>
+          </nav>
+          <div className="lg:hidden" aria-hidden="true" />
+          <div className="flex shrink-0 flex-col items-center justify-center whitespace-nowrap text-center">
+            <span
+              className={`font-serif font-medium tracking-[0.22em] text-lg sm:text-xl uppercase leading-none transition-colors duration-300 ${isScrolled ? 'text-neutral-900' : 'text-white'
+                }`}
+            >
+              HOTEL GRAND
+            </span>
+            <span
+              className={`mt-1 w-24 border-t pt-1 text-[10px] font-medium uppercase tracking-[0.38em] leading-none transition-colors duration-300 ${isScrolled
+                ? 'border-neutral-300 text-neutral-600'
+                : 'border-white/50 text-white/85'
+                }`}
+            >
+              PORTAL
+            </span>
+          </div>
+          <nav className="flex items-center justify-end gap-2">
             <button
               onClick={() => navigate('/portal/my-bookings')}
-              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className={`px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${isScrolled
+                ? 'text-neutral-900 hover:text-red-600 bg-neutral-100 hover:bg-neutral-200 border-neutral-200'
+                : 'text-white/95 hover:text-white bg-white/10 hover:bg-white/20 border-white/20 backdrop-blur-xs'
+                }`}
             >
               <FileSearch className="w-4 h-4 shrink-0" />
-              Tra cứu đơn đặt phòng
+              <span className="hidden sm:inline">Tìm đơn đặt phòng</span>
+              <span className="sm:hidden">Đơn đặt</span>
             </button>
             <button
               onClick={() => navigate('/portal/group-lookup')}
-              className="px-3.5 py-2 text-xs font-semibold text-neutral-700 hover:text-red-600 hover:bg-neutral-50 rounded-xl transition-colors flex items-center gap-1.5 border border-neutral-200 cursor-pointer whitespace-nowrap"
+              className={`px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${isScrolled
+                ? 'text-neutral-900 hover:text-red-600 bg-neutral-100 hover:bg-neutral-200 border-neutral-200'
+                : 'text-white/95 hover:text-white bg-white/10 hover:bg-white/20 border-white/20 backdrop-blur-xs'
+                }`}
             >
-              <Building2 className="w-4 h-4 shrink-0 text-red-600" />
-              Tra cứu hợp đồng đoàn
+              <Building2 className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Tra cứu hợp đồng đoàn</span>
+              <span className="sm:hidden">Hợp đồng</span>
             </button>
-          </div>
+          </nav>
         </div>
       </header>
 
-      {/* Hero Banner Intro (Scrolls naturally) */}
-      <div className="bg-neutral-900 text-white pt-8 pb-4 px-4 shadow-inner">
-        <div className="max-w-6xl mx-auto space-y-3 text-center">
-          <span className="px-3 py-1 bg-red-600 text-white text-xs font-bold rounded-full uppercase tracking-wider inline-flex items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5" />
-            Cam kết giá tốt nhất & Đặt phòng trực tiếp
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            Kỳ Nghỉ Thượng Lưu Tại Chuỗi Khách Sạn Hotel Grand
-          </h1>
-          <p className="text-neutral-400 text-xs sm:text-sm max-w-xl mx-auto">
-            Trải nghiệm dịch vụ 5 sao đẳng cấp quốc tế với công nghệ giữ phòng tức thì và bóc tách giá minh bạch.
-          </p>
-          <div className="pt-1 flex justify-center">
-            <button
-              onClick={() => setIsAdvisorOpen(true)}
-              className="px-4 py-1.5 bg-neutral-800/90 hover:bg-neutral-800 text-white text-xs font-bold rounded-2xl border border-neutral-700 flex items-center gap-2 transition-all hover:scale-105 shadow-sm cursor-pointer"
+      {/* Luxury Full-Bleed Hero Section with Anchored Search Bar */}
+      <section className="relative w-full min-h-[100svh] bg-neutral-900 flex flex-col justify-end">
+        {/* Background Image & Gradient Overlays (Full-Bleed 100svh) */}
+        <div className="absolute inset-0 overflow-hidden">
+          <img
+            src={heroPanelImg}
+            alt="Hotel Grand Luxury Experience"
+            className="w-full h-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/30 to-black/85" />
+        </div>
+
+        {/* Hero Headline + Docked Search Bar */}
+        <div className="relative z-20 max-w-7xl w-full mx-auto px-4 pt-28 pb-8 sm:pb-10 space-y-6 sm:space-y-8">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+            <div className="portal-hero-stagger-1">
+              <h1 className="font-serif text-3xl sm:text-5xl lg:text-[52px] font-normal text-white tracking-normal leading-[1.14] max-w-2xl drop-shadow-md">
+                Kỳ Nghỉ Thượng Lưu
+                <span className="block text-white/95 mt-1">
+                  Tại Chuỗi Khách Sạn Hotel Grand
+                </span>
+              </h1>
+            </div>
+            <a
+              href="#search-results-section"
+              className="portal-hero-stagger-2 hidden sm:inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-white/90 hover:text-white border-b border-white/40 hover:border-red-500 pb-1.5 transition-colors self-start lg:self-end"
             >
-              <Sparkles className="w-3.5 h-3.5 text-red-400 fill-red-400" />
-              Hỏi Trợ lý AI gợi ý phòng theo nhu cầu & ngân sách
-              <ArrowRight className="w-3 h-3 text-neutral-400" />
-            </button>
+              <span>Khám phá điểm đến</span>
+              <ArrowRight className="w-3.5 h-3.5 text-red-400" />
+            </a>
           </div>
-        </div>
-      </div>
 
-      {/* Sticky Search Bar Section (Pins at top-0 on Desktop like Mường Thanh) */}
-      <div className="lg:sticky lg:top-0 z-30 bg-neutral-900/95 backdrop-blur-md border-b border-neutral-800 shadow-lg py-3 px-4 transition-all">
-        <div className="max-w-6xl mx-auto">
-          {/* Search Box */}
-          <div className="bg-white p-3.5 sm:p-4 rounded-2xl shadow-md border border-neutral-100 text-neutral-900 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[2.4fr_1.3fr_1.3fr_1.1fr_1.1fr_135px] gap-2.5 items-start">
-            {/* 1. Điểm Đến (Hỗ trợ nhập liệu trực tiếp và tự động gợi ý) */}
-            <div className="w-full">
-              <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
-                <MapPin className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                <span>Điểm đến</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <DestinationCombobox
-                destinations={destinations}
-                value={selectedDestKey}
-                onChange={handleDestinationChange}
-                placeholder="Nhập thành phố hoặc khách sạn..."
-              />
-            </div>
+          {/* Anchored Search Bar */}
+          <div className="portal-hero-stagger-3 relative z-30">
+            <div className="bg-white p-3.5 sm:p-4 rounded-2xl shadow-xl border border-neutral-200/80 text-neutral-900 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[2.2fr_1.2fr_1.2fr_1.2fr_1fr_155px] gap-3 items-start">
+              {/* 1. Điểm Đến (Hỗ trợ nhập liệu trực tiếp và tự động gợi ý) */}
+              <div className="w-full">
+                <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
+                  <MapPin className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>Điểm đến</span>
+                  <span className="text-red-500">*</span>
+                </label>
+                <DestinationCombobox
+                  destinations={destinations}
+                  value={selectedDestKey}
+                  onChange={handleDestinationChange}
+                  placeholder="Nhập thành phố hoặc khách sạn..."
+                />
+              </div>
 
-            {/* 2. Ngày nhận phòng */}
-            <div className="w-full">
-              <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
-                <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                <span>Ngày nhận phòng</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <DateInput
-                min={new Date().toISOString().split('T')[0]}
-                value={criteria.checkInDate}
-                onChange={(val) => setCriteria({ ...criteria, checkInDate: val })}
-                inputClassName="font-semibold"
-                required
-              />
-            </div>
+              {/* 2. Ngày nhận phòng */}
+              <div className="w-full">
+                <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
+                  <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>Ngày nhận phòng</span>
+                  <span className="text-red-500">*</span>
+                </label>
+                <DateInput
+                  min={new Date().toISOString().split('T')[0]}
+                  value={criteria.checkInDate}
+                  onChange={(val) => setCriteria({ ...criteria, checkInDate: val })}
+                  inputClassName="font-semibold"
+                  required
+                />
+              </div>
 
-            {/* 3. Ngày trả phòng */}
-            <div className="w-full">
-              <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
-                <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                <span>Ngày trả phòng</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <DateInput
-                min={criteria.checkInDate || new Date().toISOString().split('T')[0]}
-                value={criteria.checkOutDate}
-                onChange={(val) => setCriteria({ ...criteria, checkOutDate: val })}
-                inputClassName="font-semibold"
-                required
-              />
-            </div>
+              {/* 3. Ngày trả phòng */}
+              <div className="w-full">
+                <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
+                  <Calendar className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>Ngày trả phòng</span>
+                  <span className="text-red-500">*</span>
+                </label>
+                <DateInput
+                  min={criteria.checkInDate || new Date().toISOString().split('T')[0]}
+                  value={criteria.checkOutDate}
+                  onChange={(val) => setCriteria({ ...criteria, checkOutDate: val })}
+                  inputClassName="font-semibold"
+                  required
+                />
+              </div>
 
-            {/* 4. Số lượng phòng */}
-            <div className="w-full">
-              <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
-                <Users className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                <span>Số lượng phòng</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <Select<number>
-                value={criteria.roomsCount ?? 1}
-                onChange={(val) => {
-                  const numVal = Number(val);
-                  setCriteria({ ...criteria, roomsCount: numVal });
-                  if (numVal >= 6) {
-                    setIsGroupModalOpen(true);
+              {/* 4. Số lượng phòng */}
+              <div className="w-full">
+                <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
+                  <Users className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>Số lượng phòng</span>
+                  <span className="text-red-500">*</span>
+                </label>
+                <Select<number>
+                  value={criteria.roomsCount ?? 1}
+                  onChange={(val) => {
+                    const numVal = Number(val);
+                    setCriteria({ ...criteria, roomsCount: numVal });
+                    if (numVal >= 6) {
+                      setIsGroupModalOpen(true);
+                    }
+                  }}
+                  options={[
+                    { value: 1, label: '1 Phòng (Khách lẻ)' },
+                    { value: 2, label: '2 Phòng (Khách lẻ)' },
+                    { value: 3, label: '3 Phòng (Khách lẻ)' },
+                    { value: 4, label: '4 Phòng (Khách lẻ)' },
+                    { value: 5, label: '5 Phòng (Tối đa FIT)' },
+                    { value: 6, label: '6+ Phòng (Khách đoàn GIT)' },
+                  ]}
+                  size="md"
+                />
+              </div>
+
+              {/* 5. Mã Voucher (Optional) */}
+              <div className="w-full">
+                <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
+                  <Ticket className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>Mã Voucher</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="VD: SUMMER2026"
+                  value={criteria.voucherCode || ''}
+                  onChange={(e) =>
+                    setCriteria({
+                      ...criteria,
+                      voucherCode: e.target.value.toUpperCase().replace(/\s+/g, ''),
+                    })
                   }
-                }}
-                options={[
-                  { value: 1, label: '1 Phòng (Khách lẻ)' },
-                  { value: 2, label: '2 Phòng (Khách lẻ)' },
-                  { value: 3, label: '3 Phòng (Khách lẻ)' },
-                  { value: 4, label: '4 Phòng (Khách lẻ)' },
-                  { value: 5, label: '5 Phòng (Tối đa FIT)' },
-                  { value: 6, label: '6+ Phòng (Khách đoàn GIT)' },
-                ]}
-                size="md"
-              />
-            </div>
+                  className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold uppercase placeholder:normal-case placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
+                />
+              </div>
 
-            {/* 5. Mã Voucher (Optional) */}
-            <div className="w-full">
-              <label className="h-5 flex items-center gap-1 text-xs font-bold text-neutral-600 mb-1.5 whitespace-nowrap">
-                <Ticket className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                <span>Mã Voucher</span>
-              </label>
-              <input
-                type="text"
-                placeholder="VD: SUMMER2026"
-                value={criteria.voucherCode || ''}
-                onChange={(e) =>
-                  setCriteria({
-                    ...criteria,
-                    voucherCode: e.target.value.toUpperCase().replace(/\s+/g, ''),
-                  })
-                }
-                className="w-full h-11 px-3 border border-neutral-300 rounded-xl text-sm font-semibold uppercase placeholder:normal-case placeholder:font-normal focus:outline-none focus:ring-2 focus:ring-red-600 bg-white"
-              />
-            </div>
-
-            {/* 6. Nút Tìm Kiếm */}
-            <div className="w-full">
-              <div className="h-5 mb-1.5 hidden lg:block" aria-hidden="true" />
-              <Button
-                onClick={handleSearch}
-                className="w-full h-11 flex items-center justify-center gap-2 font-bold text-sm shadow-xs cursor-pointer bg-red-600 hover:bg-red-700 text-white rounded-xl"
-              >
-                <Search className="w-4 h-4" />
-                <span>Tìm Kiếm</span>
-              </Button>
+              {/* 6. Nút Tìm Kiếm */}
+              <div className="w-full">
+                <div className="h-5 mb-1.5 hidden lg:block" aria-hidden="true" />
+                <Button
+                  onClick={handleSearch}
+                  className="w-full h-11 px-4 flex items-center justify-center gap-2 font-bold text-sm shadow-xs cursor-pointer bg-red-600 hover:bg-red-700 text-white rounded-xl whitespace-nowrap"
+                >
+                  <Search className="w-4 h-4" />
+                  <span>Tìm Kiếm</span>
+                </Button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* SEARCH RESULTS SECTION */}
-      <div id="search-results-section" className="max-w-6xl mx-auto px-4 mt-8 space-y-6">
+      <div id="search-results-section" className="w-full flex-1 max-w-6xl mx-auto px-4 mt-8 pb-16 space-y-6">
         {/* Banner Voucher Đang Áp Dụng (nếu khách nhập mã) */}
         {criteria.voucherCode && (
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-2xl flex items-center justify-between text-xs sm:text-sm shadow-2xs">
@@ -1046,6 +1134,202 @@ export const SearchPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* PENINSULA-INSPIRED EDITORIAL SHOWCASE SECTIONS */}
+      <section className="bg-white border-t border-neutral-200 py-16 sm:py-20">
+        <div className="max-w-7xl mx-auto px-4 space-y-20">
+          {/* 1. Heritage & Philosophy Intro */}
+          <div data-reveal className="max-w-3xl mx-auto text-center space-y-4">
+            <p className="text-[11px] font-bold uppercase tracking-[0.3em] text-red-600">
+              Nghệ Thuật Hiếu Khách
+            </p>
+            <h2 className="font-serif text-2xl sm:text-4xl font-normal text-neutral-900 leading-snug">
+              Chuẩn Mực Tinh Hoa Cho Mọi Hành Trình
+            </h2>
+            <div className="w-14 h-0.5 bg-red-600 mx-auto" />
+            <p className="text-sm sm:text-base text-neutral-600 leading-relaxed">
+              Mỗi khách sạn trong hệ thống Hotel Grand được kiến tạo như một biểu tượng bản địa — kết hợp không gian nghỉ dưỡng thanh lịch, dịch vụ quản gia tận tâm và công nghệ đặt phòng minh bạch theo thời gian thực.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-8 text-left">
+              <div data-reveal data-delay="1" className="p-5 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 hover:border-neutral-300 transition-colors">
+                <Award className="w-5 h-5 text-red-600" />
+                <h3 className="font-serif text-base font-medium text-neutral-900">Di Sản &amp; Kiến Trúc</h3>
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Vị trí đắc địa tại trung tâm các thành phố lớn, thiết kế sang trọng và tầm nhìn toàn cảnh.
+                </p>
+              </div>
+              <div data-reveal data-delay="2" className="p-5 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 hover:border-neutral-300 transition-colors">
+                <ShieldCheck className="w-5 h-5 text-red-600" />
+                <h3 className="font-serif text-base font-medium text-neutral-900">Giá Trực Tiếp Chuỗi</h3>
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Cam kết giá công khai theo thời gian thực, giữ phòng tức thì 15 phút không cần thẻ.
+                </p>
+              </div>
+              <div data-reveal data-delay="3" className="p-5 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 hover:border-neutral-300 transition-colors">
+                <Sparkles className="w-5 h-5 text-red-600" />
+                <h3 className="font-serif text-base font-medium text-neutral-900">Trợ Lý AI Riêng Tư</h3>
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Gợi ý hạng phòng chuẩn xác theo ngân sách, số khách và nhu cầu nghỉ dưỡng của bạn.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Rooms & Suites Editorial Split */}
+          <div
+            id="editorial-rooms"
+            data-reveal
+            className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center"
+          >
+            <div className="lg:col-span-7 relative rounded-2xl overflow-hidden border border-neutral-200 shadow-sm group">
+              <div className="aspect-[16/10] w-full bg-neutral-900 overflow-hidden">
+                <img
+                  src={breakfastImg}
+                  alt="Không gian Phòng & Suite tại Hotel Grand"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
+                />
+              </div>
+              <div className="absolute top-4 left-4 bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded-xl border border-neutral-200 text-[11px] font-bold uppercase tracking-wider text-neutral-900">
+                Rooms &amp; Suites
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 space-y-5">
+              <p className="text-[11px] font-bold uppercase tracking-[0.28em] text-red-600">
+                01 • Không Gian Lưu Trú
+              </p>
+              <h3 className="font-serif text-2xl sm:text-3xl font-normal text-neutral-900 leading-tight">
+                Phòng Nghỉ &amp; Suite Đẳng Cấp Thượng Lưu
+              </h3>
+              <p className="text-sm text-neutral-600 leading-relaxed">
+                Từ các hạng Deluxe thanh lịch đến Presidential Suite sở hữu ban công riêng tư, mọi chi tiết nội thất đều được tuyển chọn tỉ mỉ nhằm mang lại sự tĩnh tại tuyệt đối giữa lòng đô thị.
+              </p>
+              <ul className="space-y-2 text-xs text-neutral-700 border-t border-neutral-200 pt-4">
+                <li className="flex items-center justify-between py-1 border-b border-neutral-100">
+                  <span className="font-medium">Deluxe &amp; Premier Rooms</span>
+                  <span className="text-neutral-500">38 – 48 m²</span>
+                </li>
+                <li className="flex items-center justify-between py-1 border-b border-neutral-100">
+                  <span className="font-medium">Executive &amp; Junior Suites</span>
+                  <span className="text-neutral-500">65 – 95 m²</span>
+                </li>
+                <li className="flex items-center justify-between py-1">
+                  <span className="font-medium">Presidential &amp; Penthouse</span>
+                  <span className="text-neutral-500">140+ m²</span>
+                </li>
+              </ul>
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <a
+                  href="#search-results-section"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold uppercase tracking-wider transition-colors"
+                >
+                  <span>Xem phòng khả dụng</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setIsAdvisorOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-neutral-300 hover:border-red-600 text-neutral-900 hover:text-red-600 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-red-600" />
+                  <span>Nhờ AI tư vấn phòng</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Dining & Spa Duo */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <article
+              id="editorial-dining"
+              data-reveal
+              data-delay="1"
+              className="rounded-2xl bg-neutral-50 border border-neutral-200 p-7 sm:p-8 flex flex-col justify-between space-y-6 hover:border-neutral-300 hover:shadow-sm transition-all"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.26em] text-red-600">
+                    02 • Gastronomy
+                  </span>
+                  <div className="w-10 h-10 rounded-xl bg-white border border-neutral-200 flex items-center justify-center text-red-600">
+                    <Utensils className="w-4 h-4" />
+                  </div>
+                </div>
+                <h3 className="font-serif text-2xl font-normal text-neutral-900">
+                  Ẩm Thực &amp; Rooftop Lounge
+                </h3>
+                <p className="text-sm text-neutral-600 leading-relaxed">
+                  Thưởng thức tinh hoa ẩm thực Á – Âu cùng bộ sưu tập rượu vang tuyển chọn tại nhà hàng tầng thượng với tầm nhìn toàn cảnh thành phố về đêm.
+                </p>
+              </div>
+              <div className="pt-4 border-t border-neutral-200 flex items-center justify-between text-xs text-neutral-700">
+                <span className="font-semibold">Buffet Sáng • Fine Dining • Sky Bar</span>
+                <span className="text-red-600 font-bold">06:30 – 23:30</span>
+              </div>
+            </article>
+
+            <article
+              id="editorial-wellness"
+              data-reveal
+              data-delay="2"
+              className="rounded-2xl bg-neutral-50 border border-neutral-200 p-7 sm:p-8 flex flex-col justify-between space-y-6 hover:border-neutral-300 hover:shadow-sm transition-all"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.26em] text-red-600">
+                    03 • Wellness &amp; Spa
+                  </span>
+                  <div className="w-10 h-10 rounded-xl bg-white border border-neutral-200 flex items-center justify-center text-red-600">
+                    <Waves className="w-4 h-4" />
+                  </div>
+                </div>
+                <h3 className="font-serif text-2xl font-normal text-neutral-900">
+                  The Grand Spa &amp; Hồ Bơi Bốn Mùa
+                </h3>
+                <p className="text-sm text-neutral-600 leading-relaxed">
+                  Tái tạo năng lượng với liệu trình trị liệu thảo mộc chuyên sâu, phòng xông hơi đá muối và hồ bơi nước ấm trong nhà dành riêng cho khách lưu trú.
+                </p>
+              </div>
+              <div className="pt-4 border-t border-neutral-200 flex items-center justify-between text-xs text-neutral-700">
+                <span className="font-semibold">Spa Trị Liệu • Hồ Bơi • Fitness 24/7</span>
+                <span className="text-red-600 font-bold">Đặc quyền lưu trú</span>
+              </div>
+            </article>
+          </div>
+
+          {/* 4. Private Events & Group Booking Concierge Banner */}
+          <div data-reveal className="rounded-2xl bg-neutral-900 text-white p-8 sm:p-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <p className="text-[11px] font-bold uppercase tracking-[0.28em] text-red-400">
+                Corporate &amp; Private Events
+              </p>
+              <h3 className="font-serif text-2xl sm:text-3xl font-normal text-white">
+                Đặt Phòng Đoàn &amp; Sự Kiện Doanh Nghiệp
+              </h3>
+              <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+                Đội ngũ chuyên trách hỗ trợ báo giá hợp đồng đoàn, sắp xếp phòng hội nghị và điều phối lịch trình riêng theo yêu cầu.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsGroupModalOpen(true)}
+                className="px-5 py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                Gửi yêu cầu đặt đoàn
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/portal/group-lookup')}
+                className="px-5 py-3 rounded-xl border border-white/25 hover:border-white text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Tra cứu hợp đồng
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Group Booking Inquiry Modal (FR-SRCH-05: Blocks FIT >= 6 rooms) */}
       <GroupInquiryModal
